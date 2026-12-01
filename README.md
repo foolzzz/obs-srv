@@ -22,16 +22,19 @@ Copy the example and replace both `token_sha256` values:
 cp deploy/config.example.yaml deploy/compose/config.yaml
 ```
 
-Start the service. The port is published on the loopback interface only. Set the uid and gid to your own so files created in the vault stay owned by you. An empty directory becomes a new vault. A directory that already contains a git repository is used as it is. A directory of files without a repository is initialized and those files become the first commit.
+Start the service. The vault is a Docker named volume, `obs-srv-vault`, mounted at `/vault`. It is not a host directory, so other programs do not share it. The port is published on the loopback interface only. An empty volume becomes a new vault. A volume that already contains a git repository is used as it is. A volume of files without a repository is initialized and those files become the first commit.
 
 ```bash
-export OBS_VAULT_DIR_HOST="$PWD/vault"
-export OBS_UID="$(id -u)"
-export OBS_GID="$(id -g)"
-docker compose -f deploy/compose/docker-compose.yaml up -d --build
+make compose-up
 ```
 
-The compose file mounts `deploy/compose/config.yaml` read-only at `/etc/obs-srv/config.yaml`, mounts `OBS_VAULT_DIR_HOST` at `/vault`, and passes `OBS_READONLY` (default `false`).
+To load an existing tree (including `.git` and hidden directories) into an empty volume:
+
+```bash
+make vault-import SRC=testdata/vault
+```
+
+The compose file mounts `deploy/compose/config.yaml` read-only at `/etc/obs-srv/config.yaml` and passes `OBS_READONLY` (default `false`). Import, export, backup, and restore are described in [Deploying obs-srv](docs/deploy.md).
 
 Check the service from the host. `OBS_URL` uses the published port, so the `Host` header is `127.0.0.1`, which the example config allows.
 
@@ -40,7 +43,7 @@ make build
 OBS_URL="http://127.0.0.1:${OBS_PORT:-8080}" OBS_TOKEN='the-token-from-gen-token' ./bin/obs-cli status
 ```
 
-Stop it with `make compose-down`.
+Stop it with `make compose-down`. That leaves the volume in place.
 
 ## Kubernetes
 
@@ -68,6 +71,8 @@ kubectl apply -k deploy/k8s/overlays/ingress
 
 Leave the overlay off to keep the Service inside the cluster.
 
+Importing a tree into the claim, and taking a git bundle back out, are in [Deploying obs-srv](docs/deploy.md).
+
 ## Configuration
 
 The process reads environment variables. Caller tokens, host checks, and zones come from the YAML file at `OBS_CONFIG`.
@@ -92,25 +97,26 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 
 The client reads `OBS_URL` (service base URL) and `OBS_TOKEN` (the bearer token, not the hash).
 
-Compose interpolates these. Only `OBS_READONLY` is passed into the process.
+Compose interpolates these. Only `OBS_READONLY` is passed into the process. The vault is the named volume, not a host path.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `OBS_VAULT_DIR_HOST` | Host directory mounted at `/vault`. Required | |
 | `OBS_PORT` | Loopback port on the host | `8080` |
-| `OBS_UID`, `OBS_GID` | Uid and gid the process runs as | `10001` |
 | `OBS_READONLY` | Passed through to the process | `false` |
+| `OBS_CONFIG_FILE` | Host path of the config file, mounted read-only | `deploy/compose/config.yaml` |
+| `OBS_IMAGE` | Image tag compose runs | `obs-srv:local` |
 
 `/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text.
 
-The image runs `git config --system --add safe.directory /vault` so a vault owned by the host uid is accepted. That setting matches the default vault path. If you change `OBS_VAULT_DIR`, mark the new path safe as well.
+The image runs `git config --system --add safe.directory /vault` so git accepts `/vault` when its owner is not the process uid. The named volume is chowned to uid 10001, which is the process uid. If you change `OBS_VAULT_DIR`, mark the new path safe as well.
 
 ## Make
 
-From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`), `compose-up`, `compose-down`, `k8s-render`.
+From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`), `compose-up`, `compose-down`, `k8s-render`, `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`.
 
 ## Further reading
 
+- [Deploying obs-srv](docs/deploy.md): named volume, import and export, git-bundle backup and restore, upgrade, Kubernetes claim, native binary.
 - [Development guide](docs/dev.md): layout, contracts, tests, and the PR checklist.
-- [Design document](docs/2026-11-30-obs-srv-erd.md): full design. Deployment is section 11.
+- [Design document](docs/2026-11-30-obs-srv-erd.md): full design.
 - [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian): where obs-srv deliberately behaves differently.
