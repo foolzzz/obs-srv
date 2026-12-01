@@ -34,11 +34,16 @@ type config struct {
 	CopyVault     string
 	CopyURL       string
 	CopyTokenFile string
+
+	// Copy checks (optional): see copychecks.go. Empty CopyChecks means all.
+	CopyChecks    []string
+	KeepFixtures  bool
+	WordcountSamp int // notes to word-count; 0 = all
 }
 
 func main() {
 	var cfg config
-	var zones string
+	var zones, checks string
 	flag.StringVar(&cfg.ObsURL, "obs-url", "", "obs-srv base URL, e.g. http://127.0.0.1:8080")
 	flag.StringVar(&cfg.TokenFile, "obs-token-file", "", "file holding the obs-srv bearer token")
 	flag.StringVar(&cfg.Vault, "obsidian-vault", "", "Obsidian vault name (as given to vault=)")
@@ -47,11 +52,15 @@ func main() {
 	flag.StringVar(&zones, "zones", "codex-mem,mine", "comma-separated zones (top-level folders) to compare")
 	flag.StringVar(&cfg.Out, "out", "", "output directory (default local/compare/<timestamp>)")
 	flag.IntVar(&cfg.RenameCheck, "rename-check", 0, "rename N notes with at least two backlinks on separate vault copies and compare the rewritten links (0 = off)")
-	flag.StringVar(&cfg.CopyVault, "obsidian-copy-vault", "", "rename check: Obsidian vault name of the copy (must differ from --obsidian-vault)")
-	flag.StringVar(&cfg.CopyURL, "copy-obs-url", "", "rename check: obs-srv base URL serving the copy (must differ from --obs-url)")
-	flag.StringVar(&cfg.CopyTokenFile, "copy-token-file", "", "rename check: file holding the bearer token of the copy's obs-srv")
+	flag.StringVar(&cfg.CopyVault, "obsidian-copy-vault", "", "copy checks: Obsidian vault name of the copy (must differ from --obsidian-vault)")
+	flag.StringVar(&cfg.CopyURL, "copy-obs-url", "", "copy checks: obs-srv base URL serving the copy (must differ from --obs-url)")
+	flag.StringVar(&cfg.CopyTokenFile, "copy-token-file", "", "copy checks: file holding the bearer token of the copy's obs-srv")
+	flag.StringVar(&checks, "copy-checks", "", "copy checks to run on the copies, comma-separated (default all: "+strings.Join(copyCheckNames, ",")+"); rename also needs --rename-check")
+	flag.BoolVar(&cfg.KeepFixtures, "keep-fixtures", false, "copy checks: keep the compare-fixtures folder on both copies")
+	flag.IntVar(&cfg.WordcountSamp, "wordcount-sample", 120, "notes to compare word counts for, spread evenly over the sorted notes (0 = all)")
 	flag.Parse()
 	cfg.Zones = splitList(zones)
+	cfg.CopyChecks = splitList(checks)
 
 	if err := validate(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "compare:", err)
@@ -69,7 +78,7 @@ func main() {
 	defer cancel()
 	client := &api.Client{BaseURL: cfg.ObsURL, Token: token, HTTP: &apiHTTP}
 	var copyClient CopyAPI
-	if cfg.RenameCheck > 0 {
+	if copyModeOn(cfg) {
 		copyToken, err := readToken(cfg.CopyTokenFile)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "compare:", err)
@@ -95,6 +104,8 @@ func validate(cfg config) error {
 		return errors.New("--zones must name at least one zone")
 	case cfg.RenameCheck < 0:
 		return errors.New("--rename-check must not be negative")
+	case cfg.WordcountSamp < 0:
+		return errors.New("--wordcount-sample must not be negative")
 	}
 	return checkRenameConfig(cfg)
 }
@@ -138,13 +149,13 @@ func readQueries(path string) ([]string, error) {
 }
 
 // run performs the export, comparison and report. Differences are not errors.
-// cp is only used when cfg.RenameCheck is set.
+// cp is only used when copy checks are on (see copyModeOn).
 func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, cp CopyAPI, stdout io.Writer) error {
 	if err := checkRenameConfig(cfg); err != nil {
 		return err
 	}
-	if cfg.RenameCheck > 0 && cp == nil {
-		return errors.New("rename check needs a client for the copy")
+	if copyModeOn(cfg) && cp == nil {
+		return errors.New("copy checks need a client for the copy")
 	}
 	var queries []string
 	if cfg.Queries != "" {
@@ -166,8 +177,11 @@ func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, cp CopyAPI, stdo
 	for _, q := range queries {
 		c.res.Search = append(c.res.Search, searchQuery(ctx, c, r, srv, cfg, q))
 	}
-	if cfg.RenameCheck > 0 {
-		if err := c.renameCheck(ctx, cfg, r, cp); err != nil {
+	if err := c.compareReadB2(ctx, cfg, r, srv); err != nil {
+		return err
+	}
+	if copyModeOn(cfg) {
+		if err := c.copyChecks(ctx, cfg, r, cp); err != nil {
 			return err
 		}
 	}

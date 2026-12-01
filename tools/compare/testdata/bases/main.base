@@ -1,0 +1,35 @@
+filters:
+  and:
+    - 'file.inFolder("compare-fixtures/bases")'
+    - 'file.ext == "md"'
+formulas:
+  double: price * 2
+properties:
+  note.status:
+    displayName: Status
+views:
+  - type: table
+    name: All
+    order:
+      - file.name
+      - status
+      - price
+      - formula.double
+    sort:
+      - property: price
+        direction: DESC
+  - type: table
+    name: Books
+    filters:
+      and:
+        - 'file.hasTag("book")'
+        - 'price > 2'
+    order:
+      - file.name
+      - price
+    limit: 1
+  - type: cards
+    name: Todo
+    filters:
+      and:
+        - 'status == "todo"'

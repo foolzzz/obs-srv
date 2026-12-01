@@ -1,0 +1,21 @@
+filters:
+  and:
+    - 'file.inFolder("compare-fixtures/bases")'
+views:
+  - type: table
+    name: Cols
+    order:
+      - file.name
+      - file.basename
+      - file.path
+      - file.folder
+      - file.ext
+      - file.tags
+      - tags
+      - due
+      - flag
+      - list
+      - missing
+    sort:
+      - property: file.name
+        direction: ASC
