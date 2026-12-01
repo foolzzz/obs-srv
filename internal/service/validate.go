@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/foolzzz/obs-srv/internal/osearch"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -35,12 +36,22 @@ func normalizeSearch(req api.SearchRequest) (api.SearchRequest, error) {
 	case "", api.SearchKeyword:
 		req.Mode = api.SearchKeyword
 	case api.SearchObsidian:
-		return req, ErrNotImplemented
+		// The query is parsed (and syntax errors reported) by Service.Search.
 	default:
 		return req, api.Errorf(api.CodeBadRequest, "unknown search mode %q (want %q or %q)", req.Mode, api.SearchKeyword, api.SearchObsidian)
 	}
 	req.Limit = clamp(req.Limit, defaultSearch, 1, maxSearch)
 	return req, nil
+}
+
+// parseObsidianQuery parses an Obsidian-syntax query; syntax errors become
+// bad_request with the position.
+func parseObsidianQuery(query string) (*osearch.Query, error) {
+	q, err := osearch.Parse(query)
+	if err != nil {
+		return nil, api.Errorf(api.CodeBadRequest, "invalid search query: %v", err)
+	}
+	return q, nil
 }
 
 // normalizeGrep validates a grep request, applies defaults and checks that

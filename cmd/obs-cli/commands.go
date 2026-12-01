@@ -17,7 +17,7 @@ type runFunc = func(ctx context.Context, c *runCtx, args []string) error
 
 var commands = []command{
 	{name: "status", usage: "status", help: "Show server version, note counts and the authenticated caller.", setup: setupStatus},
-	{name: "search", usage: "search <query...> [--limit N] [--zone Z]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher.", setup: setupSearch},
+	{name: "search", usage: "search <query...> [--obsidian] [--limit N] [--zone Z]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher. With --obsidian the query uses Obsidian search syntax (operators, \"phrases\", OR, -negation, (groups), /regex/); results are sorted by path.", setup: setupSearch},
 	{name: "grep", usage: "grep <pattern> [-i] [--zone Z]... [--glob G] [--context N] [--limit N]", help: "Regular-expression (RE2) search over lines.", setup: setupGrep},
 	{name: "ls", usage: "ls [glob] [--zone Z]...", help: "List files, optionally filtered by a doublestar glob.", setup: setupLs},
 	{name: "read", usage: "read <path-or-link>... [--from NOTE] [--lines a-b] [--heading H]", help: "Read notes. The output header carries the sha256 needed for later edits.", setup: setupRead},
@@ -120,11 +120,15 @@ func setupSearch(fs *flag.FlagSet) runFunc {
 	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
 	fs.Var(&tags, "tag", "require a tag (repeatable)")
 	fs.Var(&where, "where", "frontmatter field equals value, k=v (repeatable)")
+	obsidian := fs.Bool("obsidian", false, "interpret the query as Obsidian search syntax")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 1, -1, "a query"); err != nil {
 			return err
 		}
 		req := api.SearchRequest{Query: strings.Join(args, " "), Limit: *limit, Zones: zones, Tags: tags}
+		if *obsidian {
+			req.Mode = api.SearchObsidian
+		}
 		if len(where) > 0 {
 			req.Where = map[string]string{}
 			for _, kv := range where {

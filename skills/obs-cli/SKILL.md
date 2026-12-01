@@ -24,6 +24,8 @@ entry). Do not pass `--token` on the command line.
 
 - `obs-cli search <words...> [--limit N] [--zone Z] [--tag T] [--where k=v]`:
   keyword search; notes matching more words rank first.
+- `obs-cli search --obsidian '<query>'`: Obsidian search syntax (`file:`, `path:`, `tag:`, `line:(a b)`,
+  `section:(...)`, `task-todo:`, `[prop:value]`, `"phrase"`, `OR`, `-neg`, `/regex/`); sorted by path, unranked.
 - `obs-cli ls 'dir/*'`: list files with title, kind and summary.
 - `obs-cli grep -i 'regex' [--zone Z] [--glob 'dir/**'] [--context 2]`: line search (RE2).
 - `obs-cli tags`: all tags and their notes.
