@@ -110,6 +110,13 @@ func New(svc service.API, opts Options) http.Handler {
 	route(http.MethodPost, api.PathHistory, "history", true, jsonHandler(s, svc.History))
 	route(http.MethodPost, api.PathHistoryRead, "history_read", true, jsonHandler(s, svc.HistoryRead))
 	route(http.MethodPost, api.PathHistoryDiff, "history_diff", true, jsonHandler(s, svc.HistoryDiff))
+	route(http.MethodPost, api.PathWordCount, "wordcount", true, jsonHandler(s, svc.WordCount))
+	route(http.MethodPost, api.PathTemplates, "templates", true, jsonHandler(s, svc.Templates))
+	route(http.MethodPost, api.PathTemplateRead, "template_read", true, jsonHandler(s, svc.TemplateRead))
+	route(http.MethodPost, api.PathDaily, "daily", true, jsonHandler(s, svc.Daily))
+	route(http.MethodPost, api.PathBases, "bases", true, jsonHandler(s, svc.Bases))
+	route(http.MethodPost, api.PathBaseViews, "base_views", true, jsonHandler(s, svc.BaseViews))
+	route(http.MethodPost, api.PathBaseQuery, "base_query", true, jsonHandler(s, svc.BaseQuery))
 
 	if opts.MCP != nil {
 		mux.Handle(api.PathMCP, withOp("mcp", s.authenticate(opts.MCP)))

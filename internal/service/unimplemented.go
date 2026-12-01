@@ -78,3 +78,24 @@ func (Unimplemented) HistoryRead(context.Context, api.HistoryReadRequest) (api.H
 func (Unimplemented) HistoryDiff(context.Context, api.HistoryDiffRequest) (api.HistoryDiffResponse, error) {
 	return api.HistoryDiffResponse{}, ErrNotImplemented
 }
+func (Unimplemented) WordCount(context.Context, api.WordCountRequest) (api.WordCountResponse, error) {
+	return api.WordCountResponse{}, ErrNotImplemented
+}
+func (Unimplemented) Templates(context.Context, api.TemplatesRequest) (api.TemplatesResponse, error) {
+	return api.TemplatesResponse{}, ErrNotImplemented
+}
+func (Unimplemented) TemplateRead(context.Context, api.TemplateReadRequest) (api.TemplateReadResponse, error) {
+	return api.TemplateReadResponse{}, ErrNotImplemented
+}
+func (Unimplemented) Daily(context.Context, api.DailyRequest) (api.DailyResponse, error) {
+	return api.DailyResponse{}, ErrNotImplemented
+}
+func (Unimplemented) Bases(context.Context, api.BasesRequest) (api.PathsResponse, error) {
+	return api.PathsResponse{}, ErrNotImplemented
+}
+func (Unimplemented) BaseViews(context.Context, api.BaseViewsRequest) (api.BaseViewsResponse, error) {
+	return api.BaseViewsResponse{}, ErrNotImplemented
+}
+func (Unimplemented) BaseQuery(context.Context, api.BaseQueryRequest) (api.BaseQueryResponse, error) {
+	return api.BaseQueryResponse{}, ErrNotImplemented
+}

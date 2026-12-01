@@ -181,6 +181,55 @@ func (c *Client) HistoryDiff(ctx context.Context, req HistoryDiffRequest) (Histo
 	return out, err
 }
 
+// WordCount calls PathWordCount.
+func (c *Client) WordCount(ctx context.Context, req WordCountRequest) (WordCountResponse, error) {
+	var out WordCountResponse
+	err := c.do(ctx, http.MethodPost, PathWordCount, req, &out)
+	return out, err
+}
+
+// Templates calls PathTemplates.
+func (c *Client) Templates(ctx context.Context, req TemplatesRequest) (TemplatesResponse, error) {
+	var out TemplatesResponse
+	err := c.do(ctx, http.MethodPost, PathTemplates, req, &out)
+	return out, err
+}
+
+// TemplateRead calls PathTemplateRead.
+func (c *Client) TemplateRead(ctx context.Context, req TemplateReadRequest) (TemplateReadResponse, error) {
+	var out TemplateReadResponse
+	err := c.do(ctx, http.MethodPost, PathTemplateRead, req, &out)
+	return out, err
+}
+
+// Daily calls PathDaily.
+func (c *Client) Daily(ctx context.Context, req DailyRequest) (DailyResponse, error) {
+	var out DailyResponse
+	err := c.do(ctx, http.MethodPost, PathDaily, req, &out)
+	return out, err
+}
+
+// Bases calls PathBases.
+func (c *Client) Bases(ctx context.Context, req BasesRequest) (PathsResponse, error) {
+	var out PathsResponse
+	err := c.do(ctx, http.MethodPost, PathBases, req, &out)
+	return out, err
+}
+
+// BaseViews calls PathBaseViews.
+func (c *Client) BaseViews(ctx context.Context, req BaseViewsRequest) (BaseViewsResponse, error) {
+	var out BaseViewsResponse
+	err := c.do(ctx, http.MethodPost, PathBaseViews, req, &out)
+	return out, err
+}
+
+// BaseQuery calls PathBaseQuery.
+func (c *Client) BaseQuery(ctx context.Context, req BaseQueryRequest) (BaseQueryResponse, error) {
+	var out BaseQueryResponse
+	err := c.do(ctx, http.MethodPost, PathBaseQuery, req, &out)
+	return out, err
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {

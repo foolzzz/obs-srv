@@ -68,14 +68,14 @@ type applyInput struct {
 }
 
 type opInput struct {
-	Op      string  `json:"op" jsonschema:"one of write, edit, append, mv, rm, prop_set, prop_rm, task"`
+	Op      string  `json:"op" jsonschema:"one of write, edit, append, prepend, mv, rm, prop_set, prop_rm, task"`
 	Path    string  `json:"path" jsonschema:"vault path the operation applies to"`
 	SHA256  *string `json:"sha256,omitempty" jsonschema:"sha256 from your last obs_read; required for edit, mv, rm, prop_set, prop_rm, task and write over an existing file; for write an empty string means the file must not exist; ignored for append"`
 	Content string  `json:"content,omitempty" jsonschema:"write: full file content"`
 	Old     string  `json:"old,omitempty" jsonschema:"edit: text to replace; must occur exactly once"`
 	New     string  `json:"new,omitempty" jsonschema:"edit: replacement text"`
-	Text    string  `json:"text,omitempty" jsonschema:"append: text to add"`
-	Heading string  `json:"heading,omitempty" jsonschema:"append: add at the end of this heading's section; empty means end of file"`
+	Text    string  `json:"text,omitempty" jsonschema:"append, prepend: text to add"`
+	Heading string  `json:"heading,omitempty" jsonschema:"append: end of this heading's section (empty = end of file); prepend: right after this heading line (empty = start of the body, after frontmatter)"`
 	To      string  `json:"to,omitempty" jsonschema:"mv: destination path; links to the note are rewritten"`
 	Force   bool    `json:"force,omitempty" jsonschema:"rm: delete even if other notes link to it"`
 	Name    string  `json:"name,omitempty" jsonschema:"prop_set, prop_rm: frontmatter property name"`
@@ -137,4 +137,29 @@ type historyDiffInput struct {
 	Path string `json:"path" jsonschema:"vault path of the file"`
 	From string `json:"from" jsonschema:"commit hash to diff from"`
 	To   string `json:"to,omitempty" jsonschema:"commit hash to diff to; empty means the current content"`
+}
+
+type wordCountInput struct {
+	Path string `json:"path" jsonschema:"vault path or link text of the note"`
+	From string `json:"from,omitempty" jsonschema:"source note used to resolve a link text"`
+}
+
+type templateReadInput struct {
+	Name    string `json:"name" jsonschema:"template name without .md"`
+	Resolve bool   `json:"resolve,omitempty" jsonschema:"replace {{title}}, {{date}}, {{time}} variables"`
+	Title   string `json:"title,omitempty" jsonschema:"value for {{title}}"`
+	Date    string `json:"date,omitempty" jsonschema:"RFC 3339 time or YYYY-MM-DD for {{date}}/{{time}}; empty means now"`
+}
+
+type dailyInput struct {
+	Date string `json:"date,omitempty" jsonschema:"YYYY-MM-DD; empty means today in the server's time zone"`
+}
+
+type baseViewsInput struct {
+	Path string `json:"path" jsonschema:"vault path of the .base file"`
+}
+
+type baseQueryInput struct {
+	Path string `json:"path" jsonschema:"vault path of the .base file"`
+	View string `json:"view,omitempty" jsonschema:"view name; empty means the first view"`
 }
