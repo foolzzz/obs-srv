@@ -186,7 +186,10 @@ func TestTaskStatus(t *testing.T) {
 		"- [ ] in tilde fence\n" + // 24
 		"~~~~~\n" + // 25
 		"- [ ] after tilde\n" + // 26
-		"- [ ] 番茄 done\n" // 27
+		"- [ ] 番茄 done\n" + // 27
+		"# Notes\n" + // 28
+		"\n" + // 29
+		"    - [ ] indented code\n" // 30
 	tests := []struct {
 		name   string
 		line   int
@@ -213,6 +216,7 @@ func TestTaskStatus(t *testing.T) {
 		{"plain text", 17, "x", ""},
 		{"inside code block", 19, "x", ""},
 		{"inside tilde fence", 24, "x", ""},
+		{"inside indented code block", 30, "x", ""},
 		{"line zero", 0, "x", ""},
 		{"line past end", 99, "x", ""},
 		{"empty status", 5, "", ""},
