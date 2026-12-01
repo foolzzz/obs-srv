@@ -1,0 +1,6 @@
+.DS_Store
+/bin/
+*.test
+*.out
+# local-only data: real vault copies, comparison exports and reports
+/local/
