@@ -44,6 +44,13 @@ type Link struct {
 	EscapedPipe bool // the alias separator was written as `\|` (wikilinks inside tables)
 }
 
+// Task is a checkbox list item ("- [ ] text").
+type Task struct {
+	Line   int    `json:"line"`   // 1-based line in the whole file
+	Status string `json:"status"` // the single character between the brackets
+	Text   string `json:"text"`
+}
+
 // Parsed is everything the index needs from one markdown file.
 type Parsed struct {
 	Frontmatter    map[string]any // nil when absent or invalid
@@ -55,6 +62,7 @@ type Parsed struct {
 	Headings       []Heading
 	Blocks         []Block
 	Links          []Link // in document order; links inside code spans/blocks and frontmatter are excluded
+	Tasks          []Task // checkbox items outside frontmatter and code, in document order
 }
 
 var (
@@ -123,6 +131,7 @@ func Parse(content []byte) Parsed {
 	p.Headings = headings
 	p.Links = scanLinks(content, p.BodyStart, code, lines)
 	p.Blocks = scanBlockIDs(body, p.BodyStart, code, lines)
+	p.Tasks = scanTasks(content, p.BodyStart, code, lines)
 
 	p.Aliases = frontmatterStrings(p.Frontmatter, false, "aliases", "alias")
 	tags := frontmatterStrings(p.Frontmatter, true, "tags", "tag")
@@ -540,4 +549,25 @@ func SplitTarget(inner string) (target, fragment, alias string, escapedPipe bool
 	}
 	target = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(target), `\`))
 	return target, strings.TrimSpace(fragment), strings.TrimSpace(alias), escapedPipe
+}
+
+// taskRe matches a checkbox list item: optional blockquote markers and
+// indentation, a bullet or ordered marker, one space, "[c]" with exactly one
+// character c, then a space or the end of the line.
+var taskRe = regexp.MustCompile(`^(?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)]) \[([^\n])\](?: (.*))?$`)
+
+// scanTasks finds checkbox items in the body, skipping code blocks.
+func scanTasks(content []byte, base int, code ranges, lines lineIndex) []Task {
+	var out []Task
+	for pos := base; pos < len(content); {
+		end, next := nextLine(content, pos)
+		if !code.contains(pos) {
+			line := string(trimCR(content[pos:end]))
+			if m := taskRe.FindStringSubmatch(line); m != nil {
+				out = append(out, Task{Line: lines.line(pos), Status: m[1], Text: strings.TrimSpace(m[2])})
+			}
+		}
+		pos = next
+	}
+	return out
 }
