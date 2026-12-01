@@ -25,6 +25,8 @@ type fakeIndex struct {
 	scans   int
 	scanErr error
 	onScan  func()
+	// refreshed records the paths of each post-write Refresh.
+	refreshed [][]string
 }
 
 func (f *fakeIndex) Current() *index.Snapshot { return f.snap }
@@ -34,6 +36,11 @@ func (f *fakeIndex) Scan(context.Context) ([]string, error) {
 		f.onScan()
 	}
 	return nil, f.scanErr
+}
+
+func (f *fakeIndex) Refresh(ctx context.Context, paths []string) ([]string, error) {
+	f.refreshed = append(f.refreshed, paths)
+	return f.Scan(ctx)
 }
 
 type fakeStore struct {
@@ -558,6 +565,10 @@ func TestApplyPassesCleanPathsAndCallerToTheStoreThenRescans(t *testing.T) {
 	}
 	if !reflect.DeepEqual(events, []string{"store", "scan"}) {
 		t.Errorf("event order = %v, want the store write followed by a rescan", events)
+	}
+	wantRefresh := []string{"codex-mem/notes/a.md", "", "codex-mem/b.md", "codex-mem/sub/c.md"}
+	if len(f.ix.refreshed) != 1 || !reflect.DeepEqual(f.ix.refreshed[0][:4], wantRefresh) {
+		t.Errorf("refreshed paths = %v, want op sources and targets first (%v)", f.ix.refreshed, wantRefresh)
 	}
 	if f.store.caller != "alice" || f.store.req.Reason != "tidy" {
 		t.Errorf("store saw caller %q reason %q", f.store.caller, f.store.req.Reason)
