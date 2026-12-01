@@ -25,6 +25,7 @@ type Metrics struct {
 	indexLag        prometheus.Gauge
 	rebuildSeconds  prometheus.Gauge
 	gitErrors       *prometheus.CounterVec
+	writePhase      *prometheus.HistogramVec
 }
 
 // New creates a Metrics with its own registry (plus Go runtime and process
@@ -58,7 +59,11 @@ func New() *Metrics {
 	m.gitErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_srv_git_errors_total", Help: "Failed git operations."},
 		[]string{"op"})
-	m.reg.MustRegister(m.requests, m.duration, m.denied, m.writes, m.externalCommits,
+	m.writePhase = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name: "obs_srv_write_phase_seconds", Help: "Time spent per write phase (lock_wait, external_precommit, write_files, git_commit, index_refresh, index_scan).",
+		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}},
+		[]string{"phase"})
+	m.reg.MustRegister(m.writePhase, m.requests, m.duration, m.denied, m.writes, m.externalCommits,
 		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
@@ -132,4 +137,12 @@ func (m *Metrics) SetRebuildSeconds(s float64) {
 		return
 	}
 	m.rebuildSeconds.Set(s)
+}
+
+// WritePhase records the duration of one phase of a write.
+func (m *Metrics) WritePhase(phase string, seconds float64) {
+	if m == nil {
+		return
+	}
+	m.writePhase.WithLabelValues(phase).Observe(seconds)
 }
