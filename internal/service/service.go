@@ -6,7 +6,14 @@ package service
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
+	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/gitx"
+	"github.com/foolzzz/obs-srv/internal/index"
+	"github.com/foolzzz/obs-srv/internal/metrics"
+	"github.com/foolzzz/obs-srv/internal/zone"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -24,4 +31,129 @@ type API interface {
 	Tags(ctx context.Context, req api.TagsRequest) (api.TagsResponse, error)
 	Lint(ctx context.Context, req api.LintRequest) (api.LintResponse, error)
 	Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyResponse, error)
+}
+
+// Index is the part of *index.Index the service needs.
+type Index interface {
+	Current() *index.Snapshot
+	Scan(ctx context.Context) ([]string, error)
+}
+
+// Store is the part of *store.Store the service needs.
+type Store interface {
+	Apply(ctx context.Context, caller string, req api.ApplyRequest) (api.ApplyResponse, error)
+}
+
+// Git is the part of *gitx.Git the service needs. It may be nil.
+type Git interface {
+	Head(ctx context.Context) (string, error)
+	Log(ctx context.Context, since time.Time, author string) ([]gitx.LogEntry, error)
+}
+
+// Deps carries everything New needs.
+type Deps struct {
+	Index Index
+	Store Store
+	Git   Git // optional
+	Zones *zone.Set
+
+	Root           string // vault directory; used to read non-note text files
+	ReadOnly       bool
+	MaxReadBytes   int // per read result; default 256 KiB
+	Version        string
+	ExternalAuthor string
+	Now            func() time.Time // default time.Now
+	LastScan       func() time.Time // optional; default is the snapshot's BuiltAt
+	Metrics        *metrics.Metrics // optional
+	Logger         *slog.Logger     // optional
+}
+
+// Service implements API.
+type Service struct {
+	Deps
+	log *slog.Logger
+}
+
+// New returns a Service. Zones and Index are required.
+func New(d Deps) *Service {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.MaxReadBytes <= 0 {
+		d.MaxReadBytes = 256 << 10
+	}
+	if d.ExternalAuthor == "" {
+		d.ExternalAuthor = "external"
+	}
+	l := d.Logger
+	if l == nil {
+		l = slog.Default()
+	}
+	return &Service{Deps: d, log: l}
+}
+
+// begin returns the caller and current snapshot, or the error every method
+// shares: no caller -> unauthorized, no snapshot yet -> not_ready.
+func (s *Service) begin(ctx context.Context) (auth.Caller, *index.Snapshot, error) {
+	c, ok := auth.FromContext(ctx)
+	if !ok {
+		return auth.Caller{}, nil, api.Errorf(api.CodeUnauthorized, "no authenticated caller")
+	}
+	snap := s.Index.Current()
+	if snap == nil {
+		return c, nil, api.Errorf(api.CodeNotReady, "index is not ready")
+	}
+	return c, snap, nil
+}
+
+// fail converts an arbitrary error to *api.Error. Details of internal errors
+// are logged, not sent to the caller.
+func (s *Service) fail(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if e, ok := err.(*api.Error); ok {
+		return e
+	}
+	if e := api.AsError(err); e.Code != api.CodeInternal {
+		return e
+	}
+	s.log.Error("internal error", "op", op, "err", err.Error())
+	return api.Errorf(api.CodeInternal, "internal error")
+}
+
+func (s *Service) untrusted(zoneName string) bool {
+	z, ok := s.Zones.Get(zoneName)
+	return ok && z.Untrusted
+}
+
+// Status reports counts, mode, last scan and the head commit.
+func (s *Service) Status(ctx context.Context) (api.StatusResponse, error) {
+	c, snap, err := s.begin(ctx)
+	if err != nil {
+		return api.StatusResponse{}, err
+	}
+	resp := api.StatusResponse{
+		Version:  s.Version,
+		Notes:    len(snap.Notes),
+		Files:    len(snap.Files),
+		ReadOnly: s.ReadOnly,
+		LastScan: snap.BuiltAt,
+		Caller:   c.Name,
+	}
+	if s.LastScan != nil {
+		if t := s.LastScan(); !t.IsZero() {
+			resp.LastScan = t
+		}
+	}
+	if s.Git != nil {
+		head, err := s.Git.Head(ctx)
+		if err != nil {
+			s.Metrics.GitError("head")
+			s.log.Warn("git head failed", "err", err.Error())
+		} else {
+			resp.HeadCommit = head
+		}
+	}
+	return resp, nil
 }
