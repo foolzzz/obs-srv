@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/foolzzz/obs-srv/internal/zone"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
+
+const probeD = "---\nstatus: todo\nprice: 7\ndue: 2026-12-24\nflag: true\nlist: [x, y]\ntags: [game, game/board]\n---\n# D #inline\n"
 
 const gardenBase = `filters:
   and:
@@ -60,6 +63,7 @@ func basesService(t *testing.T, extra map[string]string) *Service {
 		"garden/shelf.base": gardenBase,
 		"garden/other.base": "views: []\n",
 		"garden/notes.txt":  "not a base\n",
+		"probe/d.md":        probeD,
 	}
 	for p, c := range extra {
 		files[p] = c
@@ -174,7 +178,7 @@ func TestBaseQueryUsesLinksAndAllFiles(t *testing.T) {
 			t.Errorf("candidates lack %q: %v", want, paths)
 		}
 	}
-	if all.Columns[0] != "path" || all.Columns[1] != "extension" {
+	if all.Columns[0] != "file path" || all.Columns[1] != "file extension" {
 		t.Errorf("columns = %v", all.Columns)
 	}
 }
@@ -239,3 +243,22 @@ func TestBaseMethodsRequireCallerAndSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestBaseQueryRendersFileTagsInlineFirstAndNullsForMissing(t *testing.T) {
+	s := basesService(t, map[string]string{
+		"probe/probe.base": "views:\n  - type: table\n    name: V\n    filters: file.hasTag(\"game\")\n    order: [file.name, file.size, file.tags, tags, due, flag, list, missing]\n",
+	})
+	resp, err := s.BaseQuery(asCaller("alice"), api.BaseQueryRequest{Path: "probe/probe.base"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []api.BaseRow{{Path: "probe/d.md", Values: map[string]any{
+		"file name": "d", "file size": "106", "file tags": "#inline, #game, #game/board", "tags": "#game, #game/board",
+		"due": "2026-12-24", "flag": "true", "list": "x, y", "missing": nil}}}
+	want[0].Values["file size"] = itoa(len(probeD))
+	if !reflect.DeepEqual(resp.Rows, want) {
+		t.Fatalf("rows = %+v\nwant   %+v", resp.Rows, want)
+	}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
