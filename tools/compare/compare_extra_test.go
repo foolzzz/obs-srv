@@ -109,6 +109,11 @@ func TestParseAliasesVerbose(t *testing.T) {
 			pairs: []obsAlias{{"Tomato Plant", "garden/Tomato Care.md"}, {"[Draft] Compost Guide", "garden/Compost.md"}, {"~/plots", "garden/Plots.md"}},
 		},
 		{
+			name:  "several paths on one line",
+			in:    "Humus\tgarden/Compost.md, garden/Soil.md\nMulch\tgarden/Mulch.md\n",
+			pairs: []obsAlias{{"Humus", "garden/Compost.md"}, {"Humus", "garden/Soil.md"}, {"Mulch", "garden/Mulch.md"}},
+		},
+		{
 			name:  "path on a later line",
 			in:    "Kyoto Trip\ngarden/Kyoto.md\nHumus\tgarden/Compost.md\n",
 			pairs: []obsAlias{{"Kyoto Trip", "garden/Kyoto.md"}, {"Humus", "garden/Compost.md"}},
@@ -970,5 +975,36 @@ func TestRunRequiresCopyClientForRenameCheck(t *testing.T) {
 	cfg.Out = t.TempDir()
 	if err := run(context.Background(), cfg, &fakeRunner{}, fixtureSrv(), nil, &strings.Builder{}); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestCompareExtrasDropsNonMarkdownFromPlainOrphansAndDeadends(t *testing.T) {
+	obs := loadObsFixture(t)
+	srvExp, _ := exportSrv(context.Background(), fixtureSrv())
+	c := newComparer(obs, srvExp, []string{"codex-mem", "mine"})
+	f := fixtureSrv()
+	f.extra.orphans = []string{"codex-mem/Orphan.md"}
+	f.extra.orphansAll = []string{"codex-mem/Orphan.md"}
+	ox := &obsExtra{
+		Errors:     map[string]string{},
+		Orphans:    []string{"codex-mem/Orphan.md", "codex-mem/diagram.png"},
+		OrphansAll: []string{"codex-mem/Orphan.md", "codex-mem/diagram.png"},
+		Deadends:   []string{"codex-mem/data.csv"},
+	}
+	c.compareExtras(context.Background(), ox, collectSrvExtra(context.Background(), f), f)
+	c.finish()
+	if s := statOf(t, c.res, CatOrphans, scopeMain); s.Total != 1 || s.Same != 1 {
+		t.Errorf("orphans must ignore the png: %+v", s)
+	}
+	if s := statOf(t, c.res, CatOrphansAll, scopeMain); s.Total != 2 {
+		t.Errorf("orphans-all stays unfiltered: %+v", s)
+	}
+	var orphanNotice, deadendNotice bool
+	for _, n := range c.res.Notices {
+		orphanNotice = orphanNotice || strings.HasPrefix(n, "orphans: 1 non-markdown")
+		deadendNotice = deadendNotice || strings.HasPrefix(n, "deadends: 1 non-markdown")
+	}
+	if !orphanNotice || !deadendNotice {
+		t.Errorf("notices: %q", c.res.Notices)
 	}
 }

@@ -155,8 +155,7 @@ func parseFrontmatter(content []byte, p *Parsed) {
 		if string(trimCR(content[pos:end])) == "---" {
 			p.FrontmatterRaw = string(content[next:pos])
 			p.BodyStart = nxt
-			m := map[string]any{}
-			if err := yaml.Unmarshal([]byte(p.FrontmatterRaw), &m); err != nil {
+			if m, err := decodeFrontmatter(p.FrontmatterRaw); err != nil {
 				p.FrontmatterErr = err.Error()
 			} else {
 				p.Frontmatter = m
@@ -570,4 +569,158 @@ func scanTasks(content []byte, base int, code ranges, lines lineIndex) []Task {
 		pos = next
 	}
 	return out
+}
+
+// decodeFrontmatter decodes a YAML mapping into map[string]any. Unlike a
+// direct decode it accepts mapping and sequence keys (template placeholders
+// such as "{{date}}" parse as mapping keys) and turns them into strings the
+// way Obsidian does. Duplicate keys are an error.
+func decodeFrontmatter(raw string) (map[string]any, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+		// Obsidian accepts an empty key written as a bare ": value" line;
+		// yaml.v3 does not. Retry once with those keys made explicit.
+		fixed := emptyKeyLine.ReplaceAllString(raw, `"":$1`)
+		if fixed == raw {
+			return nil, err
+		}
+		doc = yaml.Node{}
+		if err2 := yaml.Unmarshal([]byte(fixed), &doc); err2 != nil {
+			return nil, err
+		}
+	}
+	if doc.Kind == 0 { // empty document
+		return map[string]any{}, nil
+	}
+	root := &doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+		root = root.Content[0]
+	}
+	root = resolveAlias(root)
+	if root.Kind == yaml.ScalarNode && root.Tag == "!!null" {
+		return map[string]any{}, nil
+	}
+	if root.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("frontmatter is not a mapping (line %d)", root.Line)
+	}
+	v, err := convertYAML(root, 0)
+	if err != nil {
+		return nil, err
+	}
+	return v.(map[string]any), nil
+}
+
+var emptyKeyLine = regexp.MustCompile(`(?m)^:([ \t]|$)`)
+
+const maxYAMLDepth = 200
+
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for i := 0; n.Kind == yaml.AliasNode && n.Alias != nil && i < maxYAMLDepth; i++ {
+		n = n.Alias
+	}
+	return n
+}
+
+func convertYAML(n *yaml.Node, depth int) (any, error) {
+	if depth > maxYAMLDepth {
+		return nil, fmt.Errorf("yaml nesting too deep")
+	}
+	n = resolveAlias(n)
+	switch n.Kind {
+	case yaml.ScalarNode:
+		var v any
+		if err := n.Decode(&v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	case yaml.SequenceNode:
+		out := make([]any, 0, len(n.Content))
+		for _, c := range n.Content {
+			v, err := convertYAML(c, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	case yaml.MappingNode:
+		out := make(map[string]any, len(n.Content)/2)
+		seen := make(map[string]bool, len(n.Content)/2)
+		var merged []*yaml.Node
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, vn := n.Content[i], n.Content[i+1]
+			if k.Kind == yaml.ScalarNode && k.Tag == "!!merge" {
+				merged = append(merged, resolveAlias(vn))
+				continue
+			}
+			key := yamlKeyString(k, depth+1)
+			if seen[key] {
+				return nil, fmt.Errorf("yaml: line %d: mapping key %q already defined", k.Line, key)
+			}
+			seen[key] = true
+			v, err := convertYAML(vn, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = v
+		}
+		// Merge keys fill only keys the mapping does not define itself.
+		for _, m := range merged {
+			srcs := []*yaml.Node{m}
+			if m.Kind == yaml.SequenceNode {
+				srcs = m.Content
+			}
+			for _, src := range srcs {
+				mv, err := convertYAML(src, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				if mm, ok := mv.(map[string]any); ok {
+					for k, v := range mm {
+						if !seen[k] {
+							if _, dup := out[k]; !dup {
+								out[k] = v
+							}
+						}
+					}
+				}
+			}
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+// yamlKeyString renders a mapping key as Obsidian does: scalars as their
+// text (null as ""), mappings as "{ k, k: v }" and sequences as "[ a, b ]".
+func yamlKeyString(n *yaml.Node, depth int) string {
+	n = resolveAlias(n)
+	if depth > maxYAMLDepth {
+		return ""
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.Tag == "!!null" {
+			return ""
+		}
+		return n.Value
+	case yaml.SequenceNode:
+		parts := make([]string, 0, len(n.Content))
+		for _, c := range n.Content {
+			parts = append(parts, yamlKeyString(c, depth+1))
+		}
+		return "[ " + strings.Join(parts, ", ") + " ]"
+	case yaml.MappingNode:
+		parts := make([]string, 0, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := yamlKeyString(n.Content[i], depth+1), resolveAlias(n.Content[i+1])
+			if v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
+				parts = append(parts, k)
+			} else {
+				parts = append(parts, k+": "+yamlKeyString(v, depth+1))
+			}
+		}
+		return "{ " + strings.Join(parts, ", ") + " }"
+	}
+	return ""
 }

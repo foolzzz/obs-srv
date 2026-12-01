@@ -293,6 +293,23 @@ func (c *comparer) compareOutline(ctx context.Context, srv SrvAPI) error {
 	return nil
 }
 
+// markdownOnly drops non-.md paths from Obsidian's output. obs-srv lists
+// markdown notes only, while Obsidian's `deadends` ignores its `all` flag and
+// `orphans` also lists files with other extensions. The number dropped is
+// reported in the notices.
+func (c *comparer) markdownOnly(cat string, paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if strings.HasSuffix(strings.ToLower(p), ".md") {
+			out = append(out, p)
+		}
+	}
+	if n := len(paths) - len(out); n > 0 {
+		c.res.Notices = append(c.res.Notices, fmt.Sprintf("%s: %d non-markdown path(s) in Obsidian's output were dropped before comparing (obs-srv lists markdown notes only)", cat, n))
+	}
+	return out
+}
+
 // compareExtras runs the comparisons that need more than the metadata-cache
 // export. A category that cannot be fetched is reported in Result.Errors and
 // leaves an empty row in the summary.
@@ -308,13 +325,13 @@ func (c *comparer) compareExtras(ctx context.Context, ox *obsExtra, sx *srvExtra
 		return oe != "" || se != ""
 	}
 	if !failed(CatOrphans) {
-		c.comparePathSets(CatOrphans, ox.Orphans, sx.Orphans, c.fileScope)
+		c.comparePathSets(CatOrphans, c.markdownOnly(CatOrphans, ox.Orphans), sx.Orphans, c.fileScope)
 	}
 	if !failed(CatOrphansAll) {
 		c.comparePathSets(CatOrphansAll, ox.OrphansAll, sx.OrphansAll, c.fileScope)
 	}
 	if !failed(CatDeadends) {
-		c.comparePathSets(CatDeadends, ox.Deadends, sx.Deadends, c.fileScope)
+		c.comparePathSets(CatDeadends, c.markdownOnly(CatDeadends, ox.Deadends), sx.Deadends, c.fileScope)
 	}
 	if !failed(CatDeadendsAll) {
 		c.comparePathSets(CatDeadendsAll, ox.DeadendsAll, sx.DeadendsAll, c.fileScope)
