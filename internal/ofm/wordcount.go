@@ -10,9 +10,8 @@ import (
 // The frontmatter (through its closing fence line) is excluded. Characters is
 // the length of the remaining text in UTF-16 code units. Every CJK ideograph,
 // hiragana and katakana character is one word; other words are runs of
-// letters and decimal digits. Inside a run, a straight apostrophe or hyphen
-// joins two letters/digits, and a '.' or ',' joins two digits. Everything
-// else separates words.
+// letters, decimal digits, hyphens and straight apostrophes (so a lone "-" is
+// a word). A '.' or ',' joins two digits. Everything else separates words.
 func WordCount(content []byte) (words, characters int) {
 	var p Parsed
 	parseFrontmatter(content, &p)
@@ -42,7 +41,7 @@ func isCJKWord(r rune) bool {
 
 // isWordChar reports whether r can be part of a multi-character word.
 func isWordChar(r rune) bool {
-	return !isCJKWord(r) && (unicode.IsLetter(r) || unicode.Is(unicode.Nd, r) || unicode.IsMark(r))
+	return !isCJKWord(r) && (r == '-' || r == '\'' || unicode.IsLetter(r) || unicode.Is(unicode.Nd, r) || unicode.IsMark(r))
 }
 
 func countWords(b []byte) int {
@@ -60,22 +59,11 @@ func countWords(b []byte) int {
 				words++
 				inWord = true
 			}
-		case inWord && i+1 < len(rs) && joins(rs[i-1], r, rs[i+1]):
-			// connector inside a word: keep the run going
+		case inWord && (r == '.' || r == ',') && i+1 < len(rs) && unicode.Is(unicode.Nd, rs[i-1]) && unicode.Is(unicode.Nd, rs[i+1]):
+			// decimal or thousands separator inside a number
 		default:
 			inWord = false
 		}
 	}
 	return words
-}
-
-// joins reports whether connector c between prev and next stays inside a word.
-func joins(prev, c, next rune) bool {
-	switch c {
-	case '\'', '-':
-		return isWordChar(prev) && isWordChar(next)
-	case '.', ',':
-		return unicode.Is(unicode.Nd, prev) && unicode.Is(unicode.Nd, next)
-	}
-	return false
 }

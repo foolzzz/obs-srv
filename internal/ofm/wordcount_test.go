@@ -34,7 +34,7 @@ func TestWordCount(t *testing.T) {
 		{"symbols are not words", "Ⅳ ① ²", 0, 5},
 		{"empty", "", 0, 0},
 		{"crlf frontmatter excluded", "---\r\nk: v\r\n---\r\nbody words", 2, 10},
-		{"unterminated frontmatter counts", "---\nk: v\nbody", 3, 13},
+		{"unterminated frontmatter counts, fence line is a word", "---\nk: v\nbody", 4, 13},
 		{"trailing hyphen does not join", "well- done", 2, 10},
 		{"decomposed accent stays in word", "café ok", 2, 8},
 	}

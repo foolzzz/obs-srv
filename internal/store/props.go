@@ -279,8 +279,67 @@ func marshalYAML(v any) (string, error) {
 	return buf.String(), nil
 }
 
-// flowItem renders one list item the way it must be written inside [...].
-func flowItem(v any) (string, error) {
+var (
+	yamlIntRe   = regexp.MustCompile(`^[-+]?[0-9]+$|^0o[0-7]+$|^0x[0-9a-fA-F]+$`)
+	yamlFloatRe = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$|^[-+]?\.(inf|Inf|INF)$|^\.(nan|NaN|NAN)$`)
+)
+
+// plainStringSafe reports whether s can take the plain/double-quoted path of
+// renderString; anything with control or line-break characters is left to the
+// YAML encoder, which picks block scalars or escapes.
+func plainStringSafe(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 || r == 0xFEFF || r == utf8.RuneError {
+			return false
+		}
+	}
+	return true
+}
+
+// needsQuotes decides, with YAML 1.2 core-schema rules, whether the string s
+// would not read back as the same string when written plain. inFlow adds the
+// flow-collection indicators.
+func needsQuotes(s string, inFlow bool) bool {
+	switch {
+	case s == "", s != strings.TrimSpace(s):
+		return true
+	case s == "null" || s == "Null" || s == "NULL" || s == "~":
+		return true
+	case strings.EqualFold(s, "true") || strings.EqualFold(s, "false"):
+		return true
+	case yamlIntRe.MatchString(s) || yamlFloatRe.MatchString(s):
+		return true
+	case strings.ContainsRune("-?:,[]{}#&*!|>'\"%@`", rune(s[0])):
+		return true
+	case strings.Contains(s, ": ") || strings.HasSuffix(s, ":") || strings.Contains(s, " #"):
+		return true
+	case inFlow && strings.ContainsAny(s, ",[]{}"):
+		return true
+	}
+	return false
+}
+
+// renderString writes s plain when that reads back unchanged and in double
+// quotes otherwise, like Obsidian.
+func renderString(s string, inFlow bool) string {
+	if !needsQuotes(s, inFlow) {
+		return s
+	}
+	var sb strings.Builder
+	sb.WriteByte('"')
+	for _, r := range s {
+		if r == '"' || r == '\\' {
+			sb.WriteByte('\\')
+		}
+		sb.WriteRune(r)
+	}
+	sb.WriteByte('"')
+	return sb.String()
+}
+
+// yamlItem renders one list item through the YAML encoder; used for values
+// the plain-string renderer does not cover.
+func yamlItem(v any) (string, error) {
 	var n yaml.Node
 	if err := n.Encode([]any{v}); err != nil {
 		return "", err
@@ -297,10 +356,25 @@ func flowItem(v any) (string, error) {
 	return out[1 : len(out)-1], nil
 }
 
+// listItem renders one list item for a block ("- item") or flow ("[item]") list.
+func listItem(v any, inFlow bool) (string, error) {
+	if s, ok := v.(string); ok && plainStringSafe(s) {
+		return renderString(s, inFlow), nil
+	}
+	return yamlItem(v)
+}
+
+// listStyle selects how a new or rewritten list is laid out.
+type listStyle struct {
+	flow   bool
+	indent string // item indentation for block lists
+}
+
+var defaultListStyle = listStyle{indent: "  "}
+
 // renderProp returns the lines (newline separated, with a trailing newline)
-// that declare name with value. blockIndent non-nil selects block style for
-// lists, with that indentation.
-func renderProp(name string, value any, blockIndent *string) (string, error) {
+// that declare name with value; lists use the given style.
+func renderProp(name string, value any, st listStyle) (string, error) {
 	if err := validatePropName(name); err != nil {
 		return "", err
 	}
@@ -309,6 +383,9 @@ func renderProp(name string, value any, blockIndent *string) (string, error) {
 		return "", err
 	}
 	if !isList {
+		if str, ok := scalar.(string); ok && plainStringSafe(str) {
+			return name + ": " + renderString(str, false) + "\n", nil
+		}
 		out, err := marshalYAML(map[string]any{name: scalar})
 		if err != nil {
 			return "", fmt.Errorf("render property: %w", err)
@@ -318,28 +395,50 @@ func renderProp(name string, value any, blockIndent *string) (string, error) {
 	if len(list) == 0 {
 		return name + ": []\n", nil
 	}
-	if blockIndent != nil {
-		var sb strings.Builder
-		sb.WriteString(name + ":\n")
-		for _, it := range list {
-			s, err := flowItem(it)
-			if err != nil {
-				return "", fmt.Errorf("render property: %w", err)
-			}
-			sb.WriteString(*blockIndent + "- " + s + "\n")
+	items := make([]string, len(list))
+	for i, it := range list {
+		if items[i], err = listItem(it, st.flow); err != nil {
+			return "", fmt.Errorf("render property: %w", err)
 		}
-		return sb.String(), nil
 	}
-	var n yaml.Node
-	if err := n.Encode(list); err != nil {
-		return "", fmt.Errorf("render property: %w", err)
+	if st.flow {
+		return name + ": [" + strings.Join(items, ", ") + "]\n", nil
 	}
-	n.Style = yaml.FlowStyle
-	out, err := marshalYAML(&n)
-	if err != nil {
-		return "", fmt.Errorf("render property: %w", err)
+	var sb strings.Builder
+	sb.WriteString(name + ":\n")
+	for _, it := range items {
+		sb.WriteString(st.indent + "- " + it + "\n")
 	}
-	return name + ": " + out, nil
+	return sb.String(), nil
+}
+
+// frontmatterHasFlowList reports whether any top-level value of the
+// frontmatter (the lines between the fences) is a flow-style list.
+func frontmatterHasFlowList(b []byte, ls []lineSpan, closeIdx int) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b[ls[0].end:ls[closeIdx].start], &doc); err != nil || len(doc.Content) == 0 {
+		return false
+	}
+	m := doc.Content[0]
+	if m.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 1; i < len(m.Content); i += 2 {
+		if v := m.Content[i]; v.Kind == yaml.SequenceNode && v.Style&yaml.FlowStyle != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// existingFlowList reports whether the block at [start,end) is a flow list.
+func existingFlowList(b []byte, ls []lineSpan, start int) bool {
+	key := ls[start].text(b)
+	i := strings.Index(key, ":")
+	if i < 0 {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(key[i+1:]), "[")
 }
 
 func withEOL(s, eol string) string {
@@ -362,7 +461,7 @@ func setProperty(content []byte, name string, value any) ([]byte, error) {
 	ls := splitLines(content)
 	closeIdx := frontmatterEnd(content, ls)
 	if closeIdx < 0 {
-		text, err := renderProp(name, value, nil)
+		text, err := renderProp(name, value, defaultListStyle)
 		if err != nil {
 			return nil, err
 		}
@@ -381,11 +480,15 @@ func setProperty(content []byte, name string, value any) ([]byte, error) {
 	var out []byte
 	if blocks := keyBlocks(content, ls, closeIdx, name); len(blocks) > 0 {
 		s, e := blocks[0][0], blocks[0][1]
-		var indent *string
+		// An existing list keeps its style; anything else follows the
+		// frontmatter's flow-list convention, defaulting to block.
+		style := listStyle{flow: frontmatterHasFlowList(content, ls, closeIdx), indent: "  "}
 		if ind, ok := blockListIndent(content, ls, s, e); ok {
-			indent = &ind
+			style = listStyle{indent: ind}
+		} else if existingFlowList(content, ls, s) {
+			style = listStyle{flow: true}
 		}
-		text, err := renderProp(name, value, indent)
+		text, err := renderProp(name, value, style)
 		if err != nil {
 			return nil, err
 		}
@@ -394,7 +497,7 @@ func setProperty(content []byte, name string, value any) ([]byte, error) {
 		}
 		out = splice(content, ls[s].start, ls[e-1].end, withEOL(text, eol))
 	} else {
-		text, err := renderProp(name, value, nil)
+		text, err := renderProp(name, value, listStyle{flow: frontmatterHasFlowList(content, ls, closeIdx), indent: "  "})
 		if err != nil {
 			return nil, err
 		}
@@ -499,7 +602,7 @@ func validatePropOp(op api.Op) error {
 	}
 	switch op.Op {
 	case api.OpPropSet:
-		_, err := renderProp(op.Name, op.Value, nil)
+		_, err := renderProp(op.Name, op.Value, defaultListStyle)
 		return err
 	case api.OpPropRemove:
 		return validatePropName(op.Name)
