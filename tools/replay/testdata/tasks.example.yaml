@@ -1,0 +1,28 @@
+# Fictional example tasks against the sample vault in testdata/vault.
+- id: read-chore-due
+  kind: read
+  prompt: "In the note mine/chores.md, what is the due date and who is listed as owner? Answer briefly."
+  checks:
+    answer_contains: ["2026-03-01", "sam"]
+    answer_not_contains: ["2031"]
+
+- id: read-salt-preference
+  kind: read
+  prompt: "What does the cooking preference note under codex-mem say about savory (salty) food? Answer in one sentence."
+  checks:
+    answer_contains_any:
+      - ["少盐", "less salt", "low salt", "little salt"]
+      - ["香草", "herb"]
+
+- id: write-watering-note
+  kind: write
+  prompt: >-
+    Create a new note codex-mem/watering-schedule.md with frontmatter kind: note and a one-line
+    summary, and a body that says "Water the ferns every Tuesday". Commit it with a one-line reason.
+  checks:
+    files:
+      - path: codex-mem/watering-schedule.md
+        contains: ["kind: note", "Water the ferns every Tuesday"]
+      - path: codex-mem/AGENTS.md
+        exists: true
+    min_new_commits: 1
