@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,12 @@ type config struct {
 	Queries   string
 	Zones     []string
 	Out       string
+
+	// Rename check (optional): both sides must be separate copies of the vault.
+	RenameCheck   int
+	CopyVault     string
+	CopyURL       string
+	CopyTokenFile string
 }
 
 func main() {
@@ -39,6 +46,10 @@ func main() {
 	flag.StringVar(&cfg.Queries, "queries", "", "file with one search query per line (optional)")
 	flag.StringVar(&zones, "zones", "codex-mem,mine", "comma-separated zones (top-level folders) to compare")
 	flag.StringVar(&cfg.Out, "out", "", "output directory (default local/compare/<timestamp>)")
+	flag.IntVar(&cfg.RenameCheck, "rename-check", 0, "rename N notes with at least two backlinks on separate vault copies and compare the rewritten links (0 = off)")
+	flag.StringVar(&cfg.CopyVault, "obsidian-copy-vault", "", "rename check: Obsidian vault name of the copy (must differ from --obsidian-vault)")
+	flag.StringVar(&cfg.CopyURL, "copy-obs-url", "", "rename check: obs-srv base URL serving the copy (must differ from --obs-url)")
+	flag.StringVar(&cfg.CopyTokenFile, "copy-token-file", "", "rename check: file holding the bearer token of the copy's obs-srv")
 	flag.Parse()
 	cfg.Zones = splitList(zones)
 
@@ -57,7 +68,16 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	client := &api.Client{BaseURL: cfg.ObsURL, Token: token, HTTP: &apiHTTP}
-	if err := run(ctx, cfg, execRunner{}, client, os.Stdout); err != nil {
+	var copyClient CopyAPI
+	if cfg.RenameCheck > 0 {
+		copyToken, err := readToken(cfg.CopyTokenFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "compare:", err)
+			os.Exit(1)
+		}
+		copyClient = &api.Client{BaseURL: cfg.CopyURL, Token: copyToken, HTTP: &apiHTTP}
+	}
+	if err := run(ctx, cfg, execRunner{Timeout: callTimeout}, client, copyClient, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "compare:", err)
 		os.Exit(1)
 	}
@@ -73,8 +93,10 @@ func validate(cfg config) error {
 		return errors.New("--obsidian-vault is required")
 	case len(cfg.Zones) == 0:
 		return errors.New("--zones must name at least one zone")
+	case cfg.RenameCheck < 0:
+		return errors.New("--rename-check must not be negative")
 	}
-	return nil
+	return checkRenameConfig(cfg)
 }
 
 func readToken(path string) (string, error) {
@@ -116,7 +138,14 @@ func readQueries(path string) ([]string, error) {
 }
 
 // run performs the export, comparison and report. Differences are not errors.
-func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, stdout io.Writer) error {
+// cp is only used when cfg.RenameCheck is set.
+func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, cp CopyAPI, stdout io.Writer) error {
+	if err := checkRenameConfig(cfg); err != nil {
+		return err
+	}
+	if cfg.RenameCheck > 0 && cp == nil {
+		return errors.New("rename check needs a client for the copy")
+	}
 	var queries []string
 	if cfg.Queries != "" {
 		var err error
@@ -133,8 +162,14 @@ func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, stdout io.Writer
 		return err
 	}
 	c := newComparer(obs, exp, cfg.Zones)
+	c.compareExtras(ctx, collectObsExtra(ctx, r, cfg.Bin, cfg.Vault), collectSrvExtra(ctx, srv), srv)
 	for _, q := range queries {
 		c.res.Search = append(c.res.Search, searchQuery(ctx, c, r, srv, cfg, q))
+	}
+	if cfg.RenameCheck > 0 {
+		if err := c.renameCheck(ctx, cfg, r, cp); err != nil {
+			return err
+		}
 	}
 	c.finish()
 	res := c.res
@@ -148,25 +183,30 @@ func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, stdout io.Writer
 }
 
 func searchQuery(ctx context.Context, c *comparer, r Runner, srv SrvAPI, cfg config, q string) QueryResult {
-	out, err := r.Run(ctx, cfg.Bin, "vault="+cfg.Vault, "search", "query="+q, "limit=50")
+	out, err := r.Run(ctx, cfg.Bin, "vault="+cfg.Vault, "search", "query="+q, "limit="+strconv.Itoa(obsSearchLimit), "format=json")
 	if err != nil {
-		return QueryResult{Query: q, Coverage: -1, Error: err.Error()}
+		return QueryResult{Query: q, Coverage: -1, Recall: -1, Error: err.Error()}
 	}
+	all := parseSearchOutput(out)
 	var obsPaths []string
-	for _, p := range parseSearchOutput(out) {
+	for _, p := range all {
 		if c.scope(p) == scopeMain {
 			obsPaths = append(obsPaths, p)
 		}
 	}
-	resp, err := srv.Search(ctx, api.SearchRequest{Query: q, Limit: 30, Zones: cfg.Zones})
+	resp, err := srv.Search(ctx, api.SearchRequest{Query: q, Limit: recallMax, Zones: cfg.Zones})
 	if err != nil {
-		return QueryResult{Query: q, Coverage: -1, Error: err.Error()}
+		return QueryResult{Query: q, Coverage: -1, Recall: -1, Error: err.Error()}
 	}
 	var srvPaths []string
 	for _, h := range resp.Hits {
 		srvPaths = append(srvPaths, h.Path)
 	}
-	return c.compareSearch(q, obsPaths, srvPaths)
+	// The ordering table compares the top 30 of each side; recall uses all of
+	// obs-srv's hits.
+	qr := c.compareSearch(q, obsPaths, srvPaths[:min(len(srvPaths), searchCap)])
+	c.addRecall(&qr, obsPaths, srvPaths, resp.Total, len(all) >= obsSearchLimit)
+	return qr
 }
 
 var apiHTTP = http.Client{Timeout: 2 * time.Minute}

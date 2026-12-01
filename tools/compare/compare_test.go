@@ -18,6 +18,8 @@ import (
 type fakeRunner struct {
 	evalOut  string
 	searches map[string]string
+	cmds     map[string]string // other commands, keyed by their arguments after vault=
+	cmdErrs  map[string]error
 	err      error
 	calls    [][]string
 }
@@ -38,10 +40,18 @@ func (f *fakeRunner) Run(_ context.Context, bin string, args ...string) (string,
 		}
 		return out, nil
 	}
+	key := strings.Join(args[1:], " ")
+	if err := f.cmdErrs[key]; err != nil {
+		return "", err
+	}
+	if out, ok := f.cmds[key]; ok {
+		return out, nil
+	}
 	return "", fmt.Errorf("unexpected command %v", args)
 }
 
 type fakeSrv struct {
+	extra     fakeExtra
 	entries   []api.NoteMeta
 	notes     map[string]api.ReadResult
 	tags      []api.TagCount
@@ -398,7 +408,7 @@ func TestRunWritesReportAndSummary(t *testing.T) {
 	out := filepath.Join(dir, "out")
 	var stdout strings.Builder
 	cfg := config{Vault: "demo", Bin: "obsidian", Queries: qfile, Zones: []string{"codex-mem", "mine"}, Out: out}
-	if err := run(context.Background(), cfg, r, fixtureSrv(), &stdout); err != nil {
+	if err := run(context.Background(), cfg, r, fixtureSrv(), nil, &stdout); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stdout.String(), "category") || !strings.Contains(stdout.String(), "search") {
@@ -436,7 +446,7 @@ func TestRunWritesReportAndSummary(t *testing.T) {
 
 func TestRunReportsOperationalErrors(t *testing.T) {
 	cfg := config{Vault: "demo", Bin: "obsidian", Zones: []string{"mine"}, Out: t.TempDir()}
-	if err := run(context.Background(), cfg, &fakeRunner{err: errors.New("no app")}, fixtureSrv(), &strings.Builder{}); err == nil {
+	if err := run(context.Background(), cfg, &fakeRunner{err: errors.New("no app")}, fixtureSrv(), nil, &strings.Builder{}); err == nil {
 		t.Fatal("expected error when Obsidian cannot be run")
 	}
 }

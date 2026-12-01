@@ -27,7 +27,12 @@
         {"key": "related", "link": "Compost", "original": "[[Compost]]", "displayText": "Compost", "dest": "codex-mem/Compost.md"}
       ],
       "frontmatter": {"kind": "guide", "summary": "Growing tomatoes", "aliases": ["Tomatoes"], "tags": ["garden", "Veg"]},
-      "tags": ["#watering"]
+      "tags": ["#watering"],
+      "headings": [
+        {"level": 1, "heading": "Tomato Care", "line": 2},
+        {"level": 2, "heading": "Watering", "line": 15},
+        {"level": 2, "heading": "Pruning", "line": 30}
+      ]
     },
     "codex-mem/Compost.md": {
       "links": [], "embeds": [], "frontmatterLinks": [],
