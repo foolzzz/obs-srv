@@ -21,7 +21,7 @@ func TestInitOnMissingDirectoryCreatesRepoWithGitignore(t *testing.T) {
 	if got := e.gitRun("symbolic-ref", "--short", "HEAD"); got != "main" {
 		t.Fatalf("branch = %q", got)
 	}
-	if got := e.read(".gitignore"); got != "/generated/\n/inbox/\n" {
+	if got := e.read(".gitignore"); got != ".DS_Store\n.trash/\n.obsidian/workspace*.json\n/generated/\n/inbox/\n" {
 		t.Fatalf(".gitignore = %q", got)
 	}
 	if got := e.gitRun("log", "--format=%an|%s"); got != "obs-srv|obs-srv: initial import" {
@@ -31,26 +31,48 @@ func TestInitOnMissingDirectoryCreatesRepoWithGitignore(t *testing.T) {
 
 func TestInitImportsExistingTrackedZoneFilesOnly(t *testing.T) {
 	e := newEnv(t, map[string]string{
-		"Home.md":            "home\n",
-		"codex-mem/a.md":     "a\n",
-		"mine/b.md":          "b\n",
-		"inbox/c.md":         "c\n",
-		"generated/d.md":     "d\n",
-		".obsidian/app.json": "{}\n",
-		"codex-mem/花园.md":    "花\n",
+		"Home.md":                  "home\n",
+		"codex-mem/a.md":           "a\n",
+		"mine/b.md":                "b\n",
+		"inbox/c.md":               "c\n",
+		"generated/d.md":           "d\n",
+		".obsidian/app.json":       "{}\n",
+		".obsidian/workspace.json": "{}\n",
+		".DS_Store":                "x",
+		"codex-mem/花园.md":          "花\n",
 	})
 	files := strings.Fields(e.gitRun("ls-files"))
-	want := ".gitignore Home.md codex-mem/a.md codex-mem/花园.md mine/b.md"
+	want := ".gitignore .obsidian/app.json Home.md codex-mem/a.md codex-mem/花园.md mine/b.md"
 	if strings.Join(files, " ") != want {
 		t.Fatalf("tracked = %v\nwant     %s", files, want)
 	}
-	if e.gitRun("status", "--porcelain") != "?? .obsidian/" {
-		t.Fatalf("status = %q", e.gitRun("status", "--porcelain"))
+	// Nothing is left for CommitExternal to pick up after the import.
+	if h, paths, err := e.st.CommitExternal(context.Background(), 0, time.Now().Add(time.Hour)); err != nil || h != "" || paths != nil {
+		t.Fatalf("external after Init = %q %v %v", h, paths, err)
 	}
 	// A second Init is a no-op.
 	head := e.head()
 	if err := e.st.Init(context.Background()); err != nil || e.head() != head {
 		t.Fatalf("second Init: %v, head changed %v", err, e.head() != head)
+	}
+}
+
+func TestInitKeepsExistingGitignore(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "vault")
+	writeFile(t, root, ".gitignore", "drafts/\n")
+	writeFile(t, root, "drafts/x.md", "x\n")
+	writeFile(t, root, "codex-mem/a.md", "a\n")
+	zs, _ := zone.NewSet(zone.Default())
+	g := gitx.New(root)
+	if err := New(root, zs, g, nil, Options{}).Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, ".gitignore")); string(b) != "drafts/\n" {
+		t.Fatalf(".gitignore rewritten: %q", b)
+	}
+	out, _ := g.Run(context.Background(), "ls-files")
+	if strings.Join(strings.Fields(out), " ") != ".gitignore codex-mem/a.md" {
+		t.Fatalf("tracked = %q", out)
 	}
 }
 

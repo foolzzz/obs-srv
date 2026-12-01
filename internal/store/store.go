@@ -10,6 +10,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -86,52 +87,36 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.git.Run(ctx, "init", "-q", "-b", "main"); err != nil {
 		return err
 	}
-	var ignore []string
-	for _, z := range s.zones.All() {
-		if !z.Git && z.Prefix != "" {
-			ignore = append(ignore, "/"+z.Prefix)
+	// A fresh repository gets a .gitignore for untracked zones and editor or
+	// OS state, unless the directory already has one.
+	if _, err := os.Lstat(s.abs(".gitignore")); errors.Is(err, fs.ErrNotExist) {
+		ignore := []string{".DS_Store", ".trash/", ".obsidian/workspace*.json"}
+		for _, z := range s.zones.All() {
+			if !z.Git && z.Prefix != "" {
+				ignore = append(ignore, "/"+z.Prefix)
+			}
 		}
-	}
-	paths := []string(nil)
-	if len(ignore) > 0 {
-		sort.Strings(ignore)
 		if err := os.WriteFile(s.abs(".gitignore"), []byte(strings.Join(ignore, "\n")+"\n"), 0o644); err != nil {
 			return fmt.Errorf("write .gitignore: %w", err)
 		}
-		paths = append(paths, ".gitignore")
+	} else if err != nil {
+		return fmt.Errorf("stat .gitignore: %w", err)
 	}
-	err = filepath.WalkDir(s.root, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return werr
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if p == s.root {
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".") {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(s.root, p)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if s.zones.Of(rel).Git {
-			paths = append(paths, rel)
-		}
-		return nil
-	})
+	// Import exactly what git would report as untracked (it honours
+	// .gitignore and includes hidden directories such as .obsidian/), limited
+	// to git-tracked zones. This is the same view CommitExternal uses, so the
+	// first scan does not find leftovers to commit as external changes.
+	entries, err := s.git.Status(ctx)
 	if err != nil {
 		return fmt.Errorf("scan vault for initial import: %w", err)
 	}
+	var paths []string
+	for _, e := range entries {
+		if s.zones.Of(e.Path).Git {
+			paths = append(paths, e.Path)
+		}
+	}
+	sort.Strings(paths)
 	if _, err := s.git.Commit(ctx, paths, "obs-srv", "obs-srv: initial import"); err != nil {
 		return err
 	}

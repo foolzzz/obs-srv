@@ -4,3 +4,6 @@
 *.out
 # local-only data: real vault copies, comparison exports and reports
 /local/
+
+# Local compose config (holds token hashes)
+/deploy/compose/config.yaml

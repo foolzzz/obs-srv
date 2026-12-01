@@ -99,8 +99,8 @@ func TestSampleVaultMoveRewritesBacklinksAndIndexFollows(t *testing.T) {
 			t.Errorf("%s missing from Rewritten %v", p, r.Rewritten)
 		}
 	}
-	// Only the hidden directory, which the initial import skips, may be untracked.
-	if st := e.gitRun("status", "--porcelain"); st != "?? .obsidian/" {
+	// The initial import includes .obsidian/, so the tree is clean.
+	if st := e.gitRun("status", "--porcelain"); st != "" {
 		t.Fatalf("tree dirty: %s", st)
 	}
 

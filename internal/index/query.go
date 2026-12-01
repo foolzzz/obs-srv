@@ -131,7 +131,7 @@ func (s *Snapshot) Search(req api.SearchRequest, zones map[string]bool) api.Sear
 			NoteMeta:     metaFromFile(c.path, f, c.note),
 			Score:        c.score,
 			MatchedTerms: c.matchedTerms,
-			Snippet:      makeSnippet(c.note.Content, c.note.Lower, terms),
+			Snippet:      makeSnippet(noteBody(c.note), "", terms),
 		}
 	}
 	return resp
@@ -824,6 +824,14 @@ func makeSnippet(content, lower string, terms []string) string {
 	startRune := max(0, matchStartRune-snippetContextRunes)
 	endRune := min(totalRunes, matchEndRune+snippetContextRunes)
 	return flattenSnippet(content[runeStarts[startRune]:runeStarts[endRune]], startRune > 0, endRune < totalRunes)
+}
+
+// noteBody is the note text after its frontmatter; snippets never show YAML.
+func noteBody(n *Note) string {
+	if n.BodyStart > 0 && n.BodyStart <= len(n.Content) {
+		return n.Content[n.BodyStart:]
+	}
+	return n.Content
 }
 
 func headSnippet(content string, maxRunes int) string {
