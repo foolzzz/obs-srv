@@ -115,6 +115,7 @@ type app struct {
 
 	lastScan    atomic.Int64 // unix nanos of the last successful scan
 	lastExtScan time.Time    // last CommitExternal run (loop goroutine only)
+	lastMaint   time.Time    // last git maintenance run (loop goroutine only)
 	metricsSnap *index.Snapshot
 	readyWindow time.Duration
 }
@@ -238,7 +239,23 @@ func (a *app) tick(ctx context.Context) {
 			a.scan(ctx)
 		}
 	}
+	a.maintain(ctx)
 	a.updateIndexMetrics()
+}
+
+// maintainEvery spaces out `git maintenance run --auto`, which commits no
+// longer trigger themselves (see gitx.CommitIndexed).
+const maintainEvery = 10 * time.Minute
+
+func (a *app) maintain(ctx context.Context) {
+	if a.cfg.ReadOnly || time.Since(a.lastMaint) < maintainEvery {
+		return
+	}
+	a.lastMaint = time.Now()
+	if err := a.store.Maintain(ctx); err != nil && ctx.Err() == nil {
+		a.metrics.GitError("maintenance")
+		a.log.Error("git maintenance failed", "err", err.Error())
+	}
 }
 
 // externalRecheck bounds how long an out-of-band edit the index cannot see

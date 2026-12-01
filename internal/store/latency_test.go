@@ -26,6 +26,7 @@ func TestApplyReportsEveryWritePhase(t *testing.T) {
 			mu.Unlock()
 		},
 	})
+	e.st.lastRefresh = time.Now().Add(-time.Hour) // make the periodic refresh due
 	e.mustApply("alice", "add note", api.Op{Op: api.OpWrite, Path: "codex-mem/a.md", SHA256: ptr(""), Content: "a\n"})
 
 	var phases []string
@@ -58,7 +59,7 @@ func TestApplyOnlyCommitsExternalEditsOfTouchedPaths(t *testing.T) {
 	}
 }
 
-func TestApplyLeavesIndexFreshForUntouchedFiles(t *testing.T) {
+func TestApplyRefreshesStaleIndexWhenDue(t *testing.T) {
 	e := newEnv(t, map[string]string{"codex-mem/a.md": "a\n", "codex-mem/b.md": "b\n"})
 	// Same content, new mtime: what an rsync or a clone leaves behind.
 	stale := time.Now().Add(-time.Hour)
@@ -68,6 +69,7 @@ func TestApplyLeavesIndexFreshForUntouchedFiles(t *testing.T) {
 	if got := e.gitRun("diff-files", "--name-only"); got != "codex-mem/b.md" {
 		t.Fatalf("precondition: stale files = %q", got)
 	}
+	e.st.lastRefresh = time.Now().Add(-time.Hour) // make the periodic refresh due
 	e.mustApply("alice", "append to a", api.Op{Op: api.OpAppend, Path: "codex-mem/a.md", Text: "more"})
 	if got := e.gitRun("diff-files", "--name-only"); got != "" {
 		t.Fatalf("index still stale after apply: %q", got)
@@ -121,5 +123,68 @@ func TestPendingTracksPathsInQuietPeriod(t *testing.T) {
 		if (h != "") != s.commit || e.st.Pending() != s.pending {
 			t.Fatalf("%s: commit=%q pending=%d, want commit=%v pending=%d", s.name, h, e.st.Pending(), s.commit, s.pending)
 		}
+	}
+}
+
+func TestApplySkipsGitStatusForPathsItCommittedItself(t *testing.T) {
+	e := newEnv(t, map[string]string{"codex-mem/a.md": "a\n"})
+	var calls func() []string
+	e.git.Bin, calls = gitRecorder(t)
+	appendOp := api.Op{Op: api.OpAppend, Path: "codex-mem/a.md", Text: "more"}
+
+	e.mustApply("alice", "first append", appendOp) // a.md not known clean yet: asks git
+	e.mustApply("alice", "second append", appendOp)
+	statuses := 0
+	for _, c := range calls() {
+		if c == "status" {
+			statuses++
+		}
+	}
+	if statuses != 1 {
+		t.Fatalf("git status calls = %d (calls %v), want 1: the second write must trust its own commit", statuses, calls())
+	}
+
+	// An out-of-band edit changes the file stat, so git is consulted again
+	// and the edit gets its own commit instead of riding on alice's.
+	writeFile(t, e.root, "codex-mem/a.md", "edited elsewhere\n")
+	e.mustApply("alice", "third append", appendOp)
+	if got := e.gitRun("log", "-2", "--format=%an"); got != "alice\nexternal" {
+		t.Fatalf("authors = %q", got)
+	}
+}
+
+func TestApplyCommitsDeletionsAndNewFiles(t *testing.T) {
+	e := newEnv(t, map[string]string{"codex-mem/old.md": "old\n", "codex-mem/keep.md": "keep\n"})
+	e.mustApply("alice", "remove old", api.Op{Op: api.OpRemove, Path: "codex-mem/old.md", SHA256: ptr(e.sha("codex-mem/old.md")), Force: true})
+	if got := e.gitRun("show", "--name-status", "--format=", "HEAD"); got != "D\tcodex-mem/old.md" {
+		t.Fatalf("deletion commit = %q", got)
+	}
+	e.mustApply("alice", "new and edit",
+		api.Op{Op: api.OpWrite, Path: "codex-mem/new.md", SHA256: ptr(""), Content: "n\n"},
+		api.Op{Op: api.OpAppend, Path: "codex-mem/keep.md", Text: "more"})
+	if got := e.gitRun("show", "--name-status", "--format=", "HEAD"); got != "M\tcodex-mem/keep.md\nA\tcodex-mem/new.md" {
+		t.Fatalf("mixed commit = %q", got)
+	}
+	if got := e.gitRun("status", "--porcelain", "-uall"); got != "" {
+		t.Fatalf("work tree not clean: %q", got)
+	}
+}
+
+// gitRecorder returns a git wrapper script that logs the subcommand of every
+// call it forwards to the real git, and a function reading that log.
+func gitRecorder(t *testing.T) (script string, calls func() []string) {
+	t.Helper()
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "calls.log")
+	script = filepath.Join(dir, "git")
+	body := "#!/bin/sh\n" +
+		"for a in \"$@\"; do case \"$a\" in status|commit|add|diff|update-index) echo \"$a\" >> '" + logFile + "'; break;; esac; done\n" +
+		"exec git \"$@\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script, func() []string {
+		b, _ := os.ReadFile(logFile)
+		return strings.Fields(string(b))
 	}
 }

@@ -344,3 +344,124 @@ func TestRefreshIndexIgnoresNeedsUpdate(t *testing.T) {
 		t.Fatal("expected an error outside a repository")
 	}
 }
+
+func TestCommitIndexed(t *testing.T) {
+	ctx := context.Background()
+	g := newRepo(t)
+	write(t, g, "a.md", "a\n")
+	write(t, g, "b.md", "b\n")
+	first, err := g.Commit(ctx, []string{"a.md", "b.md"}, "alice", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		setup  func()
+		paths  []string
+		want   string // files in the new commit ("" = no commit)
+		status string // porcelain status afterwards
+	}{
+		{"modified tracked file", func() { write(t, g, "a.md", "a2\n") }, []string{"a.md"}, "a.md", ""},
+		{"only the listed paths", func() { write(t, g, "a.md", "a3\n"); write(t, g, "b.md", "b2\n") }, []string{"a.md"}, "a.md", "M b.md"},
+		{"deleted tracked file", func() { _ = os.Remove(filepath.Join(g.Root, "a.md")) }, []string{"a.md"}, "a.md", "M b.md"},
+		{"new file falls back to staging", func() { write(t, g, "c.md", "c\n") }, []string{"c.md"}, "c.md", "M b.md"},
+		{"nothing to commit", func() {}, []string{"c.md"}, "", "M b.md"},
+	}
+	prev := first
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup()
+			h, err := g.CommitIndexed(ctx, tc.paths, "alice", "msg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (h == "") != (tc.want == "") {
+				t.Fatalf("hash = %q, want commit=%v", h, tc.want != "")
+			}
+			if h != "" {
+				if h == prev {
+					t.Fatal("hash did not change")
+				}
+				prev = h
+				if got, _ := g.Run(ctx, "show", "--name-only", "--format=", "HEAD"); got != tc.want {
+					t.Fatalf("commit files = %q, want %q", got, tc.want)
+				}
+			}
+			if got, _ := g.Run(ctx, "status", "--porcelain", "-uall"); got != tc.status {
+				t.Fatalf("status = %q, want %q", got, tc.status)
+			}
+		})
+	}
+}
+
+func TestHeadReadsRefFilesAndFallsBackToGit(t *testing.T) {
+	ctx := context.Background()
+	g := newRepo(t)
+	write(t, g, "a.md", "a\n")
+	h, err := g.Commit(ctx, []string{"a.md"}, "alice", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := g.headFromFiles(); !ok || got != h {
+		t.Fatalf("headFromFiles = %q, %v; want %q", got, ok, h)
+	}
+	// Packed refs have no loose file: the fast path declines, git answers.
+	if _, err := g.Run(ctx, "pack-refs", "--all", "--prune"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.headFromFiles(); ok {
+		t.Fatal("fast path should decline when the ref is packed")
+	}
+	if got, err := g.Head(ctx); err != nil || got != h {
+		t.Fatalf("Head = %q, %v; want %q", got, err, h)
+	}
+	if got, err := newRepo(t).Head(ctx); err != nil || got != "" {
+		t.Fatalf("unborn Head = %q, %v", got, err)
+	}
+}
+
+func TestMaintainRunsOnFreshRepo(t *testing.T) {
+	g := newRepo(t)
+	write(t, g, "a.md", "a\n")
+	if _, err := g.Commit(context.Background(), []string{"a.md"}, "alice", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Maintain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitSurvivesCancellationAfterStart(t *testing.T) {
+	g := newRepo(t)
+	write(t, g, "a.md", "a\n")
+	if _, err := g.Commit(context.Background(), []string{"a.md"}, "alice", "first"); err != nil {
+		t.Fatal(err)
+	}
+	// A git that takes a moment, so the cancellation lands mid-command.
+	script := filepath.Join(t.TempDir(), "slowgit")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\nexec git \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slow := &Git{Root: g.Root, Bin: script}
+	write(t, g, "a.md", "a2\n")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	h, err := slow.CommitIndexed(ctx, []string{"a.md"}, "alice", "second")
+	if err != nil || h == "" {
+		t.Fatalf("commit = %q, %v; a started commit must finish", h, err)
+	}
+	if _, err := os.Stat(filepath.Join(g.Root, ".git", "index.lock")); !os.IsNotExist(err) {
+		t.Fatalf("stale index.lock left behind: %v", err)
+	}
+
+	// A context that is already done never starts git at all.
+	write(t, g, "a.md", "a3\n")
+	if _, err := slow.CommitIndexed(ctx, []string{"a.md"}, "alice", "third"); err == nil {
+		t.Fatal("expected an error for a cancelled context")
+	}
+	if out, _ := g.Run(context.Background(), "status", "--porcelain"); out != "M a.md" {
+		t.Fatalf("status = %q", out)
+	}
+}

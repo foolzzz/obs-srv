@@ -304,9 +304,19 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 	// Commit out-of-band edits to every touched tracked path first, so the
 	// caller's commit never carries someone else's changes.
 	t0 = time.Now()
-	extPaths, err := s.dirtyTracked(ctx, append([]string{}, b.order...))
-	if err != nil {
-		return api.ApplyResponse{}, err
+	// Only paths this store did not itself commit last (or that changed on
+	// disk since) can hold out-of-band edits; ask git about those alone.
+	var unsure []string
+	for _, p := range b.order {
+		if s.zones.Of(p).Git && !s.knownClean(p) {
+			unsure = append(unsure, p)
+		}
+	}
+	var extPaths []string
+	if len(unsure) > 0 {
+		if extPaths, err = s.dirtyTracked(ctx, unsure); err != nil {
+			return api.ApplyResponse{}, err
+		}
 	}
 	if len(extPaths) > 0 {
 		if _, err := s.commitExternal(ctx, extPaths, "external: out-of-band edit"); err != nil {
@@ -339,16 +349,26 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 		}
 		msg += "\n\nObs-Srv-Caller: " + caller
 		t0 = time.Now()
-		h, err := s.git.Commit(ctx, tracked, caller, msg)
+		commit := s.git.CommitIndexed
+		for _, st := range changed {
+			if !st.origExists && s.zones.Of(st.path).Git {
+				commit = s.git.Commit // new files need staging first
+				break
+			}
+		}
+		h, err := commit(ctx, tracked, caller, msg)
 		if err != nil {
 			undo()
 			return api.ApplyResponse{}, err
 		}
 		resp.Commit = h
+		s.markClean(tracked)
 		phases["git_commit"] = s.phase("git_commit", t0)
-		t0 = time.Now()
-		s.refreshIndex(ctx)
-		phases["index_refresh"] = s.phase("index_refresh", t0)
+		if time.Since(s.lastRefresh) >= indexRefreshEvery {
+			t0 = time.Now()
+			s.refreshIndex(ctx)
+			phases["index_refresh"] = s.phase("index_refresh", t0)
+		}
 	}
 	for _, op := range ops {
 		for _, p := range []string{op.Path, op.To} {
@@ -647,7 +667,7 @@ func atomicWrite(dst string, data []byte, mode fs.FileMode) error {
 	if err := tmp.Chmod(mode); err != nil {
 		return fail(err)
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := syncFile(tmp); err != nil {
 		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -95,6 +96,9 @@ func (g *Git) IsRepo(ctx context.Context) (bool, error) {
 
 // Head returns the current HEAD commit hash ("" for an unborn branch).
 func (g *Git) Head(ctx context.Context) (string, error) {
+	if h, ok := g.headFromFiles(); ok {
+		return h, nil
+	}
 	out, err := g.run(ctx, nil, nil, "rev-parse", "--verify", "--quiet", "HEAD")
 	if err != nil {
 		if ctx.Err() != nil {
@@ -108,6 +112,30 @@ func (g *Git) Head(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+var hexHash = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+
+// headFromFiles resolves HEAD by reading .git/HEAD and the loose ref it names,
+// which saves a git process per call. ok is false for anything unusual (a
+// .git file, packed or reftable refs, detached HEAD, unborn branch); callers
+// then ask git.
+func (g *Git) headFromFiles() (string, bool) {
+	gitDir := filepath.Join(g.Root, ".git")
+	b, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", false
+	}
+	ref, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "ref: ")
+	if !ok || !strings.HasPrefix(ref, "refs/heads/") || strings.Contains(ref, "..") {
+		return "", false
+	}
+	b, err = os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(ref)))
+	if err != nil {
+		return "", false
+	}
+	h := strings.TrimSpace(string(b))
+	return h, hexHash.MatchString(h)
 }
 
 // StatusEntry is one line of `git status --porcelain=v1 -z`.
@@ -128,7 +156,12 @@ func (g *Git) Status(ctx context.Context) ([]StatusEntry, error) {
 // persist the refreshed index stat data, so later calls do not re-hash files.
 // With paths, only those paths (exact, no globbing) are examined.
 func (g *Git) StatusLocked(ctx context.Context, paths []string) ([]StatusEntry, error) {
-	return g.status(ctx, paths, []string{"GIT_OPTIONAL_LOCKS=1"})
+	mctx, cancel, err := mutating(ctx) // it may take index.lock to write back
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	return g.status(mctx, paths, []string{"GIT_OPTIONAL_LOCKS=1"})
 }
 
 func (g *Git) status(ctx context.Context, paths, extraEnv []string) ([]StatusEntry, error) {
@@ -153,8 +186,13 @@ func (g *Git) status(ctx context.Context, paths, extraEnv []string) ([]StatusEnt
 // some files differ from the index, which is normal. Call it under the
 // store's write lock.
 func (g *Git) RefreshIndex(ctx context.Context) error {
-	_, err := g.run(ctx, nil, nil, "update-index", "-q", "--refresh")
-	if err != nil && ctx.Err() == nil {
+	mctx, cancel, err := mutating(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	_, err = g.run(mctx, nil, nil, "update-index", "-q", "--refresh")
+	if err != nil && mctx.Err() == nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 1 {
 			return nil
@@ -198,7 +236,12 @@ func (g *Git) Commit(ctx context.Context, paths []string, author, message string
 		spec.WriteString(p)
 		spec.WriteByte(0)
 	}
-	if _, err := g.run(ctx, spec.Bytes(), nil, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+	mctx, cancel, err := mutating(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	if _, err := g.run(mctx, spec.Bytes(), nil, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 		return "", err
 	}
 	// diff has no pathspec-from-file, so list everything staged and intersect.
@@ -220,17 +263,81 @@ func (g *Git) Commit(ctx context.Context, paths []string, author, message string
 	if !changed {
 		return "", nil
 	}
-	name := sanitizeName(author)
-	env := []string{
-		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
-		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
-	}
-	if _, err := g.run(ctx, spec.Bytes(), env, "commit", "-q", "-m", message, "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+	if err := g.commitPaths(mctx, spec.Bytes(), author, message); err != nil {
 		// Do not leave our paths staged: the caller is about to restore the files.
 		_, _ = g.run(context.WithoutCancel(ctx), spec.Bytes(), nil, "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul")
 		return "", err
 	}
 	return g.Head(ctx)
+}
+
+// CommitIndexed is Commit for paths git already knows (modified or deleted
+// tracked files, not new ones): it skips the staging and the "anything
+// staged?" probe, so a typical write costs one git process instead of four.
+// If git does not know a path, or reports nothing to commit, it falls back to
+// Commit, which handles both.
+func (g *Git) CommitIndexed(ctx context.Context, paths []string, author, message string) (string, error) {
+	if len(paths) == 0 {
+		return "", nil
+	}
+	var spec bytes.Buffer
+	for _, p := range paths {
+		spec.WriteString(p)
+		spec.WriteByte(0)
+	}
+	mctx, cancel, err := mutating(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	if err := g.commitPaths(mctx, spec.Bytes(), author, message); err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
+		return g.Commit(ctx, paths, author, message)
+	}
+	return g.Head(ctx)
+}
+
+// mutatingTimeout bounds a git command that writes to the repository.
+const mutatingTimeout = 60 * time.Second
+
+// mutating returns a context for a git command that modifies the repository.
+// Killing such a command when the caller's request is cancelled would leave a
+// stale .git/index.lock behind and fail every later write, so once started it
+// runs to completion (bounded by mutatingTimeout). A context that is already
+// done is still honoured.
+func mutating(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), mutatingTimeout)
+	return c, cancel, nil
+}
+
+// commitPaths runs `git commit --only` for the NUL-separated pathspec.
+// Auto-maintenance is switched off: git would otherwise spawn a
+// `git maintenance run --auto` child after every commit; Maintain runs it on
+// its own schedule instead.
+func (g *Git) commitPaths(ctx context.Context, spec []byte, author, message string) error {
+	name := sanitizeName(author)
+	env := []string{
+		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
+		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
+	}
+	_, err := g.run(ctx, spec, env, "commit", "-q", "-m", message, "--pathspec-from-file=-", "--pathspec-file-nul")
+	return err
+}
+
+// Maintain runs `git maintenance run --auto`: it packs loose objects once git's
+// own thresholds are exceeded and does nothing otherwise. Call it under the
+// store's write lock, off the request path.
+func (g *Git) Maintain(ctx context.Context) error {
+	_, err := g.run(ctx, nil, nil, "maintenance", "run", "--auto", "--quiet")
+	return err
 }
 
 func sanitizeName(s string) string {
