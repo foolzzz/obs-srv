@@ -286,16 +286,34 @@ func TestEndToEnd(t *testing.T) {
 	})
 
 	t.Run("metrics", func(t *testing.T) {
-		resp, err := http.Get(base + api.PathMetrics)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		for _, want := range []string{"obs_srv_external_commits_total 1", `obs_srv_write_total{caller="alice",op="edit",result="ok"}`, "obs_srv_index_notes"} {
-			if !strings.Contains(string(b), want) {
-				t.Errorf("metrics lack %q", want)
+		scrape := func() string {
+			resp, err := http.Get(base + api.PathMetrics)
+			if err != nil {
+				t.Fatal(err)
 			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			return string(b)
+		}
+		// The background loop bumps the external-commit counter after the
+		// commit is already visible in git, so poll instead of reading once.
+		wants := []string{"obs_srv_external_commits_total 1", `obs_srv_write_total{caller="alice",op="edit",result="ok"}`, "obs_srv_index_notes"}
+		missing := func(body string) []string {
+			var out []string
+			for _, want := range wants {
+				if !strings.Contains(body, want) {
+					out = append(out, want)
+				}
+			}
+			return out
+		}
+		body := scrape()
+		for deadline := time.Now().Add(5 * time.Second); len(missing(body)) > 0 && time.Now().Before(deadline); {
+			time.Sleep(25 * time.Millisecond)
+			body = scrape()
+		}
+		for _, want := range missing(body) {
+			t.Errorf("metrics lack %q", want)
 		}
 	})
 }
