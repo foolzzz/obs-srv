@@ -251,9 +251,14 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 
 ### 11.1 独立 Docker
 
-仓库里带一份 `docker-compose.yaml`：把宿主机的 vault 目录挂到 `/vault`，配置文件以只读方式挂入，端口只映射到 `127.0.0.1`。
+数据隔离：obs-srv 独占自己的数据，不和 Obsidian 或其他程序共享目录。
 
-容器里的用户和宿主机目录的属主不同时，git 会因为“目录属主可疑”拒绝工作，镜像里要预先把 `/vault` 设为可信目录。
+- 仓库里的 `deploy/compose/docker-compose.yaml` 把 Docker 命名卷挂到 `/vault`，配置文件以只读方式挂入，端口只映射到 `127.0.0.1`。
+- 第一次使用用 `make vault-import SRC=<目录>` 从现有 vault 导入（含 git 历史和隐藏目录）；`make vault-export`、`make vault-backup`（git bundle，全部历史）、`make vault-archive`（整卷 tar.gz，含不进 git 的区）、`make vault-status` 负责导出、备份和查看。细节见 `docs/deploy.md`。
+- 选择命名卷的原因（实测）：Linux 文件系统上单写者写入 P99 约 20ms；经 macOS Docker Desktop 挂载宿主机目录（virtiofs）时 P99 约 1.7s。
+- 仍可改为挂载宿主机目录（compose 文件里有注释掉的写法），代价是慢，且目录可能被其他程序改动（改动会被当作外部改动提交）。
+
+git 对“目录属主可疑”的检查由每条 git 命令带 `-c safe.directory=*` 处理，不依赖镜像配置。
 
 ### 11.2 k8s
 
