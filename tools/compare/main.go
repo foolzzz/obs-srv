@@ -21,13 +21,14 @@ import (
 )
 
 type config struct {
-	ObsURL    string
-	TokenFile string
-	Vault     string
-	Bin       string
-	Queries   string
-	Zones     []string
-	Out       string
+	ObsURL        string
+	TokenFile     string
+	Vault         string
+	Bin           string
+	Queries       string
+	SyntaxQueries string // Obsidian search syntax queries, see searchsyntax.go
+	Zones         []string
+	Out           string
 
 	// Rename check (optional): both sides must be separate copies of the vault.
 	RenameCheck   int
@@ -49,6 +50,7 @@ func main() {
 	flag.StringVar(&cfg.Vault, "obsidian-vault", "", "Obsidian vault name (as given to vault=)")
 	flag.StringVar(&cfg.Bin, "obsidian-bin", "obsidian", "Obsidian CLI binary")
 	flag.StringVar(&cfg.Queries, "queries", "", "file with one search query per line (optional)")
+	flag.StringVar(&cfg.SyntaxQueries, "obsidian-queries", "", "file with one Obsidian search syntax query per line, # starts a comment (optional); compares the note sets of Obsidian and obs-srv mode obsidian")
 	flag.StringVar(&zones, "zones", "codex-mem,mine", "comma-separated zones (top-level folders) to compare")
 	flag.StringVar(&cfg.Out, "out", "", "output directory (default local/compare/<timestamp>)")
 	flag.IntVar(&cfg.RenameCheck, "rename-check", 0, "rename N notes with at least two backlinks on separate vault copies and compare the rewritten links (0 = off)")
@@ -164,6 +166,13 @@ func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, cp CopyAPI, stdo
 			return err
 		}
 	}
+	var syntaxQueries []string
+	if cfg.SyntaxQueries != "" {
+		var err error
+		if syntaxQueries, err = readSyntaxQueries(cfg.SyntaxQueries); err != nil {
+			return err
+		}
+	}
 	obs, err := exportObsidian(ctx, r, cfg.Bin, cfg.Vault)
 	if err != nil {
 		return err
@@ -176,6 +185,13 @@ func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, cp CopyAPI, stdo
 	c.compareExtras(ctx, collectObsExtra(ctx, r, cfg.Bin, cfg.Vault), collectSrvExtra(ctx, srv), srv)
 	for _, q := range queries {
 		c.res.Search = append(c.res.Search, searchQuery(ctx, c, r, srv, cfg, q))
+	}
+	if len(syntaxQueries) > 0 {
+		zones := exp.Zones
+		if len(zones) == 0 {
+			zones = cfg.Zones
+		}
+		c.searchSyntaxMain(ctx, r, srv, cfg, zones, syntaxQueries)
 	}
 	if err := c.compareReadB2(ctx, cfg, r, srv); err != nil {
 		return err

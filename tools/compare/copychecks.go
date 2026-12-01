@@ -22,7 +22,7 @@ import (
 // the folder fixtureRoot (plus today's daily note for daily-append).
 
 // copyCheckNames lists the checks in the order they run.
-var copyCheckNames = []string{"rename", "prepend", "append-heading", "property-set", "property-remove", "task", "daily-append", "bases"}
+var copyCheckNames = []string{"rename", "prepend", "append-heading", "property-set", "property-remove", "task", "daily-append", "bases", CatSearchSyntax}
 
 // fixtureRoot is the vault folder that holds every fixture.
 const fixtureRoot = "compare-fixtures"
@@ -584,6 +584,8 @@ func (c *comparer) copyChecks(ctx context.Context, cfg config, r Runner, cp Copy
 			err = e.dailyAppend(ctx)
 		case "bases":
 			err = e.bases(ctx)
+		case CatSearchSyntax:
+			err = e.searchSyntax(ctx)
 		}
 		if err != nil {
 			return err
