@@ -25,7 +25,7 @@ func (s *Service) checkApply(req api.ApplyRequest, onDeny func(zone, op, reason 
 	out.Ops = make([]api.Op, len(req.Ops))
 	for i, op := range req.Ops {
 		switch op.Op {
-		case api.OpWrite, api.OpEdit, api.OpAppend, api.OpMove, api.OpRemove,
+		case api.OpWrite, api.OpEdit, api.OpAppend, api.OpPrepend, api.OpMove, api.OpRemove,
 			api.OpPropSet, api.OpPropRemove, api.OpTask:
 		default:
 			return req, api.Errorf(api.CodeBadRequest, "ops[%d]: unknown op %q", i, op.Op)

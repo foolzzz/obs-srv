@@ -166,3 +166,42 @@ func appendUnderHeading(content, heading, text string) (string, bool) {
 	}
 	return content[:pos] + prefix + text + content[pos:], true
 }
+
+// prependText inserts text at the start of the body (right after the
+// frontmatter), or right after the first heading whose text equals heading
+// (case-insensitive). The inserted text always ends with a newline, and its
+// line endings follow the file (CRLF stays CRLF).
+func prependText(content, heading, text string) (string, bool) {
+	eol := "\n"
+	if i := strings.IndexByte(content, '\n'); i > 0 && content[i-1] == '\r' {
+		eol = "\r\n"
+	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	if eol == "\r\n" {
+		text = strings.ReplaceAll(text, "\n", eol)
+	}
+	pos := skipFrontmatter(content)
+	prefix := ""
+	if strings.TrimSpace(heading) != "" {
+		want := strings.TrimSpace(heading)
+		found := false
+		for _, h := range scanHeadings(content) {
+			if strings.EqualFold(h.text, want) {
+				pos, found = h.lineEnd, true
+				break
+			}
+		}
+		if !found {
+			return "", false
+		}
+		if pos > 0 && content[pos-1] != '\n' {
+			prefix = eol
+		}
+	} else if pos > 0 && content[pos-1] != '\n' {
+		prefix = eol
+	}
+	return content[:pos] + prefix + text + content[pos:], true
+}
