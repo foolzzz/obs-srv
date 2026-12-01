@@ -156,8 +156,17 @@ func build(ctx context.Context, cfg *config.Config, version string, log *slog.Lo
 	a.lastScan.Store(time.Now().UnixNano())
 	a.updateIndexMetrics()
 
+	loc := time.Local
+	if cfg.Timezone != "" {
+		l, err := time.LoadLocation(cfg.Timezone)
+		if err != nil {
+			return nil, fmt.Errorf("timezone %q: %w", cfg.Timezone, err)
+		}
+		loc = l
+	}
 	svc := service.New(service.Deps{
-		Index: a.ix, Store: a.store, Git: svcGit, Zones: zones,
+		Location: loc,
+		Index:    a.ix, Store: a.store, Git: svcGit, Zones: zones,
 		Root: cfg.VaultDir, ReadOnly: cfg.ReadOnly, MaxReadBytes: cfg.MaxReadBytes,
 		Version: version, ExternalAuthor: cfg.ExternalAuthor,
 		LastScan: a.lastScanTime, Metrics: m, Logger: log,
