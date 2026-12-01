@@ -26,7 +26,10 @@
         return { key: l.key, link: l.link, original: l.original, displayText: l.displayText, dest: dest ? dest.path : null };
       }),
       frontmatter: c.frontmatter || null,
-      tags: (c.tags || []).map(function (t) { return t.tag; })
+      tags: (c.tags || []).map(function (t) { return t.tag; }),
+      headings: (c.headings || []).map(function (h) {
+        return { level: h.level, heading: h.heading, line: h.position.start.line };
+      })
     };
   });
   return JSON.stringify(out);

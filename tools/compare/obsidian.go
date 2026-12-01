@@ -5,11 +5,13 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 //go:embed export.js
@@ -21,14 +23,29 @@ type Runner interface {
 	Run(ctx context.Context, bin string, args ...string) (string, error)
 }
 
-type execRunner struct{}
+// callTimeout bounds every Obsidian CLI call; some commands hang.
+const callTimeout = 30 * time.Second
 
-func (execRunner) Run(ctx context.Context, bin string, args ...string) (string, error) {
+// execRunner runs the real binary. A non-zero Timeout kills the process when
+// it expires and reports the call as timed out instead of blocking.
+type execRunner struct{ Timeout time.Duration }
+
+func (r execRunner) Run(ctx context.Context, bin string, args ...string) (string, error) {
+	if r.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.Timeout)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// Grandchildren may keep the pipes open after the kill; do not wait for them.
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
+		if r.Timeout > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("run %s: timed out after %s", bin, r.Timeout)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 500 {
 			msg = msg[:500]
@@ -63,6 +80,14 @@ type obsNote struct {
 	FrontmatterLinks []obsFMLink    `json:"frontmatterLinks"`
 	Frontmatter      map[string]any `json:"frontmatter"`
 	Tags             []string       `json:"tags"`
+	Headings         []obsHeading   `json:"headings"`
+}
+
+// obsHeading is one entry of the Obsidian metadata cache's headings.
+type obsHeading struct {
+	Level   int    `json:"level"`
+	Heading string `json:"heading"`
+	Line    int    `json:"line"` // 0-based
 }
 
 // obsExport is the decoded result of export.js.
