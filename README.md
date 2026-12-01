@@ -59,6 +59,8 @@ The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Load or push
 
 The ingress overlay publishes `https://notes.example.com` and terminates TLS with Secret `obs-srv-tls` (a certificate for that host; the overlay does not create it). Before applying it, add `notes.example.com` to `allowed_hosts`. The base list does not include that host, and a `Host` header that is not listed is rejected.
 
+Authentication failures are rate limited per client address (more than 10 in a minute blocks that address for a minute). Forwarded headers are ignored because clients can forge them, so behind an ingress every request appears to come from the ingress controller: repeated bad tokens from anyone briefly lock out all callers. Keep the ingress private (VPN or IP allow-list) if that matters for your setup.
+
 ```bash
 kubectl kustomize deploy/k8s/overlays/ingress
 kubectl apply -k deploy/k8s/overlays/ingress

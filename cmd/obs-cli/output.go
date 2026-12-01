@@ -38,7 +38,7 @@ func formatSearch(r api.SearchResponse) string {
 			fmt.Fprintf(&b, "    %s\n", oneLine(h.Summary))
 		}
 		if h.Snippet != "" {
-			fmt.Fprintf(&b, "    ...%s...\n", oneLine(h.Snippet))
+			fmt.Fprintf(&b, "    %s\n", oneLine(h.Snippet))
 		}
 	}
 	if len(r.Hits) == 0 {
