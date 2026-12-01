@@ -407,7 +407,7 @@ func TestHumanOutput(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{[]string{"search", "tomato"}, []string{"recipes/soup.md  [notes]  4.50\n", "    Tomato soup\n", "    ...slow roast the tomatoes...\n", "(showing 1 of 3 matching notes)"}},
+		{[]string{"search", "tomato"}, []string{"recipes/soup.md  [notes]  4.50\n", "    Tomato soup\n", "    slow roast the tomatoes\n", "(showing 1 of 3 matching notes)"}},
 		{[]string{"grep", "hotel"}, []string{"trips/rome.md-11- prev\n", "trips/rome.md:12: book hotel\n", "trips/rome.md-13- next\n", "truncated"}},
 		{[]string{"read", "notes/a.md", "inbox/x.md"}, []string{"== notes/a.md  sha256=abc123  lines 1-2/9 ==\nline one\nline two\n", "!!! UNTRUSTED CONTENT: " + api.UntrustedNotice + "\n== inbox/x.md  sha256=def456"}},
 		{[]string{"write", "a.md", "--new", "-m", "r"}, []string{"committed deadbeef\n", "write a.md sha256=newsha\n", "rm b.md\n", "rewrote links in c.md"}},
