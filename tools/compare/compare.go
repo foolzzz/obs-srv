@@ -681,7 +681,9 @@ func (c *comparer) compareProperties(both []notePair) {
 		fields := []field{
 			{"kind", scalar(fm["kind"]), strings.TrimSpace(p.Srv.Meta.Kind)},
 			{"summary", scalar(fm["summary"]), strings.TrimSpace(p.Srv.Meta.Summary)},
-			{"aliases", strings.Join(normAliases(aliasVals), " | "), strings.Join(normAliases(p.Srv.Meta.Aliases), " | ")},
+			// Compare the frontmatter values on both sides; alias semantics
+			// (string-only) are compared in the aliases category.
+			{"aliases", strings.Join(normAliases(aliasVals), " | "), strings.Join(normAliases([]any{p.Srv.Frontmatter["aliases"], p.Srv.Frontmatter["alias"]}), " | ")},
 			{"tags", strings.Join(normTags(fm["tags"], fm["tag"]), " "), strings.Join(normTags(p.Srv.Frontmatter["tags"], p.Srv.Frontmatter["tag"]), " ")},
 		}
 		for _, f := range fields {
