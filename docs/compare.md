@@ -44,10 +44,10 @@ The summary table is printed to stdout and written to `report.md`, one row per c
 | `backlinks` | each target note: the set of source notes (self links ignored) |
 | `unresolved` | each (source note, link text) that does not resolve |
 | `tags-per-note` / `tags-per-tag` | tag set of each note / note set of each tag (case-insensitive; Obsidian inline tags plus frontmatter `tags`/`tag`) |
-| `properties` | `kind`, `summary`, `aliases`, `tags` of each note |
-| `search` | Obsidian hits (at most 30 per query); rate is the coverage by obs-srv |
+| `properties` | `kind`, `summary`, `aliases`, `tags` of each note (`tags` compares frontmatter tags only; inline tags are covered by `tags-per-note`) |
+| `search` | Obsidian hits for queries where Obsidian returned fewer than 30; rate is the coverage by obs-srv |
 
-Link classes: `same`, `different-target`, `only-obsidian-resolves`, `only-obs-srv-resolves` (alias resolution is flagged in the detail), `ambiguous-in-obs-srv` (lists Obsidian's choice and its position among obs-srv's candidates, which tells you the tie-break rule to implement), `missing-in-obs-srv` / `missing-in-obsidian` (parser differences, for example fake links in code blocks).
+Link classes: `same`, `different-target`, `only-obsidian-resolves`, `only-obs-srv-resolves` (alias resolution is flagged in the detail), `ambiguous-in-obs-srv` (only alias-only matches with several notes remain ambiguous; it lists Obsidian's choice and its position among obs-srv's candidates). Links that obs-srv resolved by its same-name tie-break (same folder, then fewest path segments, then shorter path, then lexicographic) are classified like any resolved link and additionally counted as `resolved-by-tie-break`. Search queries where Obsidian hits the 30-hit cap are reported in their own section and excluded from the summary, `missing-in-obs-srv` / `missing-in-obsidian` (parser differences, for example fake links in code blocks).
 
 Links written inside YAML properties are listed in their own section; obs-srv does not index them.
 

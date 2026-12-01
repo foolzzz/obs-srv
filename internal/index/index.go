@@ -58,8 +58,8 @@ const (
 // Resolution is the outcome of resolving one link target.
 type Resolution struct {
 	Kind       ResolutionKind
-	Path       string   // set when Kind is Resolved, ViaAlias or Self
-	Candidates []string // set when Kind is Ambiguous (sorted)
+	Path       string   // set when Kind is Resolved, ViaAlias or Self (the tie-break winner when Candidates has several)
+	Candidates []string // all matches (sorted) when several files matched or Kind is Ambiguous
 }
 
 // ResolvedLink is a link with its source note and resolution.
@@ -162,10 +162,13 @@ func (s *Snapshot) Lookup(path string) (string, bool) {
 	return p, ok
 }
 
-// pickCandidates decides what several matching files mean. Today every tie is
-// Ambiguous; the choice is isolated here so a tie-break rule (for example
-// "closest to the source note") can be added without touching the lookup.
-func pickCandidates(cands []string) Resolution {
+// pickCandidates decides what several matching files mean, following
+// Obsidian's observed choice: a candidate in the same folder as the source
+// note wins; otherwise the one closest to the vault root (fewest path
+// segments); remaining ties go to the shorter path string, then lexicographic
+// order. With several candidates the result is Resolved with Path set and
+// Candidates listing all of them (sorted), so callers can see a tie-break.
+func pickCandidates(cands []string, from string) Resolution {
 	switch len(cands) {
 	case 0:
 		return Resolution{Kind: Unresolved}
@@ -174,7 +177,29 @@ func pickCandidates(cands []string) Resolution {
 	}
 	sorted := append([]string(nil), cands...)
 	sort.Strings(sorted)
-	return Resolution{Kind: Ambiguous, Candidates: sorted}
+	fromDir := path.Dir(from)
+	rank := func(p string) (int, int, int) {
+		other := 1
+		if path.Dir(p) == fromDir {
+			other = 0
+		}
+		return other, strings.Count(p, "/"), len(p)
+	}
+	best := sorted[0]
+	bo, bs, bl := rank(best)
+	for _, p := range sorted[1:] { // sorted, so equal ranks keep the lexicographically first
+		o, sg, l := rank(p)
+		if o != bo {
+			if o < bo {
+				best, bo, bs, bl = p, o, sg, l
+			}
+			continue
+		}
+		if sg < bs || (sg == bs && l < bl) {
+			best, bo, bs, bl = p, o, sg, l
+		}
+	}
+	return Resolution{Kind: Resolved, Path: best, Candidates: sorted}
 }
 
 // Resolve resolves a link target (no fragment, no alias) as written in note
@@ -200,7 +225,7 @@ func (s *Snapshot) Resolve(target, from string) Resolution {
 	}
 	for _, f := range forms {
 		if cands := s.find(f, from, rootOnly); len(cands) > 0 {
-			return pickCandidates(cands)
+			return pickCandidates(cands, from)
 		}
 	}
 
@@ -208,8 +233,9 @@ func (s *Snapshot) Resolve(target, from string) Resolution {
 		if len(notes) == 1 {
 			return Resolution{Kind: ViaAlias, Path: notes[0]}
 		}
-		r := pickCandidates(notes)
-		return r
+		sorted := append([]string(nil), notes...)
+		sort.Strings(sorted)
+		return Resolution{Kind: Ambiguous, Candidates: sorted}
 	}
 	return Resolution{Kind: Unresolved}
 }

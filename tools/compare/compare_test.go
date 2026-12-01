@@ -113,7 +113,7 @@ func fixtureSrv() *fakeSrv {
 		{Source: tc, Line: 21, Raw: "[[Compost]]", Target: "Compost", Resolution: api.ResolvedKind, Resolved: "codex-mem/Compost.md"},
 	})
 	add("codex-mem/Compost.md", "codex-mem", func(m *api.NoteMeta) {
-		m.Kind, m.Summary, m.Aliases, m.Tags = "note", "Turning scraps into soil", []string{"Humus"}, []string{"organic"}
+		m.Kind, m.Summary, m.Aliases, m.Tags = "note", "Turning scraps into soil", []string{"Humus"}, []string{"organic", "soil"}
 	}, nil)
 	add("codex-mem/guides/Pruning.md", "codex-mem", nil, nil)
 	add("codex-mem/Mulch.md", "codex-mem", func(m *api.NoteMeta) { m.Kind, m.Summary = "note", "Mulch basics" }, nil)
@@ -125,6 +125,16 @@ func fixtureSrv() *fakeSrv {
 		{Source: "inbox/clip.md", Line: 3, Raw: "[[Nowhere]]", Target: "Nowhere", Resolution: api.UnresolvedKind},
 		{Source: "inbox/clip.md", Line: 4, Raw: "[[Compost]]", Target: "Compost", Resolution: api.ResolvedKind, Resolved: "codex-mem/Compost.md"},
 	})
+	// Frontmatter as Read returns it. Compost's meta tags also hold an inline
+	// tag, which must not count as a frontmatter tag.
+	setFM := func(path string, fm map[string]any) {
+		r := f.notes[path]
+		r.Frontmatter = fm
+		f.notes[path] = r
+	}
+	setFM(tc, map[string]any{"tags": []any{"garden", "veg"}})
+	setFM("codex-mem/Compost.md", map[string]any{"tags": "organic"})
+	setFM("mine/Kyoto.md", map[string]any{"tag": "travel"})
 	f.entries = append(f.entries, api.NoteMeta{Path: "codex-mem/diagram.png", Zone: "codex-mem"})
 	f.tags = []api.TagCount{
 		{Tag: "garden", Count: 1, Notes: []string{tc}},
@@ -459,5 +469,85 @@ func TestValidateConfig(t *testing.T) {
 		if validate(c) == nil {
 			t.Errorf("missing %s accepted", name)
 		}
+	}
+}
+
+func TestFlattenRendersNumbersWithoutExponent(t *testing.T) {
+	tests := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"large integer", float64(1063001), "1063001"},
+		{"negative integer", float64(-42), "-42"},
+		{"fraction", 0.25, "0.25"},
+		{"small fraction", 0.000001, "0.000001"},
+		{"integer type", 7, "7"},
+		{"string untouched", "1.5e3", "1.5e3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := strings.Join(flatten(tt.in), ","); got != tt.want {
+				t.Errorf("flatten(%v) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCompareSearchSeparatesCappedQueries(t *testing.T) {
+	c := newComparer(loadObsFixture(t), &srvExport{Notes: map[string]*srvNote{}}, []string{"mine"})
+	paths := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("mine/n%02d.md", i)
+		}
+		return out
+	}
+	few := c.compareSearch("few", paths(3), paths(2))
+	if few.Capped || few.Both != 2 || len(few.Misses) != 1 {
+		t.Errorf("uncapped query: %+v", few)
+	}
+	full := c.compareSearch("full", paths(30), paths(10))
+	if !full.Capped || full.Both != 10 || full.Coverage <= 0 {
+		t.Errorf("capped query keeps its overlap as information: %+v", full)
+	}
+	c.finish()
+	if s := statOf(t, c.res, CatSearch, scopeMain); s.Total != 3 || s.Same != 2 {
+		t.Errorf("summary must only count the uncapped query: %+v", s)
+	}
+	var b strings.Builder
+	c.res.Search = []QueryResult{few, full}
+	writeReport(&b, c.res)
+	if !strings.Contains(b.String(), "capped on both sides, ordering differs") || !strings.Contains(b.String(), "| full |") {
+		t.Errorf("report lacks the capped section:\n%s", b.String())
+	}
+}
+
+func TestClassifyCountsTieBreakResolvedLinks(t *testing.T) {
+	c := &comparer{stats: map[string]*Stats{}, res: &Result{}}
+	srvLink := func(resolved string) linkRec {
+		return linkRec{SrvLink: api.Link{Raw: "[[_index]]", Resolution: api.ResolvedKind, Resolved: resolved,
+			Candidates: []string{"a/_index.md", "b/_index.md"}}}
+	}
+	tests := []struct {
+		name, obsDest, srvPath, class string
+	}{
+		{"same path", "a/_index.md", "a/_index.md", ClassSame},
+		{"same path other case", "A/_Index.md", "a/_index.md", ClassSame},
+		{"different path", "b/_index.md", "a/_index.md", ClassDifferentTarget},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			it := Item{Category: CatLinks, Scope: scopeMain, Path: "a/src.md"}
+			c.classify(&it, "a/src.md", linkRec{Dest: tt.obsDest, Raw: "[[_index]]"}, srvLink(tt.srvPath))
+			if it.Class != tt.class || !it.tieBreak {
+				t.Errorf("class=%s tieBreak=%v, want %s true", it.Class, it.tieBreak, tt.class)
+			}
+			before := c.stat(CatLinks, scopeMain).ByClass[ClassTieBreak]
+			c.record(it)
+			if got := c.stat(CatLinks, scopeMain).ByClass[ClassTieBreak]; got != before+1 {
+				t.Errorf("tie-break counter = %d, want %d", got, before+1)
+			}
+		})
 	}
 }
