@@ -1,19 +1,55 @@
-# Local obs-srv. The port is published on the loopback interface only.
+# Local obs-srv. The vault lives in the named volume obs-srv-vault, mounted
+# at /vault. That volume is not a host directory, so no other program shares
+# the files. The port is published on the loopback interface only.
+#
+# The compose project name is obssrv (not obs-srv). Compose identifies
+# containers by project and service, and a container already named obs-srv
+# is often that project. This file does not claim it. The Docker volume is
+# obssrv_obs-srv-vault. Set COMPOSE_PROJECT_NAME to run a second stack.
+#
 # Copy deploy/config.example.yaml to deploy/compose/config.yaml and replace
 # the placeholder token hashes before `docker compose up`.
+#
+# A fresh named volume is owned by root. The image runs as uid 10001 and
+# must be able to write /vault. vault-init chowns the volume, then exits.
+# Do not point vault-init at a directory you share with other programs.
+
+name: obssrv
+
 services:
+  vault-init:
+    image: alpine:3.20
+    user: "0:0"
+    network_mode: none
+    volumes:
+      - obs-srv-vault:/vault
+    command: ["chown", "-R", "10001:10001", "/vault"]
+    restart: "no"
+
   obs-srv:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
-    image: obs-srv:local
-    # Set OBS_UID and OBS_GID to your host uid/gid so files stay owned by you.
-    user: "${OBS_UID:-10001}:${OBS_GID:-10001}"
+    image: ${OBS_IMAGE:-obs-srv:local}
+    depends_on:
+      vault-init:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${OBS_PORT:-8080}:8080"
     environment:
       OBS_READONLY: "${OBS_READONLY:-false}"
     volumes:
-      - "${OBS_VAULT_DIR_HOST:?set OBS_VAULT_DIR_HOST}:/vault"
-      - ./config.yaml:/etc/obs-srv/config.yaml:ro
+      - obs-srv-vault:/vault
+      - ${OBS_CONFIG_FILE:-./config.yaml}:/etc/obs-srv/config.yaml:ro
     restart: unless-stopped
+
+# Host bind mount, instead of the named volume. This shares the directory
+# with other programs and is slow on macOS: Docker Desktop forwards writes
+# through its file share, about 20x slower than the Linux filesystem of a
+# named volume. To use it, replace the obs-srv-vault mount on both services
+# with the line below and drop vault-init (it would chown that directory
+# to 10001). Run as your own uid if the files must stay yours:
+#   - "${OBS_VAULT_DIR_HOST:?set OBS_VAULT_DIR_HOST}:/vault"
+
+volumes:
+  obs-srv-vault:
