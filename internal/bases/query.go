@@ -2,6 +2,7 @@ package bases
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -199,6 +200,9 @@ func (b *Base) Query(viewName string, files []*File, now time.Time) (*Result, er
 	var rows []outRow
 	ctxs := make(map[*File]*evalCtx)
 	for _, f := range files {
+		if !strings.EqualFold(path.Ext(f.Path), ".md") {
+			continue // only notes are candidates; attachments and .base files never produce rows
+		}
 		c := &evalCtx{q: q, f: f, formulas: map[string]any{}}
 		matched := global.match(c) && viewFilter.match(c)
 		var keys []any
@@ -269,6 +273,9 @@ func compareKeys(a, b any, desc bool) int {
 func cellValue(p propRef, v any) any {
 	if v == nil {
 		return nil
+	}
+	if l, ok := v.([]any); ok && len(l) == 0 {
+		return nil // an empty list renders as null, like a missing value
 	}
 	if l, ok := v.([]any); ok && p.ns == "note" && p.name == "tags" {
 		tagged := make([]any, len(l))

@@ -137,6 +137,16 @@ For `bases` the Obsidian output is a JSON array of row objects (or an object wit
 
 `daily-append` and the fixtures are removed at the end, on both copies (`delete path=<p> permanent` in Obsidian, `rm` with `force` in obs-srv), unless `--keep-fixtures` is given. The empty `compare-fixtures/` folder stays. If a deletion fails the notice lists the paths.
 
+## Intentional differences from Obsidian
+
+These differences are deliberate and are expected to show up as mismatches in a comparison report (observed against Obsidian 1.15.1).
+
+1. **orphans / deadends.** Without `all`, obs-srv lists markdown notes only; Obsidian also lists attachments in `orphans`.
+2. **append.** obs-srv appends on a new line and keeps a trailing newline. Obsidian always inserts `"\n" + text` and leaves no trailing newline: `""` + `X` gives `"\nX"`, `"a"` + `X` gives `"a\nX"`, and `"a\n"` + `X` gives `"a\n\nX"`, which splits a list with a blank line. `daily:append` inherits this.
+3. **task.** obs-srv also updates tasks inside a blockquote. Obsidian lists them in `tasks`, but its `task ... done` leaves them unchanged.
+4. **prop_set list style.** An existing list keeps its current style (block or flow), and no other key is ever reformatted. Obsidian rewrites the list, and possibly other keys, in block style. A new list is written in block style unless the frontmatter already has a flow-style list.
+5. **file.ctime.** The index keeps no creation time, so `file.ctime` falls back to the modification time.
+
 ## Where output goes
 
 Reports contain vault paths and link text. They are written only to `--out`, which defaults to `local/compare/...`; `/local/` is git-ignored. Do not commit or share them.
