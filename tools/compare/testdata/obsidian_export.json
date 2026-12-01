@@ -1,0 +1,57 @@
+{
+  "files": [
+    "codex-mem/Tomato Care.md", "codex-mem/Compost.md", "codex-mem/guides/Pruning.md",
+    "codex-mem/Mulch.md", "codex-mem/archive/Mulch.md", "codex-mem/Orphan.md", "codex-mem/diagram.png",
+    "mine/Kyoto.md", "mine/trips/Kyoto.md", "inbox/clip.md"
+  ],
+  "markdown": [
+    "codex-mem/Tomato Care.md", "codex-mem/Compost.md", "codex-mem/guides/Pruning.md",
+    "codex-mem/Mulch.md", "codex-mem/archive/Mulch.md", "codex-mem/Orphan.md",
+    "mine/Kyoto.md", "mine/trips/Kyoto.md", "inbox/clip.md"
+  ],
+  "notes": {
+    "codex-mem/Tomato Care.md": {
+      "links": [
+        {"link": "Compost", "original": "[[Compost]]", "displayText": "Compost", "line": 4, "offset": 60, "dest": "codex-mem/Compost.md"},
+        {"link": "Kyoto", "original": "[[Kyoto]]", "displayText": "Kyoto", "line": 6, "offset": 90, "dest": "mine/Kyoto.md"},
+        {"link": "Humus", "original": "[[Humus]]", "displayText": "Humus", "line": 8, "offset": 120, "dest": null},
+        {"link": "Missing Note", "original": "[[Missing Note]]", "displayText": "Missing Note", "line": 10, "offset": 150, "dest": null},
+        {"link": "Pruning", "original": "[[Pruning|how to prune]]", "displayText": "how to prune", "line": 12, "offset": 190, "dest": "codex-mem/guides/Pruning.md"},
+        {"link": "Mulch", "original": "[[Mulch]]", "displayText": "Mulch", "line": 14, "offset": 230, "dest": "codex-mem/Mulch.md"},
+        {"link": "#Watering", "original": "[[#Watering]]", "displayText": "#Watering", "line": 16, "offset": 260, "dest": "codex-mem/Tomato Care.md"}
+      ],
+      "embeds": [
+        {"link": "diagram.png", "original": "![[diagram.png]]", "displayText": "diagram.png", "line": 22, "offset": 330, "dest": "codex-mem/diagram.png"}
+      ],
+      "frontmatterLinks": [
+        {"key": "related", "link": "Compost", "original": "[[Compost]]", "displayText": "Compost", "dest": "codex-mem/Compost.md"}
+      ],
+      "frontmatter": {"kind": "guide", "summary": "Growing tomatoes", "aliases": ["Tomatoes"], "tags": ["garden", "Veg"]},
+      "tags": ["#watering"]
+    },
+    "codex-mem/Compost.md": {
+      "links": [], "embeds": [], "frontmatterLinks": [],
+      "frontmatter": {"kind": "note", "summary": "Turning scraps into soil", "aliases": ["Humus"], "tags": "organic"},
+      "tags": ["#soil"]
+    },
+    "codex-mem/guides/Pruning.md": {"links": [], "embeds": [], "frontmatterLinks": [], "frontmatter": null, "tags": []},
+    "codex-mem/Mulch.md": {
+      "links": [], "embeds": [], "frontmatterLinks": [],
+      "frontmatter": {"kind": "note", "summary": "Mulching basics"},
+      "tags": []
+    },
+    "codex-mem/archive/Mulch.md": {"links": [], "embeds": [], "frontmatterLinks": [], "frontmatter": null, "tags": []},
+    "codex-mem/Orphan.md": {"links": [], "embeds": [], "frontmatterLinks": [], "frontmatter": null, "tags": []},
+    "mine/Kyoto.md": {"links": [], "embeds": [], "frontmatterLinks": [], "frontmatter": {"kind": "trip", "tags": ["travel"]}, "tags": []},
+    "mine/trips/Kyoto.md": {"links": [], "embeds": [], "frontmatterLinks": [], "frontmatter": null, "tags": []},
+    "inbox/clip.md": {
+      "links": [
+        {"link": "Nowhere", "original": "[[Nowhere]]", "displayText": "Nowhere", "line": 2, "offset": 20, "dest": null},
+        {"link": "Compost", "original": "[[Compost]]", "displayText": "Compost", "line": 3, "offset": 40, "dest": "codex-mem/Compost.md"}
+      ],
+      "embeds": [], "frontmatterLinks": [], "frontmatter": null, "tags": ["#travel"]
+    }
+  },
+  "resolved": {"codex-mem/Tomato Care.md": {"codex-mem/Compost.md": 1}},
+  "unresolved": {"codex-mem/Tomato Care.md": {"Humus": 1, "Missing Note": 1}}
+}
