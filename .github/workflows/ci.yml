@@ -79,4 +79,7 @@ jobs:
           docker build -f deploy/docker/Dockerfile -t obs-srv:e2e .
           kind load docker-image obs-srv:e2e --name obs-srv-e2e
       - name: e2e
+        env:
+          # kind-action writes the default kubeconfig; the script wants it named.
+          KUBECONFIG: /home/runner/.kube/config
         run: make k8s-e2e
