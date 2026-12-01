@@ -3,14 +3,18 @@
 package ofm
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 	"gopkg.in/yaml.v3"
 )
@@ -59,10 +63,14 @@ var (
 	// A tag runs until whitespace, ASCII punctuation other than '-', '_' and
 	// '/', or the General/Supplemental Punctuation blocks; CJK punctuation and
 	// fullwidth forms stay inside the tag.
-	tagRe      = regexp.MustCompile("(?m)(?:^|\\s)#([^\\s!-,.:-@\\[-\\^`{-~\\x{2000}-\\x{206F}\\x{2E00}-\\x{2E7F}]+)")
-	mdLinkRe   = regexp.MustCompile(`\[[^\]\n]*\]\([^)\n]*\)`)
-	urlRe      = regexp.MustCompile(`(?:https?|ftp)://[^\s<>)\]]+`)
-	tagSplitRe = regexp.MustCompile(`[,\s]+`)
+	// Where a tag may start is decided separately in scanInlineTags.
+	tagRe = regexp.MustCompile("#([^\\s!-,.:-@\\[-\\^`{-~\\x{2000}-\\x{206F}\\x{2E00}-\\x{2E7F}]+)")
+	// Link destination of an inline markdown link; the link text stays scannable.
+	mdLinkDestRe = regexp.MustCompile(`\]\(([^)\n]*)\)`)
+	// An HTML tag (or comment) ending at the end of the matched text.
+	htmlTagEndRe = regexp.MustCompile(`<(?:/?[A-Za-z][^<>\n]*|!--[^\n]*?--)>$`)
+	urlRe        = regexp.MustCompile(`(?:https?|ftp)://[^\s<>)\]]+`)
+	tagSplitRe   = regexp.MustCompile(`[,\s]+`)
 
 	md = goldmark.New(goldmark.WithExtensions(extension.GFM))
 )
@@ -109,7 +117,7 @@ func Parse(content []byte) Parsed {
 	body := content[p.BodyStart:]
 
 	lines := newLineIndex(content)
-	code, headings := scanBlocks(content, p.BodyStart, lines)
+	code, tables, headings := scanBlocks(content, p.BodyStart, lines)
 	p.Headings = headings
 	p.Links = scanLinks(content, p.BodyStart, code, lines)
 	p.Blocks = scanBlockIDs(body, p.BodyStart, code, lines)
@@ -120,7 +128,7 @@ func Parse(content []byte) Parsed {
 	for _, l := range p.Links {
 		skip = append(skip, span{l.Start, l.End})
 	}
-	tags = append(tags, scanInlineTags(body, p.BodyStart, code, newRanges(skip))...)
+	tags = append(tags, scanInlineTags(body, p.BodyStart, code, tables, newRanges(skip))...)
 	p.Tags = dedupeFold(tags)
 	return p
 }
@@ -186,10 +194,10 @@ func (l lineIndex) line(off int) int {
 // scanBlocks parses the body with goldmark, only to learn where code is (so
 // links, tags and block ids inside it are ignored) and where headings are.
 // All offsets are relative to the whole file.
-func scanBlocks(content []byte, base int, lines lineIndex) (ranges, []Heading) {
+func scanBlocks(content []byte, base int, lines lineIndex) (ranges, ranges, []Heading) {
 	body := content[base:]
 	doc := md.Parser().Parse(text.NewReader(body))
-	var code []span
+	var code, tables []span
 	var headings []Heading
 
 	lineStart := func(off int) int { // off is a whole-file offset
@@ -253,6 +261,23 @@ func scanBlocks(content []byte, base int, lines lineIndex) (ranges, []Heading) {
 				e++
 			}
 			code = append(code, span{s, e})
+		case *east.Table:
+			// Cell text segments bound the table; used to treat '|' as a boundary.
+			s, e := -1, -1
+			_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
+				if t, ok := c.(*ast.Text); ok && entering {
+					if s < 0 || base+t.Segment.Start < s {
+						s = base + t.Segment.Start
+					}
+					if base+t.Segment.Stop > e {
+						e = base + t.Segment.Stop
+					}
+				}
+				return ast.WalkContinue, nil
+			})
+			if s >= 0 {
+				tables = append(tables, span{s, e})
+			}
 		case *ast.Heading:
 			ls := n.Lines()
 			if ls.Len() == 0 {
@@ -276,7 +301,7 @@ func scanBlocks(content []byte, base int, lines lineIndex) (ranges, []Heading) {
 		}
 		return ast.WalkContinue, nil
 	})
-	return newRanges(code), headings
+	return newRanges(code), newRanges(tables), headings
 }
 
 func scanLinks(content []byte, base int, code ranges, lines lineIndex) []Link {
@@ -313,29 +338,102 @@ func scanBlockIDs(body []byte, base int, code ranges, lines lineIndex) []Block {
 	return out
 }
 
-func scanInlineTags(body []byte, base int, code, links ranges) []string {
+func scanInlineTags(body []byte, base int, code, tables, links ranges) []string {
 	skip := []span(nil)
-	for _, re := range []*regexp.Regexp{mdLinkRe, urlRe} {
-		for _, m := range re.FindAllIndex(body, -1) {
-			skip = append(skip, span{base + m[0], base + m[1]})
-		}
+	for _, m := range mdLinkDestRe.FindAllSubmatchIndex(body, -1) {
+		skip = append(skip, span{base + m[2] - 1, base + m[3] + 1}) // "(" .. ")"
+	}
+	for _, m := range urlRe.FindAllIndex(body, -1) {
+		skip = append(skip, span{base + m[0], base + m[1]})
 	}
 	skip = append(skip, links...)
 	skipR := newRanges(skip)
 
 	var out []string
+	prevEnd := -1 // end of the previous tag candidate with a valid start (tag chaining)
 	for _, m := range tagRe.FindAllSubmatchIndex(body, -1) {
-		hash := base + m[2] - 1
-		if code.contains(hash) || skipR.contains(hash) {
+		hash := m[0]
+		if code.contains(base+hash) || skipR.contains(base+hash) {
 			continue
 		}
+		delim, ok := tagMayStart(body, hash, prevEnd, tables.contains(base+hash))
+		if !ok {
+			continue
+		}
+		prevEnd = m[1]
 		tag := string(body[m[2]:m[3]])
-		if strings.Trim(tag, "0123456789") == "" { // numeric-only is not a tag
+		// The closing underscores of "_#tag_" belong to the emphasis, not the tag.
+		if delim != "" && delim[0] == '_' {
+			tag = strings.TrimSuffix(tag, delim)
+		}
+		if tag == "" || strings.Trim(tag, "0123456789") == "" { // numeric-only is not a tag
 			continue
 		}
 		out = append(out, tag)
 	}
 	return out
+}
+
+// tagMayStart reports whether the '#' at body[hash] may begin a tag. It
+// follows Obsidian: line start or whitespace, chaining right after a tag, a
+// table cell start, right after '[', right after the opener of an emphasis-like
+// span that closes later on the same line, or right after an HTML tag. For the
+// emphasis case it returns the opening delimiter.
+func tagMayStart(body []byte, hash, prevEnd int, inTable bool) (delim string, ok bool) {
+	if hash == 0 || hash == prevEnd {
+		return "", true
+	}
+	switch prev := body[hash-1]; prev {
+	case ' ', '\t', '\n', '\r', '\f', '[':
+		return "", true
+	case '|':
+		return "", inTable
+	case '>':
+		ls := bytes.LastIndexByte(body[:hash], '\n') + 1
+		return "", htmlTagEndRe.Match(body[ls:hash])
+	case '*', '_', '~', '=', '%':
+		n := 0
+		for n < hash && body[hash-1-n] == prev {
+			n++
+		}
+		switch {
+		case (prev == '*' || prev == '_') && n <= 3, n == 2 && prev != '*' && prev != '_':
+		default:
+			return "", false
+		}
+		delim = string(bytes.Repeat([]byte{prev}, n))
+		le := bytes.IndexByte(body[hash:], '\n')
+		if le < 0 {
+			le = len(body) - hash
+		}
+		if !closesLater(body[hash:hash+le], delim) {
+			return "", false
+		}
+		return delim, true
+	}
+	return "", false
+}
+
+// closesLater reports whether line contains the closing form of delim. An
+// underscore run only closes when not followed by an alphanumeric character.
+func closesLater(line []byte, delim string) bool {
+	for off := 0; ; {
+		i := bytes.Index(line[off:], []byte(delim))
+		if i < 0 {
+			return false
+		}
+		end := off + i + len(delim)
+		if delim[0] != '_' {
+			return true
+		}
+		if end >= len(line) {
+			return true
+		}
+		if r, _ := utf8.DecodeRune(line[end:]); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return true
+		}
+		off = off + i + 1
+	}
 }
 
 // frontmatterStrings collects string values of the given keys (list or single
