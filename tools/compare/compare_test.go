@@ -52,6 +52,7 @@ func (f *fakeRunner) Run(_ context.Context, bin string, args ...string) (string,
 
 type fakeSrv struct {
 	extra     fakeExtra
+	b2        fakeB2
 	entries   []api.NoteMeta
 	notes     map[string]api.ReadResult
 	tags      []api.TagCount

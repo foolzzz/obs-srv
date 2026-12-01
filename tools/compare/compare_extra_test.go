@@ -652,6 +652,14 @@ func (f *fakeCopy) Backlinks(_ context.Context, req api.LinksRequest) (api.Links
 	return resp, nil
 }
 
+func (f *fakeCopy) Daily(context.Context, api.DailyRequest) (api.DailyResponse, error) {
+	return api.DailyResponse{}, errors.New("not used by the rename check")
+}
+
+func (f *fakeCopy) BaseQuery(context.Context, api.BaseQueryRequest) (api.BaseQueryResponse, error) {
+	return api.BaseQueryResponse{}, errors.New("not used by the rename check")
+}
+
 func (f *fakeCopy) Apply(_ context.Context, req api.ApplyRequest) (api.ApplyResponse, error) {
 	f.applied = append(f.applied, req)
 	if f.applyErr != nil {

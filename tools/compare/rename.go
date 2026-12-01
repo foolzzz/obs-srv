@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,12 +18,14 @@ import (
 // notes that pointed at them. It writes, so it only ever talks to separate
 // copies of the vault, never to the vault that the rest of the run reads.
 
-// CopyAPI is the part of obs-srv that the rename check uses on the copy.
+// CopyAPI is the part of obs-srv that the copy checks use on the copy.
 type CopyAPI interface {
 	Ls(ctx context.Context, req api.LsRequest) (api.LsResponse, error)
 	Read(ctx context.Context, req api.ReadRequest) (api.ReadResponse, error)
 	Backlinks(ctx context.Context, req api.LinksRequest) (api.LinksResponse, error)
 	Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyResponse, error)
+	Daily(ctx context.Context, req api.DailyRequest) (api.DailyResponse, error)
+	BaseQuery(ctx context.Context, req api.BaseQueryRequest) (api.BaseQueryResponse, error)
 }
 
 // renameSettle is how long to wait after a rename before reading, so that
@@ -47,23 +50,33 @@ type RenameReport struct {
 
 func normURL(u string) string { return strings.ToLower(strings.TrimRight(strings.TrimSpace(u), "/")) }
 
-// checkRenameConfig refuses a configuration in which the rename check could
-// touch the vault that is compared.
+// copyModeOn reports whether any copy check is requested.
+func copyModeOn(cfg config) bool {
+	return cfg.RenameCheck > 0 || len(cfg.CopyChecks) > 0 || cfg.CopyVault != "" || cfg.CopyURL != ""
+}
+
+// checkRenameConfig refuses a configuration in which the copy checks (rename
+// included) could touch the vault that is compared.
 func checkRenameConfig(cfg config) error {
-	if cfg.RenameCheck <= 0 {
+	if !copyModeOn(cfg) {
 		return nil
+	}
+	for _, n := range cfg.CopyChecks {
+		if !slices.Contains(copyCheckNames, n) {
+			return fmt.Errorf("unknown copy check %q (known: %s)", n, strings.Join(copyCheckNames, ", "))
+		}
 	}
 	switch {
 	case cfg.CopyVault == "":
-		return errors.New("--rename-check needs --obsidian-copy-vault")
+		return errors.New("copy checks need --obsidian-copy-vault")
 	case cfg.CopyURL == "":
-		return errors.New("--rename-check needs --copy-obs-url")
+		return errors.New("copy checks need --copy-obs-url")
 	case cfg.CopyTokenFile == "":
-		return errors.New("--rename-check needs --copy-token-file")
+		return errors.New("copy checks need --copy-token-file")
 	case strings.EqualFold(strings.TrimSpace(cfg.CopyVault), strings.TrimSpace(cfg.Vault)):
-		return errors.New("refusing to rename: --obsidian-copy-vault is the same vault as --obsidian-vault")
+		return errors.New("refusing to write: --obsidian-copy-vault is the same vault as --obsidian-vault")
 	case normURL(cfg.CopyURL) == normURL(cfg.ObsURL):
-		return errors.New("refusing to rename: --copy-obs-url is the same server as --obs-url")
+		return errors.New("refusing to write: --copy-obs-url is the same server as --obs-url")
 	}
 	return nil
 }

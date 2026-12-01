@@ -21,6 +21,12 @@ const (
 	CatOutline      = "outline"
 	CatSearchRecall = "search-recall"
 	CatRename       = "rename"
+
+	CatWordcount    = "wordcount"
+	CatTemplates    = "templates"
+	CatTemplateRead = "template-read"
+	CatDailyPath    = "daily-path"
+	// Copy checks use "copy-" + the check name, see copyCategory.
 )
 
 // Classes of the set-style comparisons.
