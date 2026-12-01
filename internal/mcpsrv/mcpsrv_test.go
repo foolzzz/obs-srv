@@ -422,3 +422,19 @@ func TestRequestWithoutCallerIsRejected(t *testing.T) {
 		t.Fatalf("status = %d, want 401", resp.StatusCode)
 	}
 }
+
+func TestErrorDetailsAreIncludedInToolErrors(t *testing.T) {
+	e := newTestEnv(t)
+	e.svc.err = &api.Error{Code: api.CodeConflict, Message: "note has backlinks", Details: map[string]any{"backlinks": []string{"garden/index.md"}}}
+	sess := e.connect(t, "tok-alice")
+	res := call(t, sess, "obs_apply", map[string]any{"reason": "r", "ops": []map[string]any{{"op": "rm", "path": "a.md", "sha256": "h"}}})
+	if !res.IsError {
+		t.Fatal("expected tool error")
+	}
+	got := textOf(t, res)
+	for _, want := range []string{"conflict: note has backlinks", `details: {"backlinks":["garden/index.md"]}`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("error text %q missing %q", got, want)
+		}
+	}
+}

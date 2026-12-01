@@ -6,6 +6,7 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -131,10 +132,25 @@ func add[In, Out any](s *mcp.Server, name, desc string, readOnly bool, call func
 		defer cancel()
 		out, err := call(cctx, in)
 		if err != nil {
-			return nil, zero, api.AsError(err)
+			return nil, zero, toolError{api.AsError(err)}
 		}
 		return nil, out, nil
 	})
+}
+
+// toolError renders a service error as "<code>: <message>" and, when the
+// error carries details (e.g. the backlinks blocking an rm), a second line
+// "details: <json>". The SDK turns the error text into a tool error result.
+type toolError struct{ e *api.Error }
+
+func (t toolError) Error() string {
+	msg := t.e.Error()
+	if t.e.Details != nil {
+		if b, err := json.Marshal(t.e.Details); err == nil {
+			msg += "\ndetails: " + string(b)
+		}
+	}
+	return msg
 }
 
 const toolTimeout = 60 * time.Second
