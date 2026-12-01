@@ -32,6 +32,20 @@ var commands = []command{
 	{name: "mv", usage: "mv <from> <to> --sha S -m reason [--allow-mine]", help: "Move or rename a note; links to it are rewritten.", setup: setupMv},
 	{name: "rm", usage: "rm <path> --sha S [--force] -m reason [--allow-mine]", help: "Delete a file. Refused when notes link to it, unless --force.", setup: setupRm},
 	{name: "apply", usage: "apply <file.json|-> [-m reason] [--allow-mine]", help: "Apply several operations as one commit. The file holds an ApplyRequest or {\"ops\":[...]}.", setup: setupApply},
+	{name: "outline", usage: "outline <path-or-link> [--from NOTE]", help: "Show a note's headings with levels and line numbers.", setup: setupOutline},
+	{name: "aliases", usage: "aliases [--zone Z]...", help: "List frontmatter aliases and the notes they belong to.", setup: setupAliases},
+	{name: "orphans", usage: "orphans [--zone Z]... [--all]", help: "List files no note links to (--all includes attachments).", setup: setupOrphans},
+	{name: "deadends", usage: "deadends [--zone Z]... [--all]", help: "List notes that link to nothing.", setup: setupDeadends},
+	{name: "folders", usage: "folders [prefix] [--zone Z]...", help: "List folders with file and note counts.", setup: setupFolders},
+	{name: "properties", usage: "properties [--zone Z]... [--name P]", help: "List frontmatter properties with counts and types; --name also lists each note's value.", setup: setupProperties},
+	{name: "property:set", usage: "property:set <path> <name> <value> --sha S [--type text|number|boolean|list] -m reason [--allow-mine]", help: "Set a frontmatter property (creates the frontmatter if needed).", setup: setupPropertySet},
+	{name: "property:remove", usage: "property:remove <path> <name> --sha S -m reason [--allow-mine]", help: "Remove a frontmatter property.", setup: setupPropertyRemove},
+	{name: "tasks", usage: "tasks [--zone Z]... [--glob G] [--todo | --done] [--limit N]", help: "List checkbox tasks with path, line and status.", setup: setupTasks},
+	{name: "task", usage: "task <path> --line N (--done | --todo | --status C) --sha S -m reason [--allow-mine]", help: "Change the status of the task on a given line.", setup: setupTask},
+	{name: "history", usage: "history <path> [--limit N]", help: "List the git commits that touched a file, newest first.", setup: setupHistory},
+	{name: "history:read", usage: "history:read <path> <commit>", help: "Print a file's content at a commit.", setup: setupHistoryRead},
+	{name: "history:diff", usage: "history:diff <path> <from> [to]", help: "Unified diff of a file between two commits, or a commit and the current content.", setup: setupHistoryDiff},
+	{name: "restore", usage: "restore <path> <commit> --sha S -m reason [--allow-mine]", help: "Restore a file to its content at a commit (a new commit; history is kept).", setup: setupRestore},
 }
 
 func findCommand(name string) *command {

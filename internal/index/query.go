@@ -17,7 +17,7 @@ import (
 
 const (
 	defaultSearchLimit  = 10
-	maxSearchLimit      = 30
+	maxSearchLimit      = 200
 	defaultGrepLimit    = 200
 	maxGrepLimit        = 2000
 	maxGrepContext      = 10
@@ -381,6 +381,7 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 		StaleInbox:            []api.StaleItem{},
 		UnregisteredGenerated: []string{},
 		ExternalCommits:       []api.CommitInfo{},
+		SuspiciousTags:        []api.SuspiciousTag{},
 	}
 	if s == nil {
 		return resp

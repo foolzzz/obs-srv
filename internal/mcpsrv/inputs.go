@@ -7,7 +7,7 @@ import "github.com/foolzzz/obs-srv/pkg/api"
 
 type searchInput struct {
 	Query string            `json:"query" jsonschema:"search terms separated by whitespace"`
-	Limit int               `json:"limit,omitempty" jsonschema:"max hits, default 10, max 30"`
+	Limit int               `json:"limit,omitempty" jsonschema:"max hits, default 10, max 200"`
 	Zones []string          `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means the default search zones"`
 	Tags  []string          `json:"tags,omitempty" jsonschema:"note must carry all of these tags"`
 	Where map[string]string `json:"where,omitempty" jsonschema:"frontmatter field must equal value (string compare)"`
@@ -68,9 +68,9 @@ type applyInput struct {
 }
 
 type opInput struct {
-	Op      string  `json:"op" jsonschema:"one of write, edit, append, mv, rm"`
+	Op      string  `json:"op" jsonschema:"one of write, edit, append, mv, rm, prop_set, prop_rm, task"`
 	Path    string  `json:"path" jsonschema:"vault path the operation applies to"`
-	SHA256  *string `json:"sha256,omitempty" jsonschema:"sha256 from your last obs_read; required for edit, mv, rm and write over an existing file; for write an empty string means the file must not exist; ignored for append"`
+	SHA256  *string `json:"sha256,omitempty" jsonschema:"sha256 from your last obs_read; required for edit, mv, rm, prop_set, prop_rm, task and write over an existing file; for write an empty string means the file must not exist; ignored for append"`
 	Content string  `json:"content,omitempty" jsonschema:"write: full file content"`
 	Old     string  `json:"old,omitempty" jsonschema:"edit: text to replace; must occur exactly once"`
 	New     string  `json:"new,omitempty" jsonschema:"edit: replacement text"`
@@ -78,6 +78,10 @@ type opInput struct {
 	Heading string  `json:"heading,omitempty" jsonschema:"append: add at the end of this heading's section; empty means end of file"`
 	To      string  `json:"to,omitempty" jsonschema:"mv: destination path; links to the note are rewritten"`
 	Force   bool    `json:"force,omitempty" jsonschema:"rm: delete even if other notes link to it"`
+	Name    string  `json:"name,omitempty" jsonschema:"prop_set, prop_rm: frontmatter property name"`
+	Value   any     `json:"value,omitempty" jsonschema:"prop_set: property value (string, number, boolean or list)"`
+	Line    int     `json:"line,omitempty" jsonschema:"task: 1-based line of the task, as returned by obs_tasks"`
+	Status  string  `json:"status,omitempty" jsonschema:"task: new status character: x for done, a space for todo"`
 }
 
 func (in applyInput) toAPI() api.ApplyRequest {
@@ -86,4 +90,51 @@ func (in applyInput) toAPI() api.ApplyRequest {
 		ops[i] = api.Op(o)
 	}
 	return api.ApplyRequest{Ops: ops, Reason: in.Reason, Flags: in.Flags}
+}
+
+type outlineInput struct {
+	Path string `json:"path" jsonschema:"vault path or link text of the note"`
+	From string `json:"from,omitempty" jsonschema:"source note used to resolve a link text"`
+}
+
+type aliasesInput struct {
+	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means all"`
+}
+
+type graphInput struct {
+	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means all"`
+	All   bool     `json:"all,omitempty" jsonschema:"include non-markdown files such as attachments"`
+}
+
+type foldersInput struct {
+	Prefix string   `json:"prefix,omitempty" jsonschema:"only folders under this path"`
+	Zones  []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
+}
+
+type propertiesInput struct {
+	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
+	Name  string   `json:"name,omitempty" jsonschema:"also return every note's value of this property"`
+}
+
+type tasksInput struct {
+	Zones    []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
+	PathGlob string   `json:"path_glob,omitempty" jsonschema:"only files whose path matches this glob"`
+	Status   string   `json:"status,omitempty" jsonschema:"todo, done, or empty for all"`
+	Limit    int      `json:"limit,omitempty" jsonschema:"max tasks, default 500, max 5000"`
+}
+
+type historyInput struct {
+	Path  string `json:"path" jsonschema:"vault path of the file"`
+	Limit int    `json:"limit,omitempty" jsonschema:"max commits, default 20, max 200"`
+}
+
+type historyReadInput struct {
+	Path   string `json:"path" jsonschema:"vault path of the file"`
+	Commit string `json:"commit" jsonschema:"commit hash (full or abbreviated)"`
+}
+
+type historyDiffInput struct {
+	Path string `json:"path" jsonschema:"vault path of the file"`
+	From string `json:"from" jsonschema:"commit hash to diff from"`
+	To   string `json:"to,omitempty" jsonschema:"commit hash to diff to; empty means the current content"`
 }

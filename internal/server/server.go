@@ -100,6 +100,16 @@ func New(svc service.API, opts Options) http.Handler {
 	route(http.MethodPost, api.PathTags, "tags", true, jsonHandler(s, svc.Tags))
 	route(http.MethodPost, api.PathLint, "lint", true, jsonHandler(s, svc.Lint))
 	route(http.MethodPost, api.PathApply, "apply", true, jsonHandler(s, svc.Apply))
+	route(http.MethodPost, api.PathOutline, "outline", true, jsonHandler(s, svc.Outline))
+	route(http.MethodPost, api.PathAliases, "aliases", true, jsonHandler(s, svc.Aliases))
+	route(http.MethodPost, api.PathOrphans, "orphans", true, jsonHandler(s, svc.Orphans))
+	route(http.MethodPost, api.PathDeadends, "deadends", true, jsonHandler(s, svc.Deadends))
+	route(http.MethodPost, api.PathFolders, "folders", true, jsonHandler(s, svc.Folders))
+	route(http.MethodPost, api.PathProperties, "properties", true, jsonHandler(s, svc.Properties))
+	route(http.MethodPost, api.PathTasks, "tasks", true, jsonHandler(s, svc.Tasks))
+	route(http.MethodPost, api.PathHistory, "history", true, jsonHandler(s, svc.History))
+	route(http.MethodPost, api.PathHistoryRead, "history_read", true, jsonHandler(s, svc.HistoryRead))
+	route(http.MethodPost, api.PathHistoryDiff, "history_diff", true, jsonHandler(s, svc.HistoryDiff))
 
 	if opts.MCP != nil {
 		mux.Handle(api.PathMCP, withOp("mcp", s.authenticate(opts.MCP)))
