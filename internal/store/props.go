@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/foolzzz/obs-srv/internal/ofm"
 	"github.com/foolzzz/obs-srv/internal/vault"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -450,8 +451,6 @@ func removeProperty(content []byte, name string) ([]byte, error) {
 
 var taskLineRe = regexp.MustCompile(`^[ \t]*(?:>[ \t]*)*(?:[-*+]|\d{1,9}[.)]) \[([^\]\r\n])\](?: |\r?$)`)
 
-var fenceRe = regexp.MustCompile("^(`{3,}|~{3,})(.*)$")
-
 // setTaskStatus replaces the status character of the task on 1-based line.
 func setTaskStatus(content []byte, line int, status string) ([]byte, error) {
 	if err := validateTaskStatus(status); err != nil {
@@ -461,29 +460,17 @@ func setTaskStatus(content []byte, line int, status string) ([]byte, error) {
 	if line < 1 || line > len(ls) {
 		return nil, badRequest("line %d is out of range (the note has %d lines)", line, len(ls))
 	}
-	first := 0
-	if ci := frontmatterEnd(content, ls); ci >= 0 {
-		if line-1 <= ci {
-			return nil, badRequest("line %d is inside the frontmatter", line)
-		}
-		first = ci + 1
-	}
-	// Track fenced code blocks from the start of the body.
-	var fenceCh byte
-	fenceLen := 0
-	for i := first; i < line-1; i++ {
-		t := strings.TrimLeft(ls[i].text(content), " \t>")
-		m := fenceRe.FindStringSubmatch(t)
-		if fenceLen == 0 {
-			if m != nil && !(m[1][0] == '`' && strings.Contains(m[2], "`")) {
-				fenceCh, fenceLen = m[1][0], len(m[1])
-			}
-		} else if m != nil && m[1][0] == fenceCh && len(m[1]) >= fenceLen && strings.TrimSpace(m[2]) == "" {
-			fenceLen = 0
+	// The parser is the single source of truth for what counts as a task
+	// (it skips frontmatter and fenced or indented code blocks).
+	isTask := false
+	for _, t := range ofm.Parse(content).Tasks {
+		if t.Line == line {
+			isTask = true
+			break
 		}
 	}
-	if fenceLen > 0 {
-		return nil, badRequest("line %d is inside a fenced code block", line)
+	if !isTask {
+		return nil, badRequest("line %d is not a checkbox task outside frontmatter and code blocks", line)
 	}
 	l := ls[line-1]
 	txt := l.text(content)
