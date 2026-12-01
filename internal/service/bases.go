@@ -68,11 +68,7 @@ func (s *Service) BaseQuery(ctx context.Context, req api.BaseQueryRequest) (api.
 	}
 	out := api.BaseQueryResponse{Path: p, View: res.View, Columns: res.Columns, Rows: make([]api.BaseRow, len(res.Rows))}
 	for i, r := range res.Rows {
-		vals := make(map[string]any, len(r.Values))
-		for k, v := range r.Values {
-			vals[k] = v
-		}
-		out.Rows[i] = api.BaseRow{Path: r.Path, Values: vals}
+		out.Rows[i] = api.BaseRow{Path: r.Path, Values: r.Values}
 	}
 	return out, nil
 }
@@ -113,7 +109,7 @@ func baseCandidates(snap *index.Snapshot) []*bases.File {
 		bf := &bases.File{Path: p, Size: f.Size, MTime: f.ModTime}
 		if n := snap.Notes[p]; n != nil {
 			bf.Frontmatter = n.Frontmatter
-			bf.Tags = n.Tags
+			bf.Tags = inlineFirstTags(n)
 			out := snap.Out[p]
 			bf.Links = func() []bases.Link {
 				links := make([]bases.Link, len(out))
@@ -126,4 +122,33 @@ func baseCandidates(snap *index.Snapshot) []*bases.File {
 		files = append(files, bf)
 	}
 	return files
+}
+
+// inlineFirstTags orders a note's tags as Obsidian's file.tags does: inline
+// tags first, then the frontmatter ones.
+func inlineFirstTags(n *index.Note) []string {
+	var fm []string
+	switch v := n.Frontmatter["tags"].(type) {
+	case []any:
+		for _, e := range v {
+			if s, ok := e.(string); ok {
+				fm = append(fm, strings.TrimPrefix(s, "#"))
+			}
+		}
+	case string:
+		for _, s := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' }) {
+			fm = append(fm, strings.TrimPrefix(s, "#"))
+		}
+	}
+	inFM := make(map[string]bool, len(fm))
+	for _, t := range fm {
+		inFM[strings.ToLower(t)] = true
+	}
+	var out []string
+	for _, t := range n.Tags {
+		if !inFM[strings.ToLower(t)] {
+			out = append(out, t)
+		}
+	}
+	return append(out, fm...)
 }
