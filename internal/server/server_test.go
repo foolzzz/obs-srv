@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/service"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -20,6 +21,7 @@ const testToken = "tok-alice"
 
 // fakeSvc records which method ran and for which caller.
 type fakeSvc struct {
+	service.Unimplemented
 	mu     sync.Mutex
 	calls  []string
 	caller string

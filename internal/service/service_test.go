@@ -190,7 +190,7 @@ func TestNormalizeSearch(t *testing.T) {
 		{"zero limit", api.SearchRequest{Query: "tomato", Limit: 0}, 10, ""},
 		{"negative limit", api.SearchRequest{Query: "tomato", Limit: -4}, 10, ""},
 		{"in range", api.SearchRequest{Query: "tomato", Limit: 7}, 7, ""},
-		{"clamped to max", api.SearchRequest{Query: "tomato", Limit: 500}, 30, ""},
+		{"clamped to max", api.SearchRequest{Query: "tomato", Limit: 500}, 200, ""},
 		{"empty query", api.SearchRequest{Query: ""}, 0, api.CodeBadRequest},
 		{"blank query", api.SearchRequest{Query: "  \t"}, 0, api.CodeBadRequest},
 		{"500 characters", api.SearchRequest{Query: strings.Repeat("字", 500)}, 10, ""},

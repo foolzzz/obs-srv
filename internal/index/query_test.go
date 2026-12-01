@@ -256,12 +256,12 @@ func TestSearchExactWeightCalculation(t *testing.T) {
 }
 
 func TestSearchLimitClamping(t *testing.T) {
-	notes := make([]*Note, 40)
+	notes := make([]*Note, 250)
 	for i := range notes {
-		p := fmt.Sprintf("garden/note-%02d.md", i)
+		p := fmt.Sprintf("garden/note-%03d.md", i)
 		notes[i] = &Note{
 			File:    File{Path: p, Zone: "garden"},
-			Title:   fmt.Sprintf("note-%02d", i),
+			Title:   fmt.Sprintf("note-%03d", i),
 			Content: "seedling watering log",
 		}
 	}
@@ -275,12 +275,13 @@ func TestSearchLimitClamping(t *testing.T) {
 		{name: "zero defaults to 10", limit: 0, wantLen: 10},
 		{name: "negative defaults to 10", limit: -5, wantLen: 10},
 		{name: "explicit within range", limit: 5, wantLen: 5},
-		{name: "above 30 clamps to 30", limit: 100, wantLen: 30},
+		{name: "within the max", limit: 100, wantLen: 100},
+		{name: "above 200 clamps to 200", limit: 1000, wantLen: 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := s.Search(api.SearchRequest{Query: "seedling", Limit: tc.limit}, nil)
-			if got.Total != 40 {
-				t.Fatalf("Total = %d, want 40", got.Total)
+			if got.Total != 250 {
+				t.Fatalf("Total = %d, want 250", got.Total)
 			}
 			if len(got.Hits) != tc.wantLen {
 				t.Fatalf("len(Hits) = %d, want %d", len(got.Hits), tc.wantLen)

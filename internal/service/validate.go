@@ -14,7 +14,7 @@ const (
 	maxQueryChars   = 500
 	maxPatternChars = 1000
 	defaultSearch   = 10
-	maxSearch       = 30
+	maxSearch       = 200
 	maxContext      = 10
 	defaultGrep     = 200
 	maxGrep         = 2000

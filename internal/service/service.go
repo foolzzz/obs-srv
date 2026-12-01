@@ -31,6 +31,17 @@ type API interface {
 	Tags(ctx context.Context, req api.TagsRequest) (api.TagsResponse, error)
 	Lint(ctx context.Context, req api.LintRequest) (api.LintResponse, error)
 	Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyResponse, error)
+
+	Outline(ctx context.Context, req api.OutlineRequest) (api.OutlineResponse, error)
+	Aliases(ctx context.Context, req api.AliasesRequest) (api.AliasesResponse, error)
+	Orphans(ctx context.Context, req api.GraphRequest) (api.PathsResponse, error)
+	Deadends(ctx context.Context, req api.GraphRequest) (api.PathsResponse, error)
+	Folders(ctx context.Context, req api.FoldersRequest) (api.FoldersResponse, error)
+	Properties(ctx context.Context, req api.PropertiesRequest) (api.PropertiesResponse, error)
+	Tasks(ctx context.Context, req api.TasksRequest) (api.TasksResponse, error)
+	History(ctx context.Context, req api.HistoryRequest) (api.HistoryResponse, error)
+	HistoryRead(ctx context.Context, req api.HistoryReadRequest) (api.HistoryReadResponse, error)
+	HistoryDiff(ctx context.Context, req api.HistoryDiffRequest) (api.HistoryDiffResponse, error)
 }
 
 // Index is the part of *index.Index the service needs.

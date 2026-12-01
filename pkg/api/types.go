@@ -48,7 +48,7 @@ type NoteMeta struct {
 
 type SearchRequest struct {
 	Query string            `json:"query"`
-	Limit int               `json:"limit,omitempty"` // default 10, max 30
+	Limit int               `json:"limit,omitempty"` // default 10, max 200
 	Zones []string          `json:"zones,omitempty"` // empty = zones with search_default
 	Tags  []string          `json:"tags,omitempty"`  // note must have all of them (case-insensitive)
 	Where map[string]string `json:"where,omitempty"` // frontmatter field equals value (string compare)
@@ -220,6 +220,7 @@ type LintResponse struct {
 	StaleInbox            []StaleItem     `json:"stale_inbox"`
 	UnregisteredGenerated []string        `json:"unregistered_generated"`
 	ExternalCommits       []CommitInfo    `json:"external_commits"` // last 7 days
+	SuspiciousTags        []SuspiciousTag `json:"suspicious_tags"`
 }
 
 // ---- write ----
@@ -248,6 +249,10 @@ type Op struct {
 	Heading string  `json:"heading,omitempty"` // append: end of this heading's section; empty = end of file
 	To      string  `json:"to,omitempty"`      // mv
 	Force   bool    `json:"force,omitempty"`   // rm: delete even if other notes link to it
+	Name    string  `json:"name,omitempty"`    // prop_set, prop_rm: property name
+	Value   any     `json:"value,omitempty"`   // prop_set: YAML-compatible value (string, number, bool, list)
+	Line    int     `json:"line,omitempty"`    // task: 1-based line of the task
+	Status  string  `json:"status,omitempty"`  // task: new status character, " " (todo) or "x" (done) or another single character
 }
 
 type ApplyRequest struct {

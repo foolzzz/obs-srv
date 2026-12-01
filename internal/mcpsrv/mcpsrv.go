@@ -104,9 +104,49 @@ func newServer(svc service.API, version string) *mcp.Server {
 		func(ctx context.Context, in zonesInput) (api.LintResponse, error) {
 			return svc.Lint(ctx, api.LintRequest(in))
 		})
-	add(s, "obs_apply", "Change the vault: one or more operations (write, edit, append, mv, rm) applied atomically as a single git commit, or not at all. Pass the sha256 you last read for edit, mv, rm and for write over an existing file; on a conflict error re-read and retry.", false,
+	add(s, "obs_apply", "Change the vault: one or more operations (write, edit, append, mv, rm, prop_set, prop_rm, task) applied atomically as a single git commit, or not at all. Pass the sha256 you last read for edit, mv, rm and for write over an existing file; on a conflict error re-read and retry.", false,
 		func(ctx context.Context, in applyInput) (api.ApplyResponse, error) {
 			return svc.Apply(ctx, in.toAPI())
+		})
+	add(s, "obs_outline", "Headings of a note (level, text, line).", true,
+		func(ctx context.Context, in outlineInput) (api.OutlineResponse, error) {
+			return svc.Outline(ctx, api.OutlineRequest(in))
+		})
+	add(s, "obs_aliases", "All frontmatter aliases with the note each belongs to.", true,
+		func(ctx context.Context, in aliasesInput) (api.AliasesResponse, error) {
+			return svc.Aliases(ctx, api.AliasesRequest(in))
+		})
+	add(s, "obs_orphans", "Files that no note links to.", true,
+		func(ctx context.Context, in graphInput) (api.PathsResponse, error) {
+			return svc.Orphans(ctx, api.GraphRequest(in))
+		})
+	add(s, "obs_deadends", "Notes that link to nothing.", true,
+		func(ctx context.Context, in graphInput) (api.PathsResponse, error) {
+			return svc.Deadends(ctx, api.GraphRequest(in))
+		})
+	add(s, "obs_folders", "Folders with file and note counts.", true,
+		func(ctx context.Context, in foldersInput) (api.FoldersResponse, error) {
+			return svc.Folders(ctx, api.FoldersRequest(in))
+		})
+	add(s, "obs_properties", "Frontmatter properties used in the vault with counts and value types; with name, also each note's value.", true,
+		func(ctx context.Context, in propertiesInput) (api.PropertiesResponse, error) {
+			return svc.Properties(ctx, api.PropertiesRequest(in))
+		})
+	add(s, "obs_tasks", "Markdown checkbox tasks (- [ ] / - [x]) with path, line, status and text. Change one with obs_apply op \"task\".", true,
+		func(ctx context.Context, in tasksInput) (api.TasksResponse, error) {
+			return svc.Tasks(ctx, api.TasksRequest(in))
+		})
+	add(s, "obs_history", "Git history of a file: commits that touched it, newest first, with author and subject.", true,
+		func(ctx context.Context, in historyInput) (api.HistoryResponse, error) {
+			return svc.History(ctx, api.HistoryRequest(in))
+		})
+	add(s, "obs_history_read", "Content of a file at a given commit.", true,
+		func(ctx context.Context, in historyReadInput) (api.HistoryReadResponse, error) {
+			return svc.HistoryRead(ctx, api.HistoryReadRequest(in))
+		})
+	add(s, "obs_history_diff", "Unified diff of a file between two commits, or between a commit and the current content.", true,
+		func(ctx context.Context, in historyDiffInput) (api.HistoryDiffResponse, error) {
+			return svc.HistoryDiff(ctx, api.HistoryDiffRequest(in))
 		})
 	return s
 }
