@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: obs-srv
+spec:
+  serviceName: obs-srv
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: obs-srv
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: obs-srv
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: obs-srv
+          image: obs-srv:latest
+          # The name is not on a public registry. Use a locally loaded image
+          # unless you change this and push it.
+          imagePullPolicy: IfNotPresent
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: OBS_VAULT_DIR
+              value: /vault
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: vault
+              mountPath: /vault
+            - name: config
+              mountPath: /etc/obs-srv
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          # Dial the pod IP. Do not set httpGet.host to the Service name:
+          # that dials the Service, and a readiness probe through a Service
+          # with no ready endpoints never succeeds.
+          # httpHeaders Host is the header only. It matches allowed_hosts
+          # in config.yaml. Kubelet would otherwise send the pod IP, which
+          # is not on that list.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: obs-srv
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: obs-srv
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        - name: config
+          secret:
+            secretName: obs-srv-config
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: vault
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
