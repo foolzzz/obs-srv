@@ -93,8 +93,12 @@ func (s *Service) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyRes
 	// background loop, so it must not turn a success into an error.
 	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scanAfterApplyTimeout)
 	defer cancel()
+	scanStart := time.Now()
 	if _, err := s.Index.Scan(scanCtx); err != nil {
 		s.log.Warn("rescan after apply failed", "err", err.Error())
 	}
+	scanDur := time.Since(scanStart)
+	s.Metrics.WritePhase("index_scan", scanDur.Seconds())
+	s.log.Debug("write index scan", "caller", c.Name, "index_scan_ms", float64(scanDur.Microseconds())/1000)
 	return resp, nil
 }
