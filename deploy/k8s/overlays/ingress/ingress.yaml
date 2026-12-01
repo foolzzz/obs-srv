@@ -1,0 +1,25 @@
+# TLS terminates here. Create Secret obs-srv-tls (a certificate for
+# notes.example.com) in the same namespace before applying this overlay.
+# Patch: allowed_hosts in Secret obs-srv-config must include the Ingress
+# host notes.example.com. The base list does not. Requests whose Host
+# header is missing from that list are rejected.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: obs-srv
+spec:
+  tls:
+    - hosts:
+        - notes.example.com
+      secretName: obs-srv-tls
+  rules:
+    - host: notes.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: obs-srv
+                port:
+                  number: 8080

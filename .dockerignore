@@ -1,0 +1,6 @@
+# Build context is the repository root:
+#   docker build -f deploy/docker/Dockerfile .
+.git
+local/
+docs/
+bin/

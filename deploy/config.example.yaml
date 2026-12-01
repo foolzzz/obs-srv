@@ -1,0 +1,42 @@
+# Example obs-srv configuration.
+# Copy to deploy/compose/config.yaml and replace both token_sha256 values.
+# Generate a token with `obs-srv gen-token` (or `docker run --rm obs-srv:local gen-token`).
+# The command prints the bearer token and its SHA-256. Store only the hash.
+# The hashes below are placeholders. They are not the hash of any real token.
+
+callers:
+  - name: gardener
+    token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  - name: cook
+    token_sha256: "1111111111111111111111111111111111111111111111111111111111111111"
+
+# Host header allow-list. Each entry is a host or host:port.
+allowed_hosts:
+  - localhost
+  - 127.0.0.1
+
+# Origin header allow-list. A browser request whose Origin is not listed is
+# rejected. An empty list rejects every request that sends an Origin.
+allowed_origins: []
+
+# Optional zone rules. Omit the key to use the built-in zones.
+# Each zone: name, prefix, git (commit writes), write (allow, flag,
+# registered, or deny), search_default. write=flag also needs flag.
+# zones:
+#   - name: recipes
+#     prefix: recipes/
+#     git: true
+#     write: allow
+#     search_default: true
+#   - name: travel
+#     prefix: travel/
+#     git: true
+#     write: flag
+#     flag: allow_travel
+#     search_default: true
+
+# Cap on one read response, in bytes. Default 262144 (256 KiB).
+# max_read_bytes: 262144
+
+# Git author recorded on commits of edits made outside the API.
+# external_author: external
