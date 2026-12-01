@@ -121,7 +121,7 @@ func validate(s *Store, req api.ApplyRequest) (clean []api.Op, err error) {
 			return err
 		}
 		switch op.Op {
-		case api.OpWrite, api.OpEdit, api.OpAppend, api.OpMove, api.OpRemove:
+		case api.OpWrite, api.OpEdit, api.OpAppend, api.OpMove, api.OpRemove, api.OpPropSet, api.OpPropRemove, api.OpTask:
 		default:
 			return nil, wrap(api.Errorf(api.CodeBadRequest, "unknown op %q", op.Op))
 		}
@@ -164,6 +164,10 @@ func validate(s *Store, req api.ApplyRequest) (clean []api.Op, err error) {
 				return nil, wrap(asAPIOrWrap(err))
 			}
 			op.To = to
+		case api.OpPropSet, api.OpPropRemove, api.OpTask:
+			if err := validatePropOp(op); err != nil {
+				return nil, wrap(err)
+			}
 		}
 		if err := vault.CheckInside(s.root, p); err != nil {
 			return nil, wrap(asAPIOrWrap(err))
@@ -377,6 +381,12 @@ func (b *batch) apply(op api.Op, rewritten map[string]bool) error {
 		return b.opMove(op, rewritten)
 	case api.OpRemove:
 		return b.opRemove(op)
+	case api.OpPropSet:
+		return b.opPropSet(op)
+	case api.OpPropRemove:
+		return b.opPropRemove(op)
+	case api.OpTask:
+		return b.opTask(op)
 	}
 	return api.Errorf(api.CodeBadRequest, "unknown op %q", op.Op)
 }
