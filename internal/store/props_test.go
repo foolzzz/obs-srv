@@ -34,13 +34,18 @@ func TestPropSetRewritesOnlyTheKeyBlock(t *testing.T) {
 		{"chinese key and value", "---\n标题: 旧\n---\n", "标题", "番茄", "---\n标题: 番茄\n---\n", false},
 		{"string that looks like a number is quoted", "---\n---\n", "zip", "01234", "---\nzip: \"01234\"\n---\n", false},
 		{"string that looks like a bool is quoted", "---\n---\n", "flag", "true", "---\nflag: \"true\"\n---\n", false},
-		{"string with colon is quoted", "---\n---\n", "note", "a: b", "---\nnote: 'a: b'\n---\n", false},
+		{"string with colon is quoted", "---\n---\n", "note", "a: b", "---\nnote: \"a: b\"\n---\n", false},
 		{"integer float renders without decimals", "---\n---\n", "count", float64(3), "---\ncount: 3\n---\n", false},
 		{"json number", "---\n---\n", "count", json.Number("42"), "---\ncount: 42\n---\n", false},
 		{"fraction", "---\n---\n", "ratio", 1.5, "---\nratio: 1.5\n---\n", false},
 		{"bool", "---\n---\n", "done", true, "---\ndone: true\n---\n", false},
-		{"new list is flow", "---\ntitle: T\n---\n", "tags", []any{"garden", "番茄", 3, false}, "---\ntitle: T\ntags: [garden, 番茄, 3, false]\n---\n", false},
-		{"list items needing quotes", "---\n---\n", "tags", []any{"a, b", "c"}, "---\ntags: ['a, b', c]\n---\n", false},
+		{"new list is block", "---\ntitle: T\n---\n", "tags", []any{"garden", "番茄", 3, false}, "---\ntitle: T\ntags:\n  - garden\n  - 番茄\n  - 3\n  - false\n---\n", false},
+		{"new list follows an existing flow list", "---\nother: [a]\n---\n", "tags", []any{"x", "y"}, "---\nother: [a]\ntags: [x, y]\n---\n", false},
+		{"new list stays block next to a block list", "---\nother:\n  - a\n---\n", "tags", []any{"x"}, "---\nother:\n  - a\ntags:\n  - x\n---\n", false},
+		{"new list in a note without frontmatter", "body\n", "tags", []any{"x"}, "---\ntags:\n  - x\n---\nbody\n", false},
+		{"block list items keep commas plain", "---\n---\n", "tags", []any{"a, b", "c"}, "---\ntags:\n  - a, b\n  - c\n---\n", false},
+		{"flow list items with commas are quoted", "---\nother: [a]\n---\n", "tags", []any{"a, b", "c", "d]"}, "---\nother: [a]\ntags: [\"a, b\", c, \"d]\"]\n---\n", false},
+		{"yes no on off stay plain", "---\n---\n", "tags", []any{"y", "n", "yes", "no", "on", "off"}, "---\ntags:\n  - y\n  - n\n  - yes\n  - no\n  - on\n  - off\n---\n", false},
 		{"empty list", "---\n---\n", "tags", []any{}, "---\ntags: []\n---\n", false},
 		{"flow list replaced by flow list", "---\ntags: [a, b]\ntitle: T\n---\n", "tags", []any{"x"}, "---\ntags: [x]\ntitle: T\n---\n", false},
 		{"block list stays block", "---\ntags:\n  - a\n  - b\ntitle: T\n---\n", "tags", []any{"x", "yy", "z"}, "---\ntags:\n  - x\n  - yy\n  - z\ntitle: T\n---\n", false},
@@ -48,7 +53,8 @@ func TestPropSetRewritesOnlyTheKeyBlock(t *testing.T) {
 		{"block list at column zero", "---\ntags:\n- a\n- b\ntitle: T\n---\n", "tags", []any{"x"}, "---\ntags:\n- x\ntitle: T\n---\n", false},
 		{"block list replaced by scalar", "---\ntags:\n  - a\n  - b\ntitle: T\n---\n", "tags", "solo", "---\ntags: solo\ntitle: T\n---\n", false},
 		{"block list CRLF", "---\r\ntags:\r\n  - a\r\n---\r\n", "tags", []any{"x", "yy"}, "---\r\ntags:\r\n  - x\r\n  - yy\r\n---\r\n", false},
-		{"scalar replaced by list", "---\ntags: a\n---\n", "tags", []string{"x", "yy"}, "---\ntags: [x, yy]\n---\n", false},
+		{"scalar replaced by block list", "---\ntags: a\n---\n", "tags", []string{"x", "yy"}, "---\ntags:\n  - x\n  - yy\n---\n", false},
+		{"scalar replaced by list follows other flow list", "---\ntags: a\nother: [q]\n---\n", "tags", []string{"x", "yy"}, "---\ntags: [x, yy]\nother: [q]\n---\n", false},
 		{"literal block scalar replaced", "---\nsummary: |\n  line one\n  line two\ntitle: T\n---\n", "summary", "short", "---\nsummary: short\ntitle: T\n---\n", false},
 		{"multiline value uses a block scalar", "---\n---\n", "summary", "one\ntwo", "---\nsummary: |-\n  one\n  two\n---\n", false},
 		{"folded scalar with blank line replaced", "---\nsummary: >\n  a\n\n  b\ntitle: T\n---\n", "summary", "s", "---\nsummary: s\ntitle: T\n---\n", false},
@@ -107,11 +113,11 @@ func TestPropSetRewritesLongFlowListOnOneLine(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		items = append(items, "item-number-"+strings.Repeat("x", 5))
 	}
-	out, err := setProperty([]byte("---\n---\n"), "tags", items)
+	out, err := setProperty([]byte("---\nother: [a]\n---\n"), "tags", items)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(out), "\n"); n != 3 {
+	if n := strings.Count(string(out), "\n"); n != 4 {
 		t.Fatalf("flow list spans %d lines: %q", n, out)
 	}
 }
@@ -306,7 +312,7 @@ func TestBatchMixesPropTaskAndEditOnOneFile(t *testing.T) {
 		api.Op{Op: api.OpPropSet, Path: pp, Name: "tags", Value: []any{"a", "b"}},
 		api.Op{Op: api.OpPropRemove, Path: pp, Name: "title"},
 	)
-	want := "---\nstatus: growing\ntags: [a, b]\n---\n# Plan v2\n- [x] water\n- [ ] prune\n"
+	want := "---\nstatus: growing\ntags:\n  - a\n  - b\n---\n# Plan v2\n- [x] water\n- [ ] prune\n"
 	if got := e.read(pp); got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
@@ -345,5 +351,37 @@ func TestPropSetNoOpMakesNoCommit(t *testing.T) {
 	r := e.mustApply("alice", "same", propSet(e.sha(pp), "a", 1))
 	if r.Commit != "" || e.head() != before {
 		t.Fatalf("commit = %q", r.Commit)
+	}
+}
+
+func TestPropSetScalarQuoting(t *testing.T) {
+	tests := []struct {
+		value, want string
+	}{
+		{"plain text", "plain text"},
+		{"y", "y"}, {"n", "n"}, {"yes", "yes"}, {"no", "no"}, {"on", "on"}, {"off", "off"},
+		{"null", `"null"`}, {"Null", `"Null"`}, {"NULL", `"NULL"`}, {"~", `"~"`}, {"", `""`},
+		{"true", `"true"`}, {"False", `"False"`}, {"TRUE", `"TRUE"`},
+		{"12", `"12"`}, {"-3", `"-3"`}, {"1.5", `"1.5"`}, {"1e3", `"1e3"`}, {"0x1F", `"0x1F"`}, {"0o17", `"0o17"`},
+		{".inf", `".inf"`}, {"-.inf", `"-.inf"`}, {".NaN", `".NaN"`},
+		{"1.2.3", "1.2.3"}, {"0x", "0x"},
+		{"a: b", `"a: b"`}, {"a #b", `"a #b"`}, {"a#b", "a#b"}, {"trail:", `"trail:"`}, {"a:b", "a:b"},
+		{" lead", `" lead"`}, {"trail ", `"trail "`},
+		{"- x", `"- x"`}, {"? x", `"? x"`}, {"[x]", `"[x]"`}, {"{x}", `"{x}"`}, {"&a", `"&a"`}, {"*a", `"*a"`},
+		{"!a", `"!a"`}, {"|a", `"|a"`}, {">a", `">a"`}, {"'a'", `"'a'"`}, {`"a"`, `"\"a\""`}, {"%a", `"%a"`},
+		{"@a", `"@a"`}, {"`a", "\"`a\""}, {"#a", `"#a"`}, {",a", `",a"`},
+		{`say "hi": now`, `"say \"hi\": now"`}, {`a: b\c`, `"a: b\\c"`},
+		{"2026-03-10", "2026-03-10"}, {"番茄: 好", `"番茄: 好"`}, {"it's", "it's"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			out, err := setProperty([]byte("---\n---\n"), "k", tt.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "---\nk: " + tt.want + "\n---\n"; string(out) != want {
+				t.Fatalf("got %q, want %q", out, want)
+			}
+		})
 	}
 }

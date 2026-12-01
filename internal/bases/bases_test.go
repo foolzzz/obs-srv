@@ -23,6 +23,7 @@ func testFiles() []*File {
 			Frontmatter: map[string]any{"status": "todo", "price": 1.5}},
 		{Path: "garden/Zed.md", Size: 5, MTime: testNow, Frontmatter: map[string]any{"price": "n/a", "title": "Hello"}},
 		{Path: "img/leaf.png", Size: 900, MTime: testNow},
+		{Path: "garden/v.base", Size: 40, MTime: testNow},
 		{Path: "top.md", Size: 1, MTime: testNow},
 	}
 }
@@ -150,7 +151,7 @@ func TestExpressionSemantics(t *testing.T) {
 		filter string
 		want   []string
 	}{
-		{`file.ext == "png"`, []string{"leaf"}},
+		{`file.ext == "png"`, []string{}},
 		{`file.inFolder("garden")`, []string{"Zed", "a", "b", "c"}},
 		{`file.inFolder("garden/")`, []string{"Zed", "a", "b", "c"}},
 		{`file.inFolder("GARDEN/sub")`, []string{"c"}},
@@ -167,7 +168,7 @@ func TestExpressionSemantics(t *testing.T) {
 		{`file.hasProperty("due")`, []string{"a"}},
 		{`file.hasProperty("tags") && status == "todo"`, []string{"b"}},
 		{`price >= 3 && price < 10`, []string{"a"}},
-		{`price > 2 || file.name == "leaf"`, []string{"a", "b", "leaf"}},
+		{`price > 2 || file.name == "leaf"`, []string{"a", "b"}},
 		{`!(status == "todo") && file.ext == "md" && file.folder == "garden"`, []string{"Zed", "a"}},
 		{`status != "todo" && file.name == "top"`, []string{"top"}},
 		{`note.status == "done"`, []string{"a"}},
@@ -176,14 +177,14 @@ func TestExpressionSemantics(t *testing.T) {
 		{`title.contains("ell")`, []string{"Zed"}},
 		{`title.lower() == "hello" && title.upper() == "HELLO"`, []string{"Zed"}},
 		{`title.length == 5`, []string{"Zed"}},
-		{`title.isEmpty()`, []string{"a", "b", "c", "leaf", "top"}},
+		{`title.isEmpty()`, []string{"a", "b", "c", "top"}},
 		{`tags.contains("fiction")`, []string{"a"}},
 		{`tags.length == 1`, []string{"b"}},
-		{`tags.isEmpty()`, []string{"Zed", "c", "leaf", "top"}},
+		{`tags.isEmpty()`, []string{"Zed", "c", "top"}},
 		{`file.tags.contains("#book")`, []string{"a", "b"}},
 		{`file.links.length == 2`, []string{"a"}},
 		{`number("3") == price`, []string{"a"}},
-		{`number("x") == null`, []string{"Zed", "a", "b", "c", "leaf", "top"}},
+		{`number("x") == null`, []string{"Zed", "a", "b", "c", "top"}},
 		{`if(price > 5, "big", "small") == "big"`, []string{"b"}},
 		{`if(price > 5, true)`, []string{"b"}},
 		{`price % 2 == 1`, []string{"a"}},
@@ -191,7 +192,7 @@ func TestExpressionSemantics(t *testing.T) {
 		{`price / 0 == null && price == 3`, []string{"a"}},
 		{`(price + 1) * 2 == 8`, []string{"a"}},
 		{`-price == -3`, []string{"a"}},
-		{`"x" + "y" == "xy"`, []string{"Zed", "a", "b", "c", "leaf", "top"}},
+		{`"x" + "y" == "xy"`, []string{"Zed", "a", "b", "c", "top"}},
 		{`"n" + price == "n3"`, []string{"a"}},
 		{`price > "2"`, []string{"Zed"}},
 		{`due == date("2026-03-12")`, []string{"a"}},
@@ -199,13 +200,13 @@ func TestExpressionSemantics(t *testing.T) {
 		{`due > now()`, []string{"a"}},
 		{`due > "2026-03-01"`, []string{"a"}},
 		{`file.mtime < today()`, []string{"a"}},
-		{`file.mtime == now()`, []string{"Zed", "b", "c", "leaf", "top"}},
-		{`file.size > 100`, []string{"a", "leaf"}},
+		{`file.mtime == now()`, []string{"Zed", "b", "c", "top"}},
+		{`file.size > 100`, []string{"a"}},
 		{`file.ctime == file.mtime && file.name == "top"`, []string{"top"}},
-		{`'single' == "single"`, []string{"Zed", "a", "b", "c", "leaf", "top"}},
-		{`true`, []string{"Zed", "a", "b", "c", "leaf", "top"}},
+		{`'single' == "single"`, []string{"Zed", "a", "b", "c", "top"}},
+		{`true`, []string{"Zed", "a", "b", "c", "top"}},
 		{`null`, nil},
-		{`"a\"b" == "a\"b"`, []string{"Zed", "a", "b", "c", "leaf", "top"}},
+		{`"a\"b" == "a\"b"`, []string{"Zed", "a", "b", "c", "top"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.filter, func(t *testing.T) {
@@ -252,7 +253,7 @@ views:
 	for _, r := range res.Rows {
 		got = append(got, r.Path)
 	}
-	want := []string{"garden/Zed.md", "img/leaf.png"} // not{...} holds when none of its filters hold
+	want := []string{"garden/Zed.md"} // not{...} holds when none of its filters hold
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -413,7 +414,7 @@ func TestParseToleratesUnsupportedViewKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := b.Query("V", testFiles(), testNow); err != nil || len(res.Rows) != 6 {
+	if res, err := b.Query("V", testFiles(), testNow); err != nil || len(res.Rows) != 5 {
 		t.Fatalf("rows = %v, err = %v", res, err)
 	}
 }
@@ -447,5 +448,41 @@ func TestQueryRendersBuiltInPropertiesAndMissingValues(t *testing.T) {
 	}
 	if !reflect.DeepEqual(res.Rows, want) {
 		t.Fatalf("rows = %+v\nwant   %+v", res.Rows, want)
+	}
+}
+
+func TestQueryRendersEmptyListsAsNull(t *testing.T) {
+	files := []*File{
+		{Path: "n.md", Frontmatter: map[string]any{"tags": []any{}, "list": []any{}}},
+		{Path: "t.md", Frontmatter: map[string]any{"tags": []any{"x"}}, Tags: []string{"x"}},
+	}
+	b, err := Parse([]byte("views:\n  - {type: table, name: V, order: [file.tags, tags, list]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := b.Query("V", files, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Row{
+		{Path: "n.md", Values: map[string]any{"file tags": nil, "tags": nil, "list": nil}},
+		{Path: "t.md", Values: map[string]any{"file tags": "#x", "tags": "#x", "list": nil}},
+	}
+	if !reflect.DeepEqual(res.Rows, want) {
+		t.Fatalf("rows = %+v\nwant   %+v", res.Rows, want)
+	}
+}
+
+func TestQueryIgnoresNonNoteFilesEvenWhenFilterMatchesThem(t *testing.T) {
+	b, err := Parse([]byte("filters: 'file.ext == \"png\" || file.ext == \"base\" || file.ext == \"md\"'\nviews:\n  - {type: table, name: V}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := b.Query("V", []*File{{Path: "d/m.md"}, {Path: "d/leaf.png"}, {Path: "d/v.base"}}, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0].Path != "d/m.md" {
+		t.Fatalf("rows = %+v, want only d/m.md", res.Rows)
 	}
 }

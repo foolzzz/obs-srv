@@ -153,7 +153,7 @@ func TestBaseQueryMatchesObservedViews(t *testing.T) {
 	}
 }
 
-func TestBaseQueryUsesLinksAndAllFiles(t *testing.T) {
+func TestBaseQueryUsesLinksAndNoteCandidatesOnly(t *testing.T) {
 	s := basesService(t, map[string]string{
 		"garden/links.base": "views:\n  - type: list\n    name: Linked\n    filters: file.hasLink(\"garden/shelf/b.md\")\n  - type: list\n    name: Everything\n    order: [file.path, file.ext]\n",
 	})
@@ -169,14 +169,16 @@ func TestBaseQueryUsesLinksAndAllFiles(t *testing.T) {
 	for _, r := range all.Rows {
 		paths = append(paths, r.Path)
 	}
-	for _, want := range []string{"garden/notes.txt", "garden/shelf.base", "garden/shelf/a.md"} {
-		found := false
-		for _, p := range paths {
-			found = found || p == want
+	// Only markdown notes are candidates; attachments and .base files never are.
+	found := false
+	for _, p := range paths {
+		if !strings.HasSuffix(p, ".md") {
+			t.Errorf("non-note candidate %q: %v", p, paths)
 		}
-		if !found {
-			t.Errorf("candidates lack %q: %v", want, paths)
-		}
+		found = found || p == "garden/shelf/a.md"
+	}
+	if !found {
+		t.Errorf("candidates lack garden/shelf/a.md: %v", paths)
 	}
 	if all.Columns[0] != "file path" || all.Columns[1] != "file extension" {
 		t.Errorf("columns = %v", all.Columns)

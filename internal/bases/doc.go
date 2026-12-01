@@ -11,7 +11,7 @@
 //
 // Cells are strings as in Obsidian's base:query: shortest-form numbers,
 // true/false, dates as YYYY-MM-DD, lists joined with ", ", tags with a leading
-// '#'; a missing value is null. file.tags lists inline tags before frontmatter
+// '#'; a missing value or an empty list is null; only markdown notes are candidates. file.tags lists inline tags before frontmatter
 // tags. file.ctime falls back to the modification time because the index
 // keeps no creation time.
 //

@@ -113,3 +113,4 @@ From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticche
 
 - [Development guide](docs/dev.md): layout, contracts, tests, and the PR checklist.
 - [Design document](docs/2026-11-30-obs-srv-erd.md): full design. Deployment is section 11.
+- [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian): where obs-srv deliberately behaves differently.
