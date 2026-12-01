@@ -7,7 +7,7 @@ HELPER_IMAGE := alpine:3.20
 VAULT_OWNER := 10001:10001
 
 .PHONY: all build test vet lint fmt-check docker compose-up compose-down k8s-render \
-	vault-import vault-export vault-backup vault-status
+	vault-import vault-export vault-backup vault-archive vault-status
 
 all: fmt-check vet lint test build
 
@@ -173,6 +173,27 @@ vault-backup:
 	trap - EXIT; \
 	echo "vault-backup: wrote $$out"; \
 	echo "restore: git clone $$out <dir> && make vault-import SRC=<dir>"
+
+# vault-archive writes a gzip tar of the whole volume, including files git
+# does not track (the inbox and generated zones), which the vault-backup
+# bundle leaves out. Default OUT is obs-srv-YYYY-MM-DD.tar.gz.
+vault-archive:
+	@set -eu; \
+	out="$(OUT)"; \
+	if [ -z "$$out" ]; then out="obs-srv-$$(date +%Y-%m-%d).tar.gz"; fi; \
+	vol=$$($(COMPOSE) config --format json | python3 -c '$(volume_py)'); \
+	if ! docker volume inspect "$$vol" >/dev/null 2>&1; then \
+		echo "vault-archive: volume $$vol does not exist" >&2; \
+		exit 1; \
+	fi; \
+	tmp="$$out.tmp"; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	echo "vault-archive: writing $$out from $$vol"; \
+	docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) tar -C /vault -czf - . > "$$tmp"; \
+	mv "$$tmp" "$$out"; \
+	trap - EXIT; \
+	echo "vault-archive: wrote $$out"; \
+	echo "restore: mkdir <dir> && tar -C <dir> -xzf $$out && make vault-import SRC=<dir>"
 
 # vault-status prints the volume size and the last three commits.
 vault-status:

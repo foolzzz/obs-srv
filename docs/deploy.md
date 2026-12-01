@@ -45,16 +45,25 @@ An empty volume, started with `make compose-up` and no import, is initialized by
 make vault-backup OUT=obs-srv-2026-12-01.bundle
 ```
 
-The bundle is committed history only. It does not include uncommitted files. API writes are committed immediately. Edits made outside the API are committed after `OBS_EXTERNAL_QUIET` (default 60s). Zones that are not stored in git (the built-in `inbox/` and `generated/` zones) are absent from the bundle. Use `vault-export` when you need the work tree as it sits on disk, and copy the bundle to another disk or to object storage.
+The bundle is committed history only. It does not include uncommitted files. API writes are committed immediately. Edits made outside the API are committed after `OBS_EXTERNAL_QUIET` (default 60s). Zones that are not stored in git (the built-in `inbox/` and `generated/` zones) are absent from the bundle. Use `vault-archive` (below) or `vault-export` when you need the work tree as it sits on disk, and copy the backups to another disk or to object storage.
+
+`make vault-archive` writes a gzip tar of the whole volume, including the files git does not track (`inbox/`, `generated/`) and the `.git` directory itself. The default file is `obs-srv-YYYY-MM-DD.tar.gz`; set `OUT` to choose the path. A bundle plus an archive is a complete backup; the archive alone also restores everything.
 
 `make vault-status` prints the volume's size and the last three commits.
 
-The vault targets need Docker, Python 3 (to read `docker compose config`), and `curl` (the import target waits on `/readyz`). Backup and status install `git` inside a throwaway `alpine:3.20` container.
+The vault targets need Docker, Python 3 (to read `docker compose config`), and `curl` (the import target waits on `/readyz`). Backup and status install `git` inside a throwaway `alpine:3.20` container; archive only needs `tar` from that image.
 
 ### Restore
 
 ```bash
 git clone obs-srv-2026-12-01.bundle /tmp/vault-restore
+make vault-import SRC=/tmp/vault-restore FORCE=1
+```
+
+From an archive:
+
+```bash
+mkdir /tmp/vault-restore && tar -C /tmp/vault-restore -xzf obs-srv-2026-12-01.tar.gz
 make vault-import SRC=/tmp/vault-restore FORCE=1
 ```
 
