@@ -109,6 +109,8 @@ func TestSubcommandRequests(t *testing.T) {
 			"", api.PathSearch, map[string]any{"query": "tomato soup", "limit": float64(5), "zones": []any{"notes", "inbox"}, "tags": []any{"cooking"}, "where": map[string]any{"kind": "recipe"}}},
 		{"search flags after query", []string{"search", "pesto", "--limit=2"},
 			"", api.PathSearch, map[string]any{"query": "pesto", "limit": float64(2)}},
+		{"search obsidian syntax", []string{"search", "--obsidian", "tag:#fruit -red"},
+			"", api.PathSearch, map[string]any{"query": "tag:#fruit -red", "mode": "obsidian"}},
 		{"grep options", []string{"grep", "-i", "--zone", "notes", "--glob", "trips/*", "--context", "2", "--limit", "9", "plan.*"},
 			"", api.PathGrep, map[string]any{"pattern": "plan.*", "ignore_case": true, "zones": []any{"notes"}, "path_glob": "trips/*", "context": float64(2), "limit": float64(9)}},
 		{"ls glob", []string{"ls", "recipes/*", "--zone", "notes"}, "", api.PathLs, map[string]any{"glob": "recipes/*", "zones": []any{"notes"}}},

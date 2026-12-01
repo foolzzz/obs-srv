@@ -70,7 +70,7 @@ func newServer(svc service.API, version string) *mcp.Server {
 
 	add(s, "obs_status", "Service status: version, note counts, read-only flag, current caller.", true,
 		func(ctx context.Context, _ struct{}) (api.StatusResponse, error) { return svc.Status(ctx) })
-	add(s, "obs_search", "Keyword search over notes. Whitespace-separated terms, case-insensitive substring match; notes matching more terms rank first. Returns path, zone, title, summary and a snippet per hit.", true,
+	add(s, "obs_search", "Search notes. Default mode keyword: whitespace-separated terms, case-insensitive substring match, notes matching more terms rank first. Mode obsidian: Obsidian search syntax (file:, path:, tag:, line:(...), section:(...), task:, [prop:value], \"phrase\", OR, -negation, /regex/), sorted by path. Returns path, zone, title, summary and a snippet per hit.", true,
 		func(ctx context.Context, in searchInput) (api.SearchResponse, error) {
 			return svc.Search(ctx, api.SearchRequest(in))
 		})

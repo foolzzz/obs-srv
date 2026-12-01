@@ -198,6 +198,8 @@ func TestNormalizeSearch(t *testing.T) {
 		{"negative limit", api.SearchRequest{Query: "tomato", Limit: -4}, 10, ""},
 		{"in range", api.SearchRequest{Query: "tomato", Limit: 7}, 7, ""},
 		{"clamped to max", api.SearchRequest{Query: "tomato", Limit: 500}, 200, ""},
+		{"obsidian mode accepted", api.SearchRequest{Mode: api.SearchObsidian, Query: "tag:x"}, 10, ""},
+		{"unknown mode", api.SearchRequest{Mode: "fuzzy", Query: "x"}, 0, api.CodeBadRequest},
 		{"empty query", api.SearchRequest{Query: ""}, 0, api.CodeBadRequest},
 		{"blank query", api.SearchRequest{Query: "  \t"}, 0, api.CodeBadRequest},
 		{"500 characters", api.SearchRequest{Query: strings.Repeat("字", 500)}, 10, ""},
