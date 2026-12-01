@@ -42,7 +42,7 @@ func writeReport(w io.Writer, res *Result) {
 	for _, s := range res.Summary {
 		fmt.Fprintf(w, "| %s | %s | %d | %d | %d | %s |\n", s.Category, s.Scope, s.Total, s.Same, s.Different(), rateText(s))
 	}
-	fmt.Fprintln(w, "\nFor search, total is the number of Obsidian hits over queries where Obsidian returned fewer than 30, and rate is the coverage by obs-srv's top 30 (ordering information). For search-recall, total is the number of Obsidian hits in the compared zones over queries with at most 200 of them, and rate is the recall by obs-srv's top 200; larger queries are listed separately. property-names compares the whole vault and is reported under `main`. A category with total 0 and an entry under Errors could not be compared.")
+	fmt.Fprintln(w, "\nFor search, total is the number of Obsidian hits over queries where Obsidian returned fewer than 30, and rate is the coverage by obs-srv's top 30 (ordering information). For search-recall, total is the number of Obsidian hits in the compared zones over queries with at most 200 of them, and rate is the recall by obs-srv's top 200; larger queries are listed separately. property-names compares the whole vault and is reported under `main`. A category with total 0 and an entry under Errors could not be compared. The copy-* categories compare the notes that Obsidian and obs-srv produced from the same operation on separate vault copies.")
 
 	if len(res.Errors) > 0 || len(res.Notices) > 0 {
 		fmt.Fprint(w, "\n## Errors and notices\n\n")

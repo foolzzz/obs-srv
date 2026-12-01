@@ -23,6 +23,10 @@ type SrvAPI interface {
 	Folders(ctx context.Context, req api.FoldersRequest) (api.FoldersResponse, error)
 	Properties(ctx context.Context, req api.PropertiesRequest) (api.PropertiesResponse, error)
 	Tasks(ctx context.Context, req api.TasksRequest) (api.TasksResponse, error)
+	WordCount(ctx context.Context, req api.WordCountRequest) (api.WordCountResponse, error)
+	Templates(ctx context.Context, req api.TemplatesRequest) (api.TemplatesResponse, error)
+	TemplateRead(ctx context.Context, req api.TemplateReadRequest) (api.TemplateReadResponse, error)
+	Daily(ctx context.Context, req api.DailyRequest) (api.DailyResponse, error)
 }
 
 const readBatch = 20

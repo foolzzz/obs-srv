@@ -1,6 +1,6 @@
 # Comparing obs-srv with Obsidian
 
-`tools/compare` checks obs-srv against the Obsidian desktop app on the same vault: link resolution, backlinks, unresolved links, tags, properties, search, orphans, dead ends, aliases, folders, property names, tasks and outlines. It only reads; it never writes to the vault or to obs-srv. The optional rename check is the one exception and works on separate copies of the vault (see below).
+`tools/compare` checks obs-srv against the Obsidian desktop app on the same vault: link resolution, backlinks, unresolved links, tags, properties, search, orphans, dead ends, aliases, folders, property names, tasks, outlines, word counts, templates and the daily note path. It only reads; it never writes to the vault or to obs-srv. The optional copy checks (rename and the write operations) are the one exception and work on separate copies of the vault (see below).
 
 ## Prerequisites
 
@@ -28,10 +28,15 @@ go run ./tools/compare \
 | `--zones` | top-level folders to compare, default `codex-mem,mine`; everything else is reported as scope `other` |
 | `--queries` | optional file, one search query per line |
 | `--out` | output directory, default `local/compare/<YYYYMMDD-HHMMSS>/` |
+| `--wordcount-sample` | notes to compare word counts for, default 120; every k-th note of the sorted notes in the compared zones, 0 = all |
 | `--rename-check` | number of notes to rename in the rename check, default 0 (off) |
-| `--obsidian-copy-vault`, `--copy-obs-url`, `--copy-token-file` | the copies used by the rename check (required with `--rename-check`) |
+| `--copy-checks` | copy checks to run, comma-separated, default all: `rename`, `prepend`, `append-heading`, `property-set`, `property-remove`, `task`, `daily-append`, `bases`. `rename` also needs `--rename-check` > 0 and is skipped with a notice otherwise |
+| `--obsidian-copy-vault`, `--copy-obs-url`, `--copy-token-file` | the copies used by the copy checks (required as soon as `--rename-check`, `--copy-checks` or one of these is given) |
+| `--keep-fixtures` | keep the `compare-fixtures/` notes on both copies after the copy checks |
 
 The exit code is 0 whenever the comparison ran, even if it found differences. It is non-zero for operational errors (Obsidian not running, obs-srv unreachable, unreadable files).
+
+Besides the calls below, each note in the word count sample costs one `wordcount` call, and `templates`, one `template:read` per template and `daily:path` are called once each.
 
 Obsidian is called once for the export (`eval`, using the embedded `export.js`), once per extra category (`orphans`, `orphans all`, `deadends`, `deadends all`, `aliases verbose`, `folders`, `properties format=json`, `tasks format=json`) and once per search query. Every call is killed after 30 seconds; a call that hangs or fails is listed under "Errors and notices" in the report, leaves that category with zero rows, and does not stop the rest. Only the `eval` export is required for the run to continue.
 
@@ -57,6 +62,11 @@ The summary table is printed to stdout and written to `report.md`, one row per c
 | `tasks` | each task matched by (path, line): same status, and the same text after stripping blockquote, indent, list marker and checkbox from Obsidian's text |
 | `outline` | each note known to both sides: the sequence of (level, text, line) headings must be equal; Obsidian's 0-based lines are shifted to 1-based |
 | `rename` | each source note of a rename check (see below) |
+| `wordcount` | each sampled note: `wordcount path=<p>` (lines `words: N`, `characters: M`) against obs-srv's word and character counts; classes `different-words`, `different-characters`, `different` (both) |
+| `templates` | each template name, compared as a set (`templates` against obs-srv's template list) |
+| `template-read` | each template both sides list: `template:read name=<n> resolve title=Compare` against obs-srv with `resolve` and the same title. If the only differing lines contain an HH:mm time that is the same once masked, the template counts as same (the two reads straddled a minute boundary) and a notice says how many |
+| `daily-path` | `daily:path` against the path obs-srv computes for today's date in the tool's local time zone |
+| `copy-<check>` | one row per case of that copy check (see below); only present for the checks that ran |
 
 Link classes: `same`, `different-target`, `only-obsidian-resolves`, `only-obs-srv-resolves` (alias resolution is flagged in the detail), `ambiguous-in-obs-srv` (only alias-only matches with several notes remain ambiguous; it lists Obsidian's choice and its position among obs-srv's candidates). Links that obs-srv resolved by its same-name tie-break (same folder, then fewest path segments, then shorter path, then lexicographic) are classified like any resolved link and additionally counted as `resolved-by-tie-break`. Search queries where Obsidian hits the 30-hit cap are reported in their own section and excluded from the summary, `missing-in-obs-srv` / `missing-in-obsidian` (parser differences, for example fake links in code blocks).
 
@@ -80,11 +90,17 @@ Links written inside YAML properties are listed in their own section; obs-srv do
 
 `report.md` shows at most 200 differences per category and scope. `diff.json` has every item, the per-query search results and the obs-srv lint counts.
 
-## Rename check
+## Copy checks
 
-Checks that renaming a note rewrites the links in the notes that point at it the same way in Obsidian and in obs-srv. It writes, so both sides must be **separate copies** of the vault, never the vault used for the rest of the run. The tool refuses to start when the copy vault name equals `--obsidian-vault` or the copy URL equals `--obs-url`; those are the only checks it can make, so point the flags at the copies yourself.
+The copy checks write fictional fixtures into two copies of the vault, perform the same operation through Obsidian and through obs-srv, and compare the resulting files. They write, so both sides must be **separate copies** of the vault, never the vault used for the rest of the run. The tool refuses to start when the copy vault name equals `--obsidian-vault` or the copy URL equals `--obs-url`; those are the only checks it can make, so point the flags at the copies yourself. The checks are selected with `--copy-checks`; all of them except `rename` run by default.
 
-Prepare the copies:
+### Setup
+
+Prepare the copies as described under Rename check below (steps 1 to 4); pass `--copy-checks` instead of or in addition to `--rename-check`. The copy's obs-srv must be writable for the `compare-fixtures/` folder and for the daily note folder; with the default zones the vault root is writable.
+
+### Rename check
+
+Checks that renaming a note rewrites the links in the notes that point at it the same way in Obsidian and in obs-srv. Prepare the copies (also for the other copy checks):
 
 1. Copy the vault directory twice (for example with `cp -a`), once for Obsidian and once for obs-srv. Both copies start identical; if the vault is a git repository, each copy is its own repository.
 2. Open the first copy in Obsidian as a second vault with a different name and enable its command line interface.
@@ -99,7 +115,27 @@ go run ./tools/compare ... \
   --copy-token-file /path/to/copy-token
 ```
 
+Instead of `--rename-check` you can pass `--copy-checks prepend,task,...` to run other copy checks only.
+
 Procedure: the copy's obs-srv is read to find notes in the compared zones that have at least two distinct backlink sources. The candidates are sorted by path and every k-th is taken (k = candidates / N), so repeated runs on the same copy pick the same notes. For each picked note the backlink sources are recorded, then the note is renamed to `<name>-renamed.md` in the same folder: in Obsidian with `move path=<old> to=<new>` on the copy vault and in obs-srv with an `mv` operation (after reading the note's hash). After a short wait every recorded source note is read from both copies (`read path=<p>` and obs-srv `read`) and compared byte for byte, ignoring trailing newlines. Differing notes are shown with a short unified diff in `report.md` and in `diff.json`. If either rename fails the two copies no longer match, so the check stops and says so in the report; throw the copies away afterwards, they have been modified.
+
+### Fixtures and comparison
+
+Every check writes notes under `compare-fixtures/<check>/` into both copies: in Obsidian with `create path=<p> content=<text> overwrite` (real line breaks are sent as the two characters `\n`, tabs as `\t`, backslashes as `\\`), in obs-srv with a `write` op (replacing a leftover note from an earlier run). Each case has its own fixture note. The same operation is performed on both sides; after one second (per check) every note is read back (`read path=<p>` and obs-srv `read`) and compared byte for byte, normalizing only a single trailing line break on each side. The report lists one row per case under `copy-<check>` with a short unified diff for differences; a case where either side failed is class `error` with both messages. The checks:
+
+| Check | Obsidian command | obs-srv op | Cases |
+|---|---|---|---|
+| `prepend` | `prepend path content [heading]` | `prepend` (`text`, `heading`) | with and without frontmatter, multi-line text, heading at level 2 (with and without frontmatter) |
+| `append-heading` | `append path content heading` | `append` with `heading` | section followed by another section, last section with trailing blank lines, several blank lines before the next section, section with a subsection, no blank line before the next section |
+| `property-set` | `property:set path name value type` | `prop_set` (checkbox as bool, number as JSON number, list split on `, `) | new key, replace scalar, replace flow list, replace block list, note without frontmatter, value needing quotes (`a: b`), new list, checkbox |
+| `property-remove` | `property:remove path name` | `prop_rm` | middle key, only key, block list key |
+| `task` | `task path line done`, `todo`, `status=/` | `task` with status `x`, space, `/` | `- [ ]`, `* [x]`, `1. [ ]` and a blockquoted task |
+| `daily-append` | `daily:append content` | `daily` for today, `write` of its template if the note is missing, then `append` | today's daily note on both copies, starting from no note (an existing one is deleted first); lines differing only in an HH:mm time count as same |
+| `bases` | `base:query path view format=json` | `bases/query` | four notes and two `.base` files from `tools/compare/testdata/bases/` written to `compare-fixtures/bases/`; every view of both bases (`All`, `Books`, `Todo`, `Cols`) |
+
+For `bases` the Obsidian output is a JSON array of row objects (or an object with `rows`, `results` or `data`) whose values are strings or null. Rows are compared in order: the `path` value, then every other key and value, where a null value and a missing key count as equal. obs-srv's cells are rendered the same way (lists joined with `, `).
+
+`daily-append` and the fixtures are removed at the end, on both copies (`delete path=<p> permanent` in Obsidian, `rm` with `force` in obs-srv), unless `--keep-fixtures` is given. The empty `compare-fixtures/` folder stays. If a deletion fails the notice lists the paths.
 
 ## Where output goes
 

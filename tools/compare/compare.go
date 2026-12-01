@@ -213,6 +213,9 @@ func newComparer(obs *obsExport, srv *srvExport, zones []string) *comparer {
 func (c *comparer) finish() {
 	c.res.Summary = nil
 	for cat := range categoryOrder {
+		if optionalCategories[cat] {
+			continue
+		}
 		for _, sc := range []string{scopeMain, scopeOther} {
 			c.stat(cat, sc)
 		}
@@ -258,6 +261,19 @@ var categoryOrder = map[string]int{
 	CatOrphans: 8, CatOrphansAll: 9, CatDeadends: 10, CatDeadendsAll: 11,
 	CatAliases: 12, CatFolders: 13, CatPropNames: 14, CatTasks: 15,
 	CatOutline: 16, CatSearchRecall: 17, CatRename: 18,
+	CatWordcount: 19, CatTemplates: 20, CatTemplateRead: 21, CatDailyPath: 22,
+	copyCategory("prepend"): 23, copyCategory("append-heading"): 24, copyCategory("property-set"): 25,
+	copyCategory("property-remove"): 26, copyCategory("task"): 27, copyCategory("daily-append"): 28,
+	copyCategory("bases"): 29,
+}
+
+// optionalCategories only get summary rows when something was compared or
+// failed in them; the others always have a row.
+var optionalCategories = map[string]bool{
+	CatWordcount: true, CatTemplates: true, CatTemplateRead: true, CatDailyPath: true,
+	copyCategory("prepend"): true, copyCategory("append-heading"): true, copyCategory("property-set"): true,
+	copyCategory("property-remove"): true, copyCategory("task"): true, copyCategory("daily-append"): true,
+	copyCategory("bases"): true,
 }
 
 // notePair holds the canonical path (Obsidian's spelling) of a note present on both sides.
