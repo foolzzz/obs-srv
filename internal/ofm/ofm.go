@@ -2,6 +2,19 @@
 // embeds, headings, block ids and tags. It does not render.
 package ofm
 
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
+	"gopkg.in/yaml.v3"
+)
+
 // Heading is an ATX/setext heading in the note body.
 type Heading struct {
 	Level int    `json:"level"`
@@ -40,15 +53,353 @@ type Parsed struct {
 	Links          []Link // in document order; links inside code spans/blocks and frontmatter are excluded
 }
 
+var (
+	linkRe     = regexp.MustCompile(`!?\[\[([^\[\]\n]+?)\]\]`)
+	blockRe    = regexp.MustCompile(`(?:^|\s)\^([A-Za-z0-9-]+)\s*$`)
+	tagRe      = regexp.MustCompile(`(?m)(?:^|\s)#([\p{L}\p{N}_/-]+)`)
+	mdLinkRe   = regexp.MustCompile(`\[[^\]\n]*\]\([^)\n]*\)`)
+	urlRe      = regexp.MustCompile(`(?:https?|ftp)://[^\s<>)\]]+`)
+	tagSplitRe = regexp.MustCompile(`[,\s]+`)
+
+	md = goldmark.New(goldmark.WithExtensions(extension.GFM))
+)
+
+// span is a half-open byte range [s, e) of the file content.
+type span struct{ s, e int }
+
+// ranges is a sorted, non-overlapping set of spans.
+type ranges []span
+
+func newRanges(in []span) ranges {
+	sort.Slice(in, func(i, j int) bool { return in[i].s < in[j].s })
+	var out ranges
+	for _, sp := range in {
+		if sp.e <= sp.s {
+			continue
+		}
+		if n := len(out); n > 0 && sp.s <= out[n-1].e {
+			if sp.e > out[n-1].e {
+				out[n-1].e = sp.e
+			}
+			continue
+		}
+		out = append(out, sp)
+	}
+	return out
+}
+
+func (r ranges) contains(pos int) bool {
+	i := sort.Search(len(r), func(i int) bool { return r[i].e > pos })
+	return i < len(r) && r[i].s <= pos
+}
+
+func (r ranges) overlaps(s, e int) bool {
+	i := sort.Search(len(r), func(i int) bool { return r[i].e > s })
+	return i < len(r) && r[i].s < e
+}
+
 // Parse parses one markdown file. It never fails: malformed input yields
 // best-effort results plus FrontmatterErr.
 func Parse(content []byte) Parsed {
-	panic("ofm.Parse: not implemented")
+	var p Parsed
+	parseFrontmatter(content, &p)
+	body := content[p.BodyStart:]
+
+	lines := newLineIndex(content)
+	code, headings := scanBlocks(content, p.BodyStart, lines)
+	p.Headings = headings
+	p.Links = scanLinks(content, p.BodyStart, code, lines)
+	p.Blocks = scanBlockIDs(body, p.BodyStart, code, lines)
+
+	p.Aliases = frontmatterStrings(p.Frontmatter, false, "aliases", "alias")
+	tags := frontmatterStrings(p.Frontmatter, true, "tags", "tag")
+	var skip []span
+	for _, l := range p.Links {
+		skip = append(skip, span{l.Start, l.End})
+	}
+	tags = append(tags, scanInlineTags(body, p.BodyStart, code, newRanges(skip))...)
+	p.Tags = dedupeFold(tags)
+	return p
+}
+
+// parseFrontmatter fills Frontmatter*, and BodyStart.
+func parseFrontmatter(content []byte, p *Parsed) {
+	first, next := nextLine(content, 0)
+	if string(trimCR(content[:first])) != "---" {
+		return
+	}
+	for pos := next; pos < len(content); {
+		end, nxt := nextLine(content, pos)
+		if string(trimCR(content[pos:end])) == "---" {
+			p.FrontmatterRaw = string(content[next:pos])
+			p.BodyStart = nxt
+			m := map[string]any{}
+			if err := yaml.Unmarshal([]byte(p.FrontmatterRaw), &m); err != nil {
+				p.FrontmatterErr = err.Error()
+			} else {
+				p.Frontmatter = m
+			}
+			return
+		}
+		pos = nxt
+	}
+}
+
+// nextLine returns the end of the line starting at pos (excluding '\n') and
+// the start of the following line.
+func nextLine(b []byte, pos int) (end, next int) {
+	for i := pos; i < len(b); i++ {
+		if b[i] == '\n' {
+			return i, i + 1
+		}
+	}
+	return len(b), len(b)
+}
+
+func trimCR(b []byte) []byte {
+	if n := len(b); n > 0 && b[n-1] == '\r' {
+		return b[:n-1]
+	}
+	return b
+}
+
+// lineIndex maps byte offsets to 1-based line numbers and line bounds.
+type lineIndex []int // start offset of each line
+
+func newLineIndex(b []byte) lineIndex {
+	idx := lineIndex{0}
+	for i, c := range b {
+		if c == '\n' {
+			idx = append(idx, i+1)
+		}
+	}
+	return idx
+}
+
+func (l lineIndex) line(off int) int {
+	return sort.Search(len(l), func(i int) bool { return l[i] > off })
+}
+
+// scanBlocks parses the body with goldmark, only to learn where code is (so
+// links, tags and block ids inside it are ignored) and where headings are.
+// All offsets are relative to the whole file.
+func scanBlocks(content []byte, base int, lines lineIndex) (ranges, []Heading) {
+	body := content[base:]
+	doc := md.Parser().Parse(text.NewReader(body))
+	var code []span
+	var headings []Heading
+
+	lineStart := func(off int) int { // off is a whole-file offset
+		return lines[lines.line(off)-1]
+	}
+	lineEnd := func(off int) int {
+		e, _ := nextLine(content, off)
+		return e
+	}
+	isFence := func(off int) bool { // line containing off starts (after blanks) with a fence
+		l := strings.TrimLeft(string(content[lineStart(off):lineEnd(off)]), " \t")
+		return strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~")
+	}
+
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch v := n.(type) {
+		case *ast.FencedCodeBlock, *ast.CodeBlock:
+			ls := n.Lines()
+			if ls.Len() == 0 {
+				break
+			}
+			first, last := ls.At(0), ls.At(ls.Len()-1)
+			s, e := lineStart(base+first.Start), lineEnd(base+last.Stop-1)
+			if _, ok := v.(*ast.FencedCodeBlock); ok {
+				if s > 0 && isFence(s-1) {
+					s = lineStart(s - 1)
+				}
+				if e < len(content) && isFence(e+1) {
+					e = lineEnd(e + 1)
+				}
+			}
+			code = append(code, span{s, e})
+		case *ast.CodeSpan:
+			s, e := -1, -1
+			for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+				if t, ok := c.(*ast.Text); ok {
+					if s < 0 {
+						s = t.Segment.Start
+					}
+					e = t.Segment.Stop
+				}
+			}
+			if s < 0 {
+				break
+			}
+			s, e = base+s, base+e
+			// Extend over the backtick delimiters (and one padding space).
+			if s > 0 && content[s-1] == ' ' {
+				s--
+			}
+			for s > 0 && content[s-1] == '`' {
+				s--
+			}
+			if e < len(content) && content[e] == ' ' {
+				e++
+			}
+			for e < len(content) && content[e] == '`' {
+				e++
+			}
+			code = append(code, span{s, e})
+		case *ast.Heading:
+			ls := n.Lines()
+			if ls.Len() == 0 {
+				break
+			}
+			var parts []string
+			for i := 0; i < ls.Len(); i++ {
+				seg := ls.At(i)
+				if t := strings.TrimSpace(string(seg.Value(body))); t != "" {
+					parts = append(parts, t)
+				}
+			}
+			if len(parts) == 0 {
+				break
+			}
+			headings = append(headings, Heading{
+				Level: v.Level,
+				Text:  strings.Join(parts, " "),
+				Line:  lines.line(base + ls.At(0).Start),
+			})
+		}
+		return ast.WalkContinue, nil
+	})
+	return newRanges(code), headings
+}
+
+func scanLinks(content []byte, base int, code ranges, lines lineIndex) []Link {
+	var out []Link
+	for _, m := range linkRe.FindAllSubmatchIndex(content[base:], -1) {
+		s, e := base+m[0], base+m[1]
+		if code.overlaps(s, e) {
+			continue
+		}
+		inner := string(content[base+m[2] : base+m[3]])
+		if strings.TrimSpace(inner) == "" {
+			continue
+		}
+		target, frag, alias, esc := SplitTarget(inner)
+		out = append(out, Link{
+			Line: lines.line(s), Start: s, End: e, Raw: string(content[s:e]),
+			Target: target, Fragment: frag, Alias: alias,
+			Embed: content[s] == '!', EscapedPipe: esc,
+		})
+	}
+	return out
+}
+
+func scanBlockIDs(body []byte, base int, code ranges, lines lineIndex) []Block {
+	var out []Block
+	for pos := 0; pos < len(body); {
+		end, next := nextLine(body, pos)
+		line := trimCR(body[pos:end])
+		if m := blockRe.FindSubmatchIndex(line); m != nil && !code.contains(base+pos+m[2]-1) {
+			out = append(out, Block{ID: string(line[m[2]:m[3]]), Line: lines.line(base + pos)})
+		}
+		pos = next
+	}
+	return out
+}
+
+func scanInlineTags(body []byte, base int, code, links ranges) []string {
+	skip := []span(nil)
+	for _, re := range []*regexp.Regexp{mdLinkRe, urlRe} {
+		for _, m := range re.FindAllIndex(body, -1) {
+			skip = append(skip, span{base + m[0], base + m[1]})
+		}
+	}
+	skip = append(skip, links...)
+	skipR := newRanges(skip)
+
+	var out []string
+	for _, m := range tagRe.FindAllSubmatchIndex(body, -1) {
+		hash := base + m[2] - 1
+		if code.contains(hash) || skipR.contains(hash) {
+			continue
+		}
+		tag := string(body[m[2]:m[3]])
+		if strings.Trim(tag, "0123456789") == "" { // numeric-only is not a tag
+			continue
+		}
+		out = append(out, tag)
+	}
+	return out
+}
+
+// frontmatterStrings collects string values of the given keys (list or single
+// value), trimmed, empties dropped. With splitTags, single strings are split
+// on commas and whitespace and a leading '#' is removed.
+func frontmatterStrings(fm map[string]any, splitTags bool, keys ...string) []string {
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if splitTags {
+			s = strings.TrimLeft(s, "#")
+		}
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	for _, k := range keys {
+		switch v := fm[k].(type) {
+		case nil:
+		case string:
+			if splitTags {
+				for _, part := range tagSplitRe.Split(v, -1) {
+					add(part)
+				}
+			} else {
+				add(v)
+			}
+		case []any:
+			for _, it := range v {
+				if it != nil {
+					add(fmt.Sprint(it))
+				}
+			}
+		default:
+			add(fmt.Sprint(v))
+		}
+	}
+	return out
+}
+
+func dedupeFold(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, s := range in {
+		k := strings.ToLower(s)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // SplitTarget splits the inside of a wikilink ("dir/note#frag|alias", with
 // `\|` tolerated) into target, fragment, alias and whether the pipe was escaped.
 // Exposed so link texts given by callers resolve the same way as parsed links.
 func SplitTarget(inner string) (target, fragment, alias string, escapedPipe bool) {
-	panic("ofm.SplitTarget: not implemented")
+	left := inner
+	if i := strings.Index(inner, `\|`); i >= 0 {
+		left, alias, escapedPipe = inner[:i], inner[i+2:], true
+	} else if i := strings.IndexByte(inner, '|'); i >= 0 {
+		left, alias = inner[:i], inner[i+1:]
+	}
+	target = left
+	if i := strings.IndexByte(left, '#'); i >= 0 {
+		target, fragment = left[:i], left[i+1:]
+	}
+	target = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(target), `\`))
+	return target, strings.TrimSpace(fragment), strings.TrimSpace(alias), escapedPipe
 }
