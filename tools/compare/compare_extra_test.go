@@ -656,6 +656,10 @@ func (f *fakeCopy) Daily(context.Context, api.DailyRequest) (api.DailyResponse, 
 	return api.DailyResponse{}, errors.New("not used by the rename check")
 }
 
+func (f *fakeCopy) Search(context.Context, api.SearchRequest) (api.SearchResponse, error) {
+	return api.SearchResponse{}, errors.New("not used by the rename check")
+}
+
 func (f *fakeCopy) BaseQuery(context.Context, api.BaseQueryRequest) (api.BaseQueryResponse, error) {
 	return api.BaseQueryResponse{}, errors.New("not used by the rename check")
 }

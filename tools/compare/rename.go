@@ -26,6 +26,7 @@ type CopyAPI interface {
 	Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyResponse, error)
 	Daily(ctx context.Context, req api.DailyRequest) (api.DailyResponse, error)
 	BaseQuery(ctx context.Context, req api.BaseQueryRequest) (api.BaseQueryResponse, error)
+	Search(ctx context.Context, req api.SearchRequest) (api.SearchResponse, error)
 }
 
 // renameSettle is how long to wait after a rename before reading, so that

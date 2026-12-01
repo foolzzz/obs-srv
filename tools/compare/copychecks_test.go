@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -117,6 +118,10 @@ type world struct {
 	srvBase       map[string]api.BaseQueryResponse
 	deleteFails   bool
 	srvReadFailOn string
+
+	// Search simulation: the paths each side returns for a query.
+	obsSearch, srvSearch func(query string) []string
+	srvSearchReqs        []api.SearchRequest
 }
 
 func newWorld() *world {
@@ -199,6 +204,12 @@ func (w *world) Run(_ context.Context, bin string, args ...string) (string, erro
 	case "daily:append":
 		w.obsFiles[w.dailyPath] = w.dailyTmplObs + editTuple("append", cliUnescape(kv["content"]), "", "", "", 0, "") + "\n"
 		return "", nil
+	case "search":
+		if w.obsSearch == nil {
+			return "", errors.New("search not simulated")
+		}
+		b, _ := json.Marshal(w.obsSearch(kv["query"]))
+		return string(b), nil
 	case "base:query":
 		out, ok := w.obsBase[p+" "+kv["view"]]
 		if !ok {
@@ -210,7 +221,24 @@ func (w *world) Run(_ context.Context, bin string, args ...string) (string, erro
 }
 
 func (w *world) Ls(context.Context, api.LsRequest) (api.LsResponse, error) {
-	return api.LsResponse{}, nil
+	var out api.LsResponse
+	for p := range w.srvFiles {
+		out.Entries = append(out.Entries, api.NoteMeta{Path: p, Zone: "scratch-zone", IsNote: true})
+	}
+	return out, nil
+}
+
+func (w *world) Search(_ context.Context, req api.SearchRequest) (api.SearchResponse, error) {
+	w.srvSearchReqs = append(w.srvSearchReqs, req)
+	if w.srvSearch == nil {
+		return api.SearchResponse{}, errors.New("search not simulated")
+	}
+	var resp api.SearchResponse
+	for _, p := range w.srvSearch(req.Query) {
+		resp.Hits = append(resp.Hits, api.SearchHit{NoteMeta: api.NoteMeta{Path: p}})
+	}
+	resp.Total = len(resp.Hits)
+	return resp, nil
 }
 
 func (w *world) Backlinks(context.Context, api.LinksRequest) (api.LinksResponse, error) {
