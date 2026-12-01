@@ -10,13 +10,22 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
 	"github.com/foolzzz/obs-srv/internal/zone"
-	"github.com/foolzzz/obs-srv/pkg/api"
 )
+
+const defaultMaxFileBytes = 4 << 20
 
 // Options tunes the store.
 type Options struct {
@@ -32,25 +41,174 @@ type Store struct {
 	git   *gitx.Git
 	snap  func() *index.Snapshot
 	opts  Options
+
+	mu   sync.Mutex
+	seen map[string]time.Time // dirty path -> first time CommitExternal saw it
 }
 
 // New creates a store. snap returns the current index snapshot (used for
 // backlinks when moving files and for case-insensitive path lookup).
 func New(root string, zones *zone.Set, git *gitx.Git, snap func() *index.Snapshot, opts Options) *Store {
-	return &Store{root: root, zones: zones, git: git, snap: snap, opts: opts}
+	if opts.MaxFileBytes <= 0 {
+		opts.MaxFileBytes = defaultMaxFileBytes
+	}
+	if opts.ExternalAuthor == "" {
+		opts.ExternalAuthor = "external"
+	}
+	return &Store{root: root, zones: zones, git: git, snap: snap, opts: opts, seen: map[string]time.Time{}}
 }
+
+func (s *Store) snapshot() *index.Snapshot {
+	if s.snap != nil {
+		if sn := s.snap(); sn != nil {
+			return sn
+		}
+	}
+	return &index.Snapshot{}
+}
+
+func (s *Store) abs(rel string) string { return filepath.Join(s.root, filepath.FromSlash(rel)) }
 
 // Init prepares root: creates it if missing; `git init` if it is not a repo
 // (committing any existing tracked-zone files as "obs-srv: initial import");
 // never rewrites an existing repo.
 func (s *Store) Init(ctx context.Context) error {
-	panic("Store.Init: not implemented")
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		return fmt.Errorf("create vault root: %w", err)
+	}
+	ok, err := s.git.IsRepo(ctx)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	if _, err := s.git.Run(ctx, "init", "-q", "-b", "main"); err != nil {
+		return err
+	}
+	var ignore []string
+	for _, z := range s.zones.All() {
+		if !z.Git && z.Prefix != "" {
+			ignore = append(ignore, "/"+z.Prefix)
+		}
+	}
+	paths := []string(nil)
+	if len(ignore) > 0 {
+		sort.Strings(ignore)
+		if err := os.WriteFile(s.abs(".gitignore"), []byte(strings.Join(ignore, "\n")+"\n"), 0o644); err != nil {
+			return fmt.Errorf("write .gitignore: %w", err)
+		}
+		paths = append(paths, ".gitignore")
+	}
+	err = filepath.WalkDir(s.root, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p == s.root {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(s.root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if s.zones.Of(rel).Git {
+			paths = append(paths, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("scan vault for initial import: %w", err)
+	}
+	if _, err := s.git.Commit(ctx, paths, "obs-srv", "obs-srv: initial import"); err != nil {
+		return err
+	}
+	return nil
 }
 
-// Apply validates and applies req as one unit for caller. It returns the new
-// commit (if any git-tracked file changed) and per-op results.
-func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) (api.ApplyResponse, error) {
-	panic("Store.Apply: not implemented")
+// lock takes the in-process mutex and the cross-process file lock. The
+// returned function releases both.
+func (s *Store) lock(ctx context.Context) (func(), error) {
+	s.mu.Lock()
+	f, err := os.OpenFile(filepath.Join(s.root, ".git", "obs-srv.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("open write lock: %w", err)
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			_ = f.Close()
+			s.mu.Unlock()
+			return nil, fmt.Errorf("flock: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			s.mu.Unlock()
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		s.mu.Unlock()
+	}, nil
+}
+
+// dirtyTracked returns the git-tracked-zone paths that are dirty in the work
+// tree (renames contribute both names).
+func (s *Store) dirtyTracked(ctx context.Context) ([]string, error) {
+	entries, err := s.git.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		if p != "" && !seen[p] && s.zones.Of(p).Git {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, e := range entries {
+		add(e.Path)
+		add(e.Orig)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func (s *Store) commitExternal(ctx context.Context, paths []string, subject string) (string, error) {
+	var b strings.Builder
+	b.WriteString(subject + "\n\n")
+	for _, p := range paths {
+		b.WriteString("- " + p + "\n")
+	}
+	h, err := s.git.Commit(ctx, paths, s.opts.ExternalAuthor, strings.TrimRight(b.String(), "\n"))
+	if err != nil {
+		return "", err
+	}
+	for _, p := range paths {
+		delete(s.seen, p)
+	}
+	return h, nil
 }
 
 // CommitExternal commits git-tracked paths that are dirty in the work tree
@@ -58,5 +216,54 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 // the write lock, so it never races with Apply. Returns the commit hash (""
 // if nothing was committed) and the committed paths.
 func (s *Store) CommitExternal(ctx context.Context, quiet time.Duration, now time.Time) (string, []string, error) {
-	panic("Store.CommitExternal: not implemented")
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+
+	dirty, err := s.dirtyTracked(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	isDirty := make(map[string]bool, len(dirty))
+	var eligible []string
+	for _, p := range dirty {
+		isDirty[p] = true
+		first, ok := s.seen[p]
+		if !ok {
+			first = now
+			s.seen[p] = now
+		}
+		if now.Sub(first) < quiet {
+			continue
+		}
+		st, err := os.Lstat(s.abs(p))
+		switch {
+		case err == nil:
+			if st.ModTime().After(now.Add(-quiet)) {
+				continue
+			}
+		case os.IsNotExist(err):
+		default:
+			return "", nil, err
+		}
+		eligible = append(eligible, p)
+	}
+	for p := range s.seen {
+		if !isDirty[p] {
+			delete(s.seen, p)
+		}
+	}
+	if len(eligible) == 0 {
+		return "", nil, nil
+	}
+	h, err := s.commitExternal(ctx, eligible, "external: out-of-band changes")
+	if err != nil {
+		return "", nil, err
+	}
+	if h == "" {
+		return "", nil, nil
+	}
+	return h, eligible, nil
 }
