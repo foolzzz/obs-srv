@@ -111,6 +111,76 @@ func (c *Client) Apply(ctx context.Context, req ApplyRequest) (ApplyResponse, er
 }
 
 // do sends one request. Non-2xx responses become *Error.
+// Outline calls PathOutline.
+func (c *Client) Outline(ctx context.Context, req OutlineRequest) (OutlineResponse, error) {
+	var out OutlineResponse
+	err := c.do(ctx, http.MethodPost, PathOutline, req, &out)
+	return out, err
+}
+
+// Aliases calls PathAliases.
+func (c *Client) Aliases(ctx context.Context, req AliasesRequest) (AliasesResponse, error) {
+	var out AliasesResponse
+	err := c.do(ctx, http.MethodPost, PathAliases, req, &out)
+	return out, err
+}
+
+// Orphans calls PathOrphans.
+func (c *Client) Orphans(ctx context.Context, req GraphRequest) (PathsResponse, error) {
+	var out PathsResponse
+	err := c.do(ctx, http.MethodPost, PathOrphans, req, &out)
+	return out, err
+}
+
+// Deadends calls PathDeadends.
+func (c *Client) Deadends(ctx context.Context, req GraphRequest) (PathsResponse, error) {
+	var out PathsResponse
+	err := c.do(ctx, http.MethodPost, PathDeadends, req, &out)
+	return out, err
+}
+
+// Folders calls PathFolders.
+func (c *Client) Folders(ctx context.Context, req FoldersRequest) (FoldersResponse, error) {
+	var out FoldersResponse
+	err := c.do(ctx, http.MethodPost, PathFolders, req, &out)
+	return out, err
+}
+
+// Properties calls PathProperties.
+func (c *Client) Properties(ctx context.Context, req PropertiesRequest) (PropertiesResponse, error) {
+	var out PropertiesResponse
+	err := c.do(ctx, http.MethodPost, PathProperties, req, &out)
+	return out, err
+}
+
+// Tasks calls PathTasks.
+func (c *Client) Tasks(ctx context.Context, req TasksRequest) (TasksResponse, error) {
+	var out TasksResponse
+	err := c.do(ctx, http.MethodPost, PathTasks, req, &out)
+	return out, err
+}
+
+// History calls PathHistory.
+func (c *Client) History(ctx context.Context, req HistoryRequest) (HistoryResponse, error) {
+	var out HistoryResponse
+	err := c.do(ctx, http.MethodPost, PathHistory, req, &out)
+	return out, err
+}
+
+// HistoryRead calls PathHistoryRead.
+func (c *Client) HistoryRead(ctx context.Context, req HistoryReadRequest) (HistoryReadResponse, error) {
+	var out HistoryReadResponse
+	err := c.do(ctx, http.MethodPost, PathHistoryRead, req, &out)
+	return out, err
+}
+
+// HistoryDiff calls PathHistoryDiff.
+func (c *Client) HistoryDiff(ctx context.Context, req HistoryDiffRequest) (HistoryDiffResponse, error) {
+	var out HistoryDiffResponse
+	err := c.do(ctx, http.MethodPost, PathHistoryDiff, req, &out)
+	return out, err
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
