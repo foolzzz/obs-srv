@@ -208,7 +208,7 @@ git add a.md && git -c user.name=t -c user.email=t@example.com commit -q -m edit
 		t.Fatalf("pristine vault modified: %q", b)
 	}
 	args, _ := os.ReadFile(argsFile)
-	for _, want := range []string{"--setting-sources", "dontAsk", "Bash(obs-cli:*)", "Read(//", "Bash(*/nonexistent/private*)", "Read(//nonexistent/private/**)"} {
+	for _, want := range []string{"--setting-sources", "bypassPermissions", "Bash(obs-cli:*)", "--tools", "Bash(*/nonexistent/private*)", "Read(//nonexistent/private/**)", "Read(//" + strings.TrimPrefix(vault, "/") + "/**)"} {
 		if !strings.Contains(string(args), want) {
 			t.Errorf("claude args lack %q:\n%s", want, args)
 		}
@@ -280,5 +280,47 @@ func TestReportAndOutputs(t *testing.T) {
 func TestMedian(t *testing.T) {
 	if median([]int{3, 1, 2}) != 2 || median([]int{1, 2, 3, 4}) != 2.5 {
 		t.Fatal("median wrong")
+	}
+}
+
+func TestClaudeArgsPerMode(t *testing.T) {
+	o := Options{Vault: "/pristine/vault", Model: "haiku", MaxTurns: 3, DenyPaths: []string{"/priv"}}
+	obs := strings.Join(claudeArgs(o, modeObs, "sys"), " ")
+	files := strings.Join(claudeArgs(o, modeFiles, "sys"), " ")
+	for _, want := range []string{"--tools Bash ", "Read Grep Glob Edit Write NotebookEdit WebFetch WebSearch Task", "Bash(*" + vaultMarker + "*)", "Bash(*/priv*)", "Bash(*/pristine/vault*)"} {
+		if !strings.Contains(obs, want) {
+			t.Errorf("obs args lack %q: %s", want, obs)
+		}
+	}
+	for _, want := range []string{"--tools Read,Grep,Glob,Edit,Write,Bash", "Bash(obs-cli:*)", "WebFetch", "Read(//priv/**)"} {
+		if !strings.Contains(files, want) {
+			t.Errorf("files args lack %q: %s", want, files)
+		}
+	}
+	if strings.Contains(files, vaultMarker) {
+		t.Error("files mode must not deny the vault copy")
+	}
+}
+
+func TestRunOneFlagsPurityViolations(t *testing.T) {
+	vault := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, "a.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, vault)
+	// Raw fixture: its Bash commands call obs-cli, which files mode forbids.
+	fixture, _ := filepath.Abs("testdata/stream.jsonl")
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat '"+fixture+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o := Options{Vault: vault, ClaudeBin: bin, Model: "haiku", MaxTurns: 5, Timeout: time.Minute}
+	res := RunOne(context.Background(), o, Task{ID: "p", Kind: "read", Prompt: "p"}, modeFiles)
+	if res.Pass || len(res.PurityViolations) != 2 || !strings.Contains(strings.Join(res.FailedChecks, ";"), "purity") {
+		t.Fatalf("want 2 purity violations and a failed run, got %+v", res)
+	}
+	rep := Report([]Task{{ID: "p", Kind: "read"}}, []string{modeFiles}, []RunResult{res})
+	if !strings.Contains(rep, "purity x2") || !strings.Contains(rep, "purity violations") {
+		t.Errorf("report lacks purity info:\n%s", rep)
 	}
 }
