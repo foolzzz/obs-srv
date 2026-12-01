@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/foolzzz/obs-srv/pkg/api"
@@ -29,6 +31,10 @@ const (
 	ClassAmbiguous       = "ambiguous-in-obs-srv"
 	ClassMissingInSrv    = "missing-in-obs-srv"
 	ClassMissingInObs    = "missing-in-obsidian"
+
+	// ClassTieBreak is counted in addition to the main class of a link that
+	// obs-srv resolved by choosing among several same-named files.
+	ClassTieBreak = "resolved-by-tie-break"
 )
 
 const (
@@ -50,6 +56,8 @@ type Item struct {
 	Detail       string   `json:"detail,omitempty"`
 	OnlyObsidian []string `json:"only_obsidian,omitempty"`
 	OnlyObsSrv   []string `json:"only_obs_srv,omitempty"`
+
+	tieBreak bool // counted under ClassTieBreak as well
 }
 
 // Stats is one row of the summary table.
@@ -85,7 +93,8 @@ type QueryResult struct {
 	ObsidianCount int      `json:"obsidian_count"`
 	SrvCount      int      `json:"obs_srv_count"`
 	Both          int      `json:"both"`
-	Coverage      float64  `json:"coverage"` // -1 when Obsidian found nothing
+	Coverage      float64  `json:"coverage"`         // -1 when Obsidian found nothing
+	Capped        bool     `json:"capped,omitempty"` // Obsidian hit the result cap; ordering decides the overlap, so it is informational
 	Misses        []string `json:"misses,omitempty"`
 	Error         string   `json:"error,omitempty"`
 }
@@ -144,6 +153,9 @@ func (c *comparer) record(it Item) {
 	s := c.stat(it.Category, it.Scope)
 	s.Total++
 	s.ByClass[it.Class]++
+	if it.tieBreak {
+		s.ByClass[ClassTieBreak]++
+	}
 	if it.Class == ClassSame {
 		s.Same++
 		return
@@ -381,6 +393,7 @@ func (c *comparer) classify(it *Item, source string, or, sr linkRec) {
 			res = source
 		}
 		it.ObsSrv = res
+		it.tieBreak = l.Resolution == api.ResolvedKind && len(l.Candidates) > 1
 		switch {
 		case or.Dest == "":
 			it.Class = ClassOnlySrv
@@ -542,9 +555,22 @@ func flatten(v any) []string {
 			out = append(out, flatten(e)...)
 		}
 		return out
+	case float64:
+		return []string{formatFloat(t)}
+	case float32:
+		return []string{formatFloat(float64(t))}
 	default:
 		return []string{strings.TrimSpace(fmt.Sprint(t))}
 	}
+}
+
+// formatFloat renders a YAML number without an exponent so that both sides
+// print 1063001 rather than 1.063001e+06.
+func formatFloat(f float64) string {
+	if f == math.Trunc(f) && math.Abs(f) < 1e15 {
+		return strconv.FormatInt(int64(f), 10)
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
 func obsTags(n *obsNote) []string {
@@ -634,7 +660,7 @@ func (c *comparer) compareProperties(both []notePair) {
 			{"kind", scalar(fm["kind"]), strings.TrimSpace(p.Srv.Meta.Kind)},
 			{"summary", scalar(fm["summary"]), strings.TrimSpace(p.Srv.Meta.Summary)},
 			{"aliases", strings.Join(normAliases(aliasVals), " | "), strings.Join(normAliases(p.Srv.Meta.Aliases), " | ")},
-			{"tags", strings.Join(normTags(fm["tags"], fm["tag"]), " "), strings.Join(normTags(p.Srv.Meta.Tags), " ")},
+			{"tags", strings.Join(normTags(fm["tags"], fm["tag"]), " "), strings.Join(normTags(p.Srv.Frontmatter["tags"], p.Srv.Frontmatter["tag"]), " ")},
 		}
 		for _, f := range fields {
 			it := Item{Category: CatProperties, Scope: scope, Path: p.Path, Class: ClassSame, Raw: f.name}
@@ -653,21 +679,25 @@ func (c *comparer) compareProperties(both []notePair) {
 // restricted to the zones), srvPaths is obs-srv's.
 func (c *comparer) compareSearch(query string, obsPaths, srvPaths []string) QueryResult {
 	const capN = 30
+	// With Obsidian at the cap, which hits it returns depends on its ranking,
+	// so the overlap is reported but not counted in the summary.
+	capped := len(obsPaths) >= capN
 	if len(obsPaths) > capN {
 		obsPaths = obsPaths[:capN]
 	}
 	srvSet := toSet(lowerAll(srvPaths))
-	qr := QueryResult{Query: query, ObsidianCount: len(obsPaths), SrvCount: len(srvPaths), Coverage: -1}
+	qr := QueryResult{Query: query, ObsidianCount: len(obsPaths), SrvCount: len(srvPaths), Coverage: -1, Capped: capped}
 	for _, p := range obsPaths {
-		scope := c.scope(p)
-		it := Item{Category: CatSearch, Scope: scope, Path: p, Raw: query, Class: ClassSame}
+		it := Item{Category: CatSearch, Scope: c.scope(p), Path: p, Raw: query, Class: ClassSame}
 		if srvSet[strings.ToLower(p)] {
 			qr.Both++
 		} else {
 			qr.Misses = append(qr.Misses, p)
 			it.Class, it.Detail = "missed-by-obs-srv", "found by Obsidian search, not by obs-srv"
 		}
-		c.record(it)
+		if !capped {
+			c.record(it)
+		}
 	}
 	if qr.ObsidianCount > 0 {
 		qr.Coverage = float64(qr.Both) / float64(qr.ObsidianCount)

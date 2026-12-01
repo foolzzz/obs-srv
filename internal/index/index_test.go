@@ -53,6 +53,8 @@ func copyDir(t *testing.T, src, dst string) {
 	}
 }
 
+const cmIndexPath = "codex-mem/_index.md"
+
 var indexFiles = []string{
 	"codex-mem/_index.md", "codex-mem/topic/_index.md", "codex-mem/记忆/_index.md",
 	"generated/report/_index.md", "mine/_index.md",
@@ -63,13 +65,16 @@ type linkWant struct {
 	source, raw string
 	kind        ResolutionKind
 	path        string   // Resolved, ViaAlias, Self
-	cands       []string // Ambiguous
+	cands       []string // Ambiguous, or all matches of a tie-break-resolved link
 }
 
 func res(source, raw, path string) linkWant { return linkWant{source, raw, Resolved, path, nil} }
 func unres(source, raw string) linkWant     { return linkWant{source, raw, Unresolved, "", nil} }
 func amb(source, raw string, c ...string) linkWant {
 	return linkWant{source, raw, Ambiguous, "", c}
+}
+func tie(source, raw, path string, c ...string) linkWant {
+	return linkWant{source, raw, Resolved, path, c}
 }
 func alias(source, raw, path string) linkWant { return linkWant{source, raw, ViaAlias, path, nil} }
 func self(source, raw, path string) linkWant  { return linkWant{source, raw, Self, path, nil} }
@@ -104,7 +109,7 @@ func TestSampleVaultLinkResolution(t *testing.T) {
 		// root
 		res("AGENTS.md", "[[codex-mem/AGENTS]]", cmAgents),
 		res("AGENTS.md", "[[Garden Overview]]", overview),
-		amb("AGENTS.md", "[[AGENTS]]", agents, cmAgents),
+		tie("AGENTS.md", "[[AGENTS]]", agents, agents, cmAgents),
 		res("Garden Overview.md", "[[topic/soil]]", soil),
 		res("Garden Overview.md", "[[topic/watering#Watering]]", watering),
 		res("Garden Overview.md", "[[topic/compost.md]]", compost),
@@ -115,7 +120,7 @@ func TestSampleVaultLinkResolution(t *testing.T) {
 		res("_templates/daily.md", "[[Garden Overview]]", overview),
 
 		// codex-mem top level
-		amb(cmAgents, "[[_index]]", indexFiles...),
+		tie(cmAgents, "[[_index]]", cmIndex, indexFiles...),
 		res(cmAgents, "[[记忆/_index]]", "codex-mem/记忆/_index.md"),
 		res(cmAgents, "[[/AGENTS]]", agents),
 		res(cmIndex, "[[topic/soil|Soil basics]]", soil),
@@ -154,7 +159,7 @@ func TestSampleVaultLinkResolution(t *testing.T) {
 		res(watering, `[[soil\|Soil basics]]`, soil),
 		res(watering, `[[compost\|Composting]]`, compost),
 		self(watering, "[[#Watering schedule]]", watering),
-		amb(watering, "[[_index]]", indexFiles...),
+		tie(watering, "[[_index]]", "codex-mem/topic/_index.md", indexFiles...),
 		res(watering, "[[pests#^pest-1]]", pests),
 		res(watering, "[[watering#^tip-1]]", watering),
 		res(compost, "[[soil]]", soil),
@@ -328,15 +333,22 @@ func TestSampleVaultBacklinks(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
-	// Self links and ambiguous links produce no backlinks; alias links do.
+	// Self links produce no backlinks; alias and tie-break-resolved links do.
 	if got := sources("codex-mem/记忆/画像.md"); !reflect.DeepEqual(got, []string{"codex-mem/_index.md", "codex-mem/记忆/_index.md", "codex-mem/记忆/菜谱偏好.md"}) {
 		t.Errorf("backlinks of 画像 = %v", got)
 	}
-	for _, p := range indexFiles {
-		for _, l := range snap.In[p] {
-			if l.Raw == "[[_index]]" {
-				t.Errorf("ambiguous link counted as backlink of %s", p)
-			}
+	found := false
+	for _, l := range snap.In[cmIndexPath] {
+		if l.Raw == "[[_index]]" && l.Source == "codex-mem/AGENTS.md" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("tie-break-resolved link is not a backlink of %s", cmIndexPath)
+	}
+	for _, l := range snap.In["mine/_index.md"] {
+		if l.Raw == "[[_index]]" {
+			t.Errorf("tie-break loser counted as backlink: %+v", l)
 		}
 	}
 	for _, l := range snap.In["codex-mem/self-links.md"] {
@@ -393,13 +405,15 @@ func TestResolveRules(t *testing.T) {
 		{"dotted note name", "v1.2", "", Resolution{Kind: Resolved, Path: "v1.2.md"}},
 		{"dotted name falls back to file", "1.2", "", Resolution{Kind: Resolved, Path: "1.2"}},
 		{"case-insensitive name", "GUIDE", "", Resolution{Kind: Resolved, Path: "Docs/Guide.md"}},
-		{"name ambiguous", "b", "", Resolution{Kind: Ambiguous, Candidates: []string{"b.md", "x/b.md"}}},
+		{"same folder wins", "b", "x/q.md", Resolution{Kind: Resolved, Path: "x/b.md", Candidates: []string{"b.md", "x/b.md"}}},
+		{"fewest segments wins without a same-folder candidate", "b", "n/other/same.md", Resolution{Kind: Resolved, Path: "b.md", Candidates: []string{"b.md", "x/b.md"}}},
+		{"same folder beats shallower candidate", "same", "n/other/q.md", Resolution{Kind: Resolved, Path: "n/other/same.md", Candidates: []string{"n/other/same.md", "n/same.md"}}},
 		{"exact path wins over suffix", "x/b", "", Resolution{Kind: Resolved, Path: "x/b.md"}},
 		{"relative to source dir", "y/c", "x/b.md", Resolution{Kind: Resolved, Path: "x/y/c.md"}},
 		{"parent relative", "../b", "x/b.md", Resolution{Kind: Resolved, Path: "b.md"}},
 		{"parent from nested dir", "../b", "x/y/c.md", Resolution{Kind: Resolved, Path: "x/b.md"}},
 		{"escaping root finds nothing", "../../q", "b.md", Resolution{Kind: Unresolved}},
-		{"suffix match", "y/c", "", Resolution{Kind: Ambiguous, Candidates: []string{"x/y/c.md", "z/y/c.md"}}},
+		{"equal depth falls back to lexicographic", "y/c", "", Resolution{Kind: Resolved, Path: "x/y/c.md", Candidates: []string{"x/y/c.md", "z/y/c.md"}}},
 		{"suffix match single", "other/same", "", Resolution{Kind: Resolved, Path: "n/other/same.md"}},
 		{"suffix needs a path boundary", "ocs/Guide", "", Resolution{Kind: Unresolved}},
 		{"leading slash is root-relative", "/x/b", "z/y/c.md", Resolution{Kind: Resolved, Path: "x/b.md"}},

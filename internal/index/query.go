@@ -409,7 +409,8 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 		var lines []string
 		linesLoaded := false
 		for _, l := range links {
-			if l.Resolution.Kind != Unresolved && l.Resolution.Kind != Ambiguous {
+			tieBroken := len(l.Resolution.Candidates) > 1
+			if l.Resolution.Kind != Unresolved && l.Resolution.Kind != Ambiguous && !tieBroken {
 				continue
 			}
 			if !linesLoaded {

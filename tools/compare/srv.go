@@ -21,8 +21,9 @@ type SrvAPI interface {
 const readBatch = 20
 
 type srvNote struct {
-	Meta  api.NoteMeta
-	Links []api.Link
+	Meta        api.NoteMeta
+	Links       []api.Link
+	Frontmatter map[string]any
 }
 
 // srvExport is everything fetched from obs-srv.
@@ -62,7 +63,7 @@ func exportSrv(ctx context.Context, s SrvAPI) (*srvExport, error) {
 			return nil, fmt.Errorf("obs-srv read: %w", err)
 		}
 		for _, r := range resp.Results {
-			exp.Notes[strings.ToLower(r.Path)] = &srvNote{Meta: r.NoteMeta, Links: r.Outlinks}
+			exp.Notes[strings.ToLower(r.Path)] = &srvNote{Meta: r.NoteMeta, Links: r.Outlinks, Frontmatter: r.Frontmatter}
 		}
 	}
 	if exp.Tags, err = s.Tags(ctx, api.TagsRequest{Zones: exp.Zones}); err != nil {

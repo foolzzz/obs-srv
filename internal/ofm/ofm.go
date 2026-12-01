@@ -54,9 +54,12 @@ type Parsed struct {
 }
 
 var (
-	linkRe     = regexp.MustCompile(`!?\[\[([^\[\]\n]+?)\]\]`)
-	blockRe    = regexp.MustCompile(`(?:^|\s)\^([A-Za-z0-9-]+)\s*$`)
-	tagRe      = regexp.MustCompile(`(?m)(?:^|\s)#([\p{L}\p{N}_/-]+)`)
+	linkRe  = regexp.MustCompile(`!?\[\[([^\[\]\n]+?)\]\]`)
+	blockRe = regexp.MustCompile(`(?:^|\s)\^([A-Za-z0-9-]+)\s*$`)
+	// A tag runs until whitespace, ASCII punctuation other than '-', '_' and
+	// '/', or the General/Supplemental Punctuation blocks; CJK punctuation and
+	// fullwidth forms stay inside the tag.
+	tagRe      = regexp.MustCompile("(?m)(?:^|\\s)#([^\\s!-,.:-@\\[-\\^`{-~\\x{2000}-\\x{206F}\\x{2E00}-\\x{2E7F}]+)")
 	mdLinkRe   = regexp.MustCompile(`\[[^\]\n]*\]\([^)\n]*\)`)
 	urlRe      = regexp.MustCompile(`(?:https?|ftp)://[^\s<>)\]]+`)
 	tagSplitRe = regexp.MustCompile(`[,\s]+`)
