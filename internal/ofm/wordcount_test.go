@@ -36,7 +36,16 @@ func TestWordCount(t *testing.T) {
 		{"crlf frontmatter excluded", "---\r\nk: v\r\n---\r\nbody words", 2, 10},
 		{"unterminated frontmatter counts, fence line is a word", "---\nk: v\nbody", 4, 13},
 		{"trailing hyphen does not join", "well- done", 2, 10},
-		{"decomposed accent stays in word", "café ok", 2, 8},
+		{"trailing combining mark ends the word", "café ok", 2, 8},
+		// Combining marks separate words in Obsidian 1.15.1 (observed): a decomposed
+		// accent splits the word and a variation selector is not a word.
+		{"decomposed accent splits the word", "e\u0301te", 2, 4},
+		{"combining mark alone", "a \u0301 b", 2, 5},
+		{"lone combining mark", "\u0301", 0, 1},
+		{"emoji with variation selector", "\u26a0\ufe0f x", 1, 4},
+		{"check mark with variation selector", "\u2714\ufe0f", 0, 2},
+		{"emoji with skin tone", "\U0001F44D\U0001F3FD ok", 1, 7},
+		{"keycap", "1\u20e3", 1, 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
