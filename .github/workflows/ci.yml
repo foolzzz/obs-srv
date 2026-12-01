@@ -16,6 +16,16 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: no build artifacts or large files
+        run: |
+          bad=""
+          while IFS= read -r -d '' f; do
+            [ -f "$f" ] || continue
+            size=$(wc -c < "$f")
+            if [ "$size" -gt 1048576 ]; then bad="$bad\ntoo large: $f ($size bytes)"; fi
+            if file -b "$f" | grep -qE 'ELF|Mach-O|PE32'; then bad="$bad\ncompiled binary: $f"; fi
+          done < <(git ls-files -z)
+          if [ -n "$bad" ]; then printf "%b\n" "$bad"; exit 1; fi
       - name: gofmt
         run: |
           files=$(gofmt -l .)
