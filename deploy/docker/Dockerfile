@@ -2,7 +2,9 @@
 # /vault is marked safe so git accepts a data directory owned by the host
 # user. Compose often runs as that uid, which is not the image user.
 
-FROM golang:1.24-alpine AS builder
+# Match the go directive in go.mod. The official image sets GOTOOLCHAIN=local,
+# so an older tag will not download the toolchain the module asks for.
+FROM golang:1.25-alpine AS builder
 
 ARG VERSION=dev
 
