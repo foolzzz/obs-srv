@@ -1,0 +1,163 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+)
+
+const maxItemsPerCategory = 200
+
+func rateText(s Stats) string {
+	if r := s.Rate(); r >= 0 {
+		return fmt.Sprintf("%.2f%%", r)
+	}
+	return "n/a"
+}
+
+// summaryTable renders the summary as aligned plain text.
+func summaryTable(res *Result) string {
+	var b strings.Builder
+	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "category\tscope\ttotal\tsame\tdifferent\trate")
+	for _, s := range res.Summary {
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%s\n", s.Category, s.Scope, s.Total, s.Same, s.Different(), rateText(s))
+	}
+	tw.Flush()
+	return b.String()
+}
+
+func mdEscape(s string) string {
+	s = strings.ReplaceAll(s, "|", `\|`)
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "`", "'")
+}
+
+func writeReport(w io.Writer, res *Result) {
+	fmt.Fprintf(w, "# obs-srv vs Obsidian comparison\n\nZones in scope (`main`): %s. Everything else is reported as `other`.\n\n", strings.Join(res.Zones, ", "))
+	fmt.Fprintln(w, "## Summary\n\n| category | scope | total | same | different | rate |\n|---|---|---|---|---|---|")
+	for _, s := range res.Summary {
+		fmt.Fprintf(w, "| %s | %s | %d | %d | %d | %s |\n", s.Category, s.Scope, s.Total, s.Same, s.Different(), rateText(s))
+	}
+	fmt.Fprintln(w, "\nFor search, total is the number of Obsidian hits (capped at 30 per query) and rate is the coverage by obs-srv.")
+
+	fmt.Fprint(w, "\n## Link classes\n\n")
+	for _, s := range res.Summary {
+		if s.Category != CatLinks || s.Total == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "- %s: %s\n", s.Scope, classCounts(s))
+	}
+
+	fmt.Fprintf(w, "\n## Frontmatter links\n\nLinks written inside YAML properties (obs-srv does not index them): %d.\n\n", len(res.FrontmatterLinks))
+	for i, l := range res.FrontmatterLinks {
+		if i >= maxItemsPerCategory {
+			fmt.Fprintf(w, "- ... %d more in diff.json\n", len(res.FrontmatterLinks)-i)
+			break
+		}
+		fmt.Fprintf(w, "- `%s` %s: `%s` -> %s\n", mdEscape(l.Path), mdEscape(l.Key), mdEscape(l.Original), destText(l.Dest))
+	}
+
+	if len(res.Search) > 0 {
+		fmt.Fprintln(w, "\n## Search\n\n| query | obsidian | obs-srv | both | coverage |\n|---|---|---|---|---|")
+		for _, q := range res.Search {
+			cov := "n/a"
+			if q.Coverage >= 0 {
+				cov = fmt.Sprintf("%.0f%%", 100*q.Coverage)
+			}
+			if q.Error != "" {
+				cov = "error: " + mdEscape(q.Error)
+			}
+			fmt.Fprintf(w, "| %s | %d | %d | %d | %s |\n", mdEscape(q.Query), q.ObsidianCount, q.SrvCount, q.Both, cov)
+		}
+	}
+
+	fmt.Fprint(w, "\n## obs-srv lint counts\n\n")
+	for _, k := range sortedKeys(res.LintCounts) {
+		fmt.Fprintf(w, "- %s: %d\n", k, res.LintCounts[k])
+	}
+
+	for _, cat := range orderedCategories() {
+		for _, scope := range []string{scopeMain, scopeOther} {
+			var items []Item
+			for _, it := range res.Items {
+				if it.Category == cat && it.Scope == scope {
+					items = append(items, it)
+				}
+			}
+			if len(items) == 0 {
+				continue
+			}
+			fmt.Fprintf(w, "\n## Differences: %s (%s)\n\n", cat, scope)
+			if len(items) > maxItemsPerCategory {
+				fmt.Fprintf(w, "Showing the first %d of %d; the rest is in diff.json.\n\n", maxItemsPerCategory, len(items))
+				items = items[:maxItemsPerCategory]
+			}
+			for _, it := range items {
+				fmt.Fprintf(w, "- [%s] `%s`%s\n", it.Class, mdEscape(it.Path), itemTail(it))
+			}
+		}
+	}
+}
+
+func orderedCategories() []string {
+	out := make([]string, len(categoryOrder))
+	for c, i := range categoryOrder {
+		out[i] = c
+	}
+	return out
+}
+
+func classCounts(s Stats) string {
+	var parts []string
+	for _, k := range sortedKeys(s.ByClass) {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, s.ByClass[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func itemTail(it Item) string {
+	var b strings.Builder
+	if it.Line > 0 {
+		fmt.Fprintf(&b, " line %d", it.Line)
+	}
+	if it.Raw != "" {
+		fmt.Fprintf(&b, " `%s`", mdEscape(it.Raw))
+	}
+	if it.Obsidian != "" || it.ObsSrv != "" {
+		fmt.Fprintf(&b, " obsidian=%s obs-srv=%s", mdEscape(it.Obsidian), mdEscape(it.ObsSrv))
+	}
+	if len(it.Candidates) > 0 {
+		fmt.Fprintf(&b, " candidates=[%s]", mdEscape(strings.Join(it.Candidates, ", ")))
+	}
+	if len(it.OnlyObsidian) > 0 {
+		fmt.Fprintf(&b, " only-obsidian=[%s]", mdEscape(strings.Join(it.OnlyObsidian, ", ")))
+	}
+	if len(it.OnlyObsSrv) > 0 {
+		fmt.Fprintf(&b, " only-obs-srv=[%s]", mdEscape(strings.Join(it.OnlyObsSrv, ", ")))
+	}
+	if it.Detail != "" {
+		fmt.Fprintf(&b, " (%s)", mdEscape(it.Detail))
+	}
+	return b.String()
+}
+
+// writeOutputs writes report.md and diff.json into dir (created if needed).
+func writeOutputs(dir string, res *Result) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var md strings.Builder
+	writeReport(&md, res)
+	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(md.String()), 0o600); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "diff.json"), data, 0o600)
+}
