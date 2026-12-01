@@ -42,6 +42,14 @@ type API interface {
 	History(ctx context.Context, req api.HistoryRequest) (api.HistoryResponse, error)
 	HistoryRead(ctx context.Context, req api.HistoryReadRequest) (api.HistoryReadResponse, error)
 	HistoryDiff(ctx context.Context, req api.HistoryDiffRequest) (api.HistoryDiffResponse, error)
+
+	WordCount(ctx context.Context, req api.WordCountRequest) (api.WordCountResponse, error)
+	Templates(ctx context.Context, req api.TemplatesRequest) (api.TemplatesResponse, error)
+	TemplateRead(ctx context.Context, req api.TemplateReadRequest) (api.TemplateReadResponse, error)
+	Daily(ctx context.Context, req api.DailyRequest) (api.DailyResponse, error)
+	Bases(ctx context.Context, req api.BasesRequest) (api.PathsResponse, error)
+	BaseViews(ctx context.Context, req api.BaseViewsRequest) (api.BaseViewsResponse, error)
+	BaseQuery(ctx context.Context, req api.BaseQueryRequest) (api.BaseQueryResponse, error)
 }
 
 // Index is the part of *index.Index the service needs.

@@ -104,7 +104,7 @@ func newServer(svc service.API, version string) *mcp.Server {
 		func(ctx context.Context, in zonesInput) (api.LintResponse, error) {
 			return svc.Lint(ctx, api.LintRequest(in))
 		})
-	add(s, "obs_apply", "Change the vault: one or more operations (write, edit, append, mv, rm, prop_set, prop_rm, task) applied atomically as a single git commit, or not at all. Pass the sha256 you last read for edit, mv, rm and for write over an existing file; on a conflict error re-read and retry.", false,
+	add(s, "obs_apply", "Change the vault: one or more operations (write, edit, append, prepend, mv, rm, prop_set, prop_rm, task) applied atomically as a single git commit, or not at all. Pass the sha256 you last read for edit, mv, rm and for write over an existing file; on a conflict error re-read and retry.", false,
 		func(ctx context.Context, in applyInput) (api.ApplyResponse, error) {
 			return svc.Apply(ctx, in.toAPI())
 		})
@@ -147,6 +147,34 @@ func newServer(svc service.API, version string) *mcp.Server {
 	add(s, "obs_history_diff", "Unified diff of a file between two commits, or between a commit and the current content.", true,
 		func(ctx context.Context, in historyDiffInput) (api.HistoryDiffResponse, error) {
 			return svc.HistoryDiff(ctx, api.HistoryDiffRequest(in))
+		})
+	add(s, "obs_wordcount", "Word and character counts of a note, counted the way Obsidian does.", true,
+		func(ctx context.Context, in wordCountInput) (api.WordCountResponse, error) {
+			return svc.WordCount(ctx, api.WordCountRequest(in))
+		})
+	add(s, "obs_templates", "Templates available in the vault's templates folder.", true,
+		func(ctx context.Context, _ struct{}) (api.TemplatesResponse, error) {
+			return svc.Templates(ctx, api.TemplatesRequest{})
+		})
+	add(s, "obs_template_read", "Content of a template, optionally with {{title}}, {{date}} and {{time}} resolved. Create a note from it with obs_apply write.", true,
+		func(ctx context.Context, in templateReadInput) (api.TemplateReadResponse, error) {
+			return svc.TemplateRead(ctx, api.TemplateReadRequest(in))
+		})
+	add(s, "obs_daily", "Path of the daily note for a date (from the vault's Daily notes settings), whether it exists, and the resolved template to create it with.", true,
+		func(ctx context.Context, in dailyInput) (api.DailyResponse, error) {
+			return svc.Daily(ctx, api.DailyRequest(in))
+		})
+	add(s, "obs_bases", "All .base files in the vault.", true,
+		func(ctx context.Context, _ struct{}) (api.PathsResponse, error) {
+			return svc.Bases(ctx, api.BasesRequest{})
+		})
+	add(s, "obs_base_views", "Views defined in a .base file.", true,
+		func(ctx context.Context, in baseViewsInput) (api.BaseViewsResponse, error) {
+			return svc.BaseViews(ctx, api.BaseViewsRequest(in))
+		})
+	add(s, "obs_base_query", "Evaluate a view of a .base file: the matching notes with the view's columns.", true,
+		func(ctx context.Context, in baseQueryInput) (api.BaseQueryResponse, error) {
+			return svc.BaseQuery(ctx, api.BaseQueryRequest(in))
 		})
 	return s
 }

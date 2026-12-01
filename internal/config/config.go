@@ -34,6 +34,7 @@ type Config struct {
 	Zones          []zone.Zone `yaml:"zones"`           // empty = zone.Default()
 	MaxReadBytes   int         `yaml:"max_read_bytes"`  // per read result; default 256 KiB
 	ExternalAuthor string      `yaml:"external_author"` // author for commits of out-of-band edits; default "external"
+	Timezone       string      `yaml:"timezone"`        // IANA name (e.g. "Asia/Shanghai") for "today" in daily notes and template dates; default: the process's local zone (OBS_TZ overrides)
 }
 
 // Defaults.
@@ -97,6 +98,14 @@ func (c *Config) finish() error {
 	}
 	if c.MaxReadBytes <= 0 {
 		c.MaxReadBytes = DefaultMaxReadBytes
+	}
+	if tz := os.Getenv("OBS_TZ"); tz != "" {
+		c.Timezone = tz
+	}
+	if c.Timezone != "" {
+		if _, err := time.LoadLocation(c.Timezone); err != nil {
+			return fmt.Errorf("config: timezone %q: %w", c.Timezone, err)
+		}
 	}
 	if c.ExternalAuthor == "" {
 		c.ExternalAuthor = "external"
