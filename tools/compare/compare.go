@@ -117,6 +117,7 @@ type Result struct {
 	Items            []Item         `json:"items"`
 	FrontmatterLinks []FMLink       `json:"frontmatter_links"`
 	Search           []QueryResult  `json:"search,omitempty"`
+	SearchSyntax     []SyntaxResult `json:"search_syntax,omitempty"`
 	LintCounts       map[string]int `json:"obs_srv_lint_counts"`
 
 	Errors          []CategoryError `json:"errors,omitempty"`  // categories that could not be compared
@@ -265,6 +266,7 @@ var categoryOrder = map[string]int{
 	copyCategory("prepend"): 23, copyCategory("append-heading"): 24, copyCategory("property-set"): 25,
 	copyCategory("property-remove"): 26, copyCategory("task"): 27, copyCategory("daily-append"): 28,
 	copyCategory("bases"): 29,
+	CatSearchSyntax:       30, copyCategory(CatSearchSyntax): 31,
 }
 
 // optionalCategories only get summary rows when something was compared or
@@ -274,6 +276,7 @@ var optionalCategories = map[string]bool{
 	copyCategory("prepend"): true, copyCategory("append-heading"): true, copyCategory("property-set"): true,
 	copyCategory("property-remove"): true, copyCategory("task"): true, copyCategory("daily-append"): true,
 	copyCategory("bases"): true,
+	CatSearchSyntax:       true, copyCategory(CatSearchSyntax): true,
 }
 
 // notePair holds the canonical path (Obsidian's spelling) of a note present on both sides.

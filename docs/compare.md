@@ -28,9 +28,10 @@ go run ./tools/compare \
 | `--zones` | top-level folders to compare, default `codex-mem,mine`; everything else is reported as scope `other` |
 | `--queries` | optional file, one search query per line |
 | `--out` | output directory, default `local/compare/<YYYYMMDD-HHMMSS>/` |
+| `--obsidian-queries` | optional file of Obsidian search syntax queries, one per line, lines starting with `#` are comments; adds the `search-syntax` category (see below) |
 | `--wordcount-sample` | notes to compare word counts for, default 120; every k-th note of the sorted notes in the compared zones, 0 = all |
 | `--rename-check` | number of notes to rename in the rename check, default 0 (off) |
-| `--copy-checks` | copy checks to run, comma-separated, default all: `rename`, `prepend`, `append-heading`, `property-set`, `property-remove`, `task`, `daily-append`, `bases`. `rename` also needs `--rename-check` > 0 and is skipped with a notice otherwise |
+| `--copy-checks` | copy checks to run, comma-separated, default all: `rename`, `prepend`, `append-heading`, `property-set`, `property-remove`, `task`, `daily-append`, `bases`, `search-syntax`. `rename` also needs `--rename-check` > 0 and is skipped with a notice otherwise |
 | `--obsidian-copy-vault`, `--copy-obs-url`, `--copy-token-file` | the copies used by the copy checks (required as soon as `--rename-check`, `--copy-checks` or one of these is given) |
 | `--keep-fixtures` | keep the `compare-fixtures/` notes on both copies after the copy checks |
 
@@ -66,6 +67,7 @@ The summary table is printed to stdout and written to `report.md`, one row per c
 | `templates` | each template name, compared as a set (`templates` against obs-srv's template list) |
 | `template-read` | each template both sides list: `template:read name=<n> resolve title=Compare` against obs-srv with `resolve` and the same title. If the only differing lines contain an HH:mm time that is the same once masked, the template counts as same (the two reads straddled a minute boundary) and a notice says how many |
 | `daily-path` | `daily:path` against the path obs-srv computes for today's date in the tool's local time zone |
+| `search-syntax` | one row per scored `--obsidian-queries` query: the set of markdown paths of Obsidian's search against obs-srv's search in mode `obsidian` (see below); only present when the flag is given |
 | `copy-<check>` | one row per case of that copy check (see below); only present for the checks that ran |
 
 Link classes: `same`, `different-target`, `only-obsidian-resolves`, `only-obs-srv-resolves` (alias resolution is flagged in the detail), `ambiguous-in-obs-srv` (only alias-only matches with several notes remain ambiguous; it lists Obsidian's choice and its position among obs-srv's candidates). Links that obs-srv resolved by its same-name tie-break (same folder, then fewest path segments, then shorter path, then lexicographic) are classified like any resolved link and additionally counted as `resolved-by-tie-break`. Search queries where Obsidian hits the 30-hit cap are reported in their own section and excluded from the summary, `missing-in-obs-srv` / `missing-in-obsidian` (parser differences, for example fake links in code blocks).
@@ -73,6 +75,10 @@ Link classes: `same`, `different-target`, `only-obsidian-resolves`, `only-obs-sr
 ### Search recall
 
 For every query the Obsidian CLI runs with `limit=1000 format=json` and obs-srv with `limit=200` on the same zones. Recall is the share of Obsidian's hits (restricted to the compared zones) that are among obs-srv's 200 hits. A query where Obsidian has more than 200 hits in the zones, or where its raw list reached 1000, is listed in its own table and not scored, because obs-srv returns at most 200. The older table of the top 30 on each side stays in the report as ordering information.
+
+### Search syntax
+
+For every line of `--obsidian-queries` the Obsidian CLI runs `search query=<q> limit=1000 format=json` (non-`.md` paths are dropped) and obs-srv runs a search with `mode: obsidian`, the query unchanged, `limit` 200 and all zones of the vault. The two sets of paths are compared case-insensitively; order and snippets are ignored. A query is scored (one unit in the summary row `search-syntax`) when Obsidian returns at most 200 markdown paths; it is `same` or `different`, and a `different` query lists the first 20 paths found only by Obsidian and the first 20 found only by obs-srv under "Differences: search-syntax". Queries with more than 200 Obsidian paths are listed in their own table and not scored, because obs-srv returns at most 200 hits. A query that failed on either side is shown in the table with its error and is not scored. `diff.json` has every query under `search_syntax`.
 
 ### Property types
 
@@ -134,6 +140,8 @@ Every check writes notes under `compare-fixtures/<check>/` into both copies: in 
 | `bases` | `base:query path view format=json` | `bases/query` | four notes and two `.base` files from `tools/compare/testdata/bases/` written to `compare-fixtures/bases/`; every view of both bases (`All`, `Books`, `Todo`, `Cols`) |
 
 For `bases` the Obsidian output is a JSON array of row objects (or an object with `rows`, `results` or `data`) whose values are strings or null. Rows are compared in order: the `path` value, then every other key and value, where a null value and a missing key count as equal. obs-srv's cells are rendered the same way (lists joined with `, `).
+
+For `search-syntax` the check writes five small notes into `compare-fixtures/search-syntax/` (the definitions are in `tools/compare/testdata/search_syntax.txt`), waits two seconds for Obsidian to index them and runs 23 queries covering terms, `file:`, `content:`, phrases, `OR`, negation, groups, `tag:`, `line:`, `block:`, `section:`, `task:`, `task-todo:`, `task-done:`, properties (`[status]`, `[status:done]`, `[price:5]`), a regular expression and `match-case:`, plus `path:compare-fixtures/search-syntax`, which must return all five notes. Each query runs as `search query=<q> limit=1000 format=json` on the copy vault and as an obs-srv search (mode `obsidian`, limit 200) on the copy, restricted to the zone that holds the fixtures. Results are cut to paths under the fixture folder and compared as sets of file names; a difference lists the names found by one side only. The check does not know the expected answer: it records where the two sides disagree. A notice is added when Obsidian returned 1000 paths for a query, because the fixtures may then be cut off.
 
 `daily-append` and the fixtures are removed at the end, on both copies (`delete path=<p> permanent` in Obsidian, `rm` with `force` in obs-srv), unless `--keep-fixtures` is given. The empty `compare-fixtures/` folder stays. If a deletion fails the notice lists the paths.
 

@@ -1,0 +1,31 @@
+# Fixtures and queries of the search-syntax copy check.
+# "name.md: <Go-quoted content>" is a fixture note, "query: <text>" one query.
+# The query path:<fixture folder> is added at run time.
+zebra-name.md: "nothing relevant here"
+body-only.md: "the zebra is in the body\nsecond line has Apple"
+tagged.md: "---\ntags: [fruit/apple]\nstatus: done\nprice: 5\n---\n# Intro\nplain words\n## Tasks\n- [ ] buy milk\n- [x] buy bread\n\npara one line\npara one line two red\n\nother para blue"
+case.md: "Red apple and GREEN pear"
+inline.md: "text #fruit inline\nred and blue on one line"
+query: zebra
+query: file:zebra
+query: content:zebra
+query: "second line"
+query: zebra OR pear
+query: red -blue
+query: tag:#fruit
+query: tag:fruit
+query: tag:#fruit/apple
+query: line:(red blue)
+query: block:(red blue)
+query: section:(milk bread)
+query: task:milk
+query: task-todo:bread
+query: task-done:bread
+query: [status]
+query: [status:done]
+query: [price:5]
+query: /gr[e]+n/
+query: match-case:Red
+query: match-case:red
+query: apple pear
+query: (red OR zebra) -pear

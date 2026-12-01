@@ -51,13 +51,14 @@ func (f *fakeRunner) Run(_ context.Context, bin string, args ...string) (string,
 }
 
 type fakeSrv struct {
-	extra     fakeExtra
-	b2        fakeB2
-	entries   []api.NoteMeta
-	notes     map[string]api.ReadResult
-	tags      []api.TagCount
-	hits      map[string][]string
-	readSizes []int
+	extra      fakeExtra
+	b2         fakeB2
+	entries    []api.NoteMeta
+	notes      map[string]api.ReadResult
+	tags       []api.TagCount
+	hits       map[string][]string
+	readSizes  []int
+	searchReqs []api.SearchRequest
 }
 
 func (f *fakeSrv) Ls(context.Context, api.LsRequest) (api.LsResponse, error) {
@@ -86,6 +87,7 @@ func (f *fakeSrv) Lint(context.Context, api.LintRequest) (api.LintResponse, erro
 }
 
 func (f *fakeSrv) Search(_ context.Context, req api.SearchRequest) (api.SearchResponse, error) {
+	f.searchReqs = append(f.searchReqs, req)
 	var resp api.SearchResponse
 	for _, p := range f.hits[req.Query] {
 		resp.Hits = append(resp.Hits, api.SearchHit{NoteMeta: api.NoteMeta{Path: p}})

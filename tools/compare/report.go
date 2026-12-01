@@ -127,6 +127,8 @@ func writeReport(w io.Writer, res *Result) {
 		}
 	}
 
+	writeSearchSyntax(w, res.SearchSyntax)
+
 	if len(res.PropertyTypes) > 0 {
 		fmt.Fprintln(w, "\n## Property types\n\nType names differ between the two sides and are not counted as mismatches.\n\n| property | obsidian type | obsidian count | obs-srv types | obs-srv count |\n|---|---|---|---|---|")
 		for _, p := range res.PropertyTypes {
@@ -250,4 +252,36 @@ func writeOutputs(dir string, res *Result) error {
 
 func indent(s, prefix string) string {
 	return prefix + strings.ReplaceAll(s, "\n", "\n"+prefix)
+}
+
+// writeSearchSyntax lists the search-syntax queries of the main vault: scored
+// ones first, then those not scored because Obsidian found more than 200 notes.
+func writeSearchSyntax(w io.Writer, qs []SyntaxResult) {
+	var scored, over []SyntaxResult
+	for _, q := range qs {
+		if q.Over200 {
+			over = append(over, q)
+		} else {
+			scored = append(scored, q)
+		}
+	}
+	if len(scored) > 0 {
+		fmt.Fprintln(w, "\n## Search syntax\n\nSets of markdown paths for Obsidian search syntax queries: Obsidian against obs-srv mode `obsidian` (limit 200, all zones). Queries where the sets differ are listed under the search-syntax differences with the first 20 paths of each side.\n\n| query | obsidian | obs-srv | both | result |\n|---|---|---|---|---|")
+		for _, q := range scored {
+			res := "same"
+			switch {
+			case q.Error != "":
+				res = "error: " + mdEscape(q.Error)
+			case !q.Same:
+				res = fmt.Sprintf("different (only obsidian %d, only obs-srv %d)", q.ObsidianCount-q.Both, q.SrvCount-q.Both)
+			}
+			fmt.Fprintf(w, "| %s | %d | %d | %d | %s |\n", mdEscape(q.Query), q.ObsidianCount, q.SrvCount, q.Both, res)
+		}
+	}
+	if len(over) > 0 {
+		fmt.Fprintln(w, "\n## Search syntax: queries with more than 200 Obsidian hits\n\nNot scored: obs-srv returns at most 200 hits.\n\n| query | obsidian | obs-srv total | both (in obs-srv's top 200) |\n|---|---|---|---|")
+		for _, q := range over {
+			fmt.Fprintf(w, "| %s | %d | %d | %d |\n", mdEscape(q.Query), q.ObsidianCount, q.SrvTotal, q.Both)
+		}
+	}
 }
