@@ -38,11 +38,16 @@ type RunResult struct {
 	Mode         string   `json:"mode"`
 	Pass         bool     `json:"pass"`
 	FailedChecks []string `json:"failed_checks,omitempty"`
-	NewCommits   int      `json:"new_commits"`
-	WallMS       int64    `json:"duration_ms"`
-	Error        string   `json:"error,omitempty"`
+	// PurityViolations lists Bash commands that broke the mode's rules (see purity.go).
+	PurityViolations []string `json:"purity_violations"`
+	NewCommits       int      `json:"new_commits"`
+	WallMS           int64    `json:"duration_ms"`
+	Error            string   `json:"error,omitempty"`
 	*Metrics
 }
+
+// vaultMarker is part of every vault copy's path; obs mode denies shell commands containing it.
+const vaultMarker = "obsreplay-vault"
 
 const (
 	modeObs   = "obs"
@@ -54,12 +59,14 @@ const filesPrompt = "The knowledge vault is the current directory (Markdown note
 
 // RunOne executes one task in one mode on a fresh copy of the vault.
 func RunOne(ctx context.Context, o Options, t Task, mode string) (res RunResult) {
-	res = RunResult{Task: t.ID, Mode: mode, Metrics: &Metrics{ToolsByName: map[string]int{}}}
+	res = RunResult{Task: t.ID, Mode: mode, PurityViolations: []string{}, Metrics: &Metrics{ToolsByName: map[string]int{}}}
 	start := time.Now()
 	defer func() { res.WallMS = time.Since(start).Milliseconds() }()
 	fail := func(err error) RunResult { res.Error = err.Error(); return res }
 
-	tmp, err := os.MkdirTemp("", "replay-*")
+	// The copy lives under a distinctively named root so that obs mode can
+	// deny any shell command mentioning it (vaultMarker).
+	tmp, err := os.MkdirTemp("", vaultMarker+"-*")
 	if err != nil {
 		return fail(err)
 	}
@@ -80,10 +87,10 @@ func RunOne(ctx context.Context, o Options, t Task, mode string) (res RunResult)
 	var extraEnv []string
 	var stopSrv func()
 	if mode == modeObs {
-		agentDir = filepath.Join(tmp, "agent")
-		if err := os.Mkdir(agentDir, 0o755); err != nil {
+		if agentDir, err = os.MkdirTemp("", "replay-agent-*"); err != nil {
 			return fail(err)
 		}
+		defer os.RemoveAll(agentDir)
 		tok, err := os.ReadFile(o.TokenFile)
 		if err != nil {
 			return fail(err)
@@ -102,7 +109,7 @@ func RunOne(ctx context.Context, o Options, t Task, mode string) (res RunResult)
 	if err != nil {
 		return fail(err)
 	}
-	args := claudeArgs(o, mode, copyDir, sys)
+	args := claudeArgs(o, mode, sys)
 	m, runErr := runClaude(ctx, o, agentDir, args, t.Prompt, extraEnv)
 	res.Metrics = m
 	if runErr != nil {
@@ -116,6 +123,10 @@ func RunOne(ctx context.Context, o Options, t Task, mode string) (res RunResult)
 		res.NewCommits, _ = strconv.Atoi(n)
 	}
 	res.FailedChecks = evalChecks(t.Checks, m.Answer, copyDir, res.NewCommits)
+	res.PurityViolations = append(res.PurityViolations, PurityViolations(mode, m.BashCommands)...)
+	if len(res.PurityViolations) > 0 {
+		res.FailedChecks = append(res.FailedChecks, fmt.Sprintf("purity: %d command(s) outside the mode's rules, first: %s", len(res.PurityViolations), res.PurityViolations[0]))
+	}
 	res.Pass = res.Error == "" && len(res.FailedChecks) == 0
 	return res
 }
@@ -131,33 +142,38 @@ func systemPrompt(o Options, mode string) (string, error) {
 	return string(skill) + "\n\n" + obsPrompt, nil
 }
 
-// claudeArgs builds the isolated headless invocation. The agent runs in
-// dontAsk mode with a setting-source-free configuration, so only explicitly
-// allowed tools work and nothing prompts; deny rules cover protected paths.
-func claudeArgs(o Options, mode, copyDir, sys string) []string {
+// claudeArgs builds the isolated headless invocation: no setting sources,
+// permissions bypassed (so no command shape is refused), isolation by deny rules.
+func claudeArgs(o Options, mode, sys string) []string {
 	args := []string{"-p", "--model", o.Model, "--output-format", "stream-json", "--verbose",
 		"--max-turns", strconv.Itoa(o.MaxTurns), "--append-system-prompt", sys,
-		"--setting-sources", "", "--permission-mode", "dontAsk"}
-	scope := "/" + copyDir + "/**" // "//abs/**" = absolute path pattern
-	var allow, deny []string
+		"--setting-sources", "", "--permission-mode", "bypassPermissions"}
+	// bypassPermissions lets compound shell commands (heredocs, &&, pipes) run;
+	// deny rules still apply in that mode, --tools limits the available tools
+	// and the purity audit flags shell commands outside the mode's rules.
+	var tools string
+	var deny []string
 	if mode == modeObs {
-		allow = []string{"Bash(obs-cli:*)"}
-		deny = []string{"Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"}
+		tools = "Bash"
+		deny = []string{"Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task",
+			"Bash(*" + vaultMarker + "*)"}
 	} else {
-		allow = []string{"Read(" + scope + ")", "Grep(" + scope + ")", "Glob(" + scope + ")",
-			"Edit(" + scope + ")", "Write(" + scope + ")",
-			"Bash(git:*)", "Bash(rg:*)", "Bash(ls:*)", "Bash(cat:*)"}
+		tools = "Read,Grep,Glob,Edit,Write,Bash"
 		deny = []string{"Bash(obs-cli:*)", "WebFetch", "WebSearch", "Task", "NotebookEdit"}
 	}
-	for _, p := range o.DenyPaths {
+	args = append(args, "--tools", tools)
+	// The pristine vault is off limits too: runs work on their copy only.
+	hidden := append([]string{o.Vault}, o.DenyPaths...)
+	if r, err := filepath.EvalSymlinks(o.Vault); err == nil {
+		hidden = append(hidden, r)
+	}
+	for _, p := range hidden {
 		abs := "/" + filepath.ToSlash(p) + "/**"
 		for _, tool := range []string{"Read", "Grep", "Glob", "Edit", "Write"} {
 			deny = append(deny, tool+"("+abs+")")
 		}
 		deny = append(deny, "Bash(*"+filepath.ToSlash(p)+"*)")
 	}
-	args = append(args, "--allowedTools")
-	args = append(args, allow...)
 	args = append(args, "--disallowedTools")
 	args = append(args, deny...)
 	return args
