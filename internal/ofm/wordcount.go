@@ -41,7 +41,7 @@ func isCJKWord(r rune) bool {
 
 // isWordChar reports whether r can be part of a multi-character word.
 func isWordChar(r rune) bool {
-	return !isCJKWord(r) && (r == '-' || r == '\'' || unicode.IsLetter(r) || unicode.Is(unicode.Nd, r) || unicode.IsMark(r))
+	return !isCJKWord(r) && (r == '-' || r == '\'' || unicode.IsLetter(r) || unicode.Is(unicode.Nd, r))
 }
 
 func countWords(b []byte) int {
