@@ -517,6 +517,8 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 		}
 	}
 
+	resp.SuspiciousTags = s.suspiciousTags(zones)
+
 	// UnregisteredGenerated over files in GeneratedZone.
 	if in.GeneratedZone != "" && inZones(in.GeneratedZone, zones) {
 		regPrefixes := make([]string, 0, len(in.Registered))
