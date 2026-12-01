@@ -252,7 +252,9 @@ func TestComparePropertyNamesIgnoresTypeNames(t *testing.T) {
 		[]api.PropertyInfo{{Name: "aliases", Count: 3, Types: []string{"list"}}, {Name: "kind", Count: 4, Types: []string{"text"}}, {Name: "draft", Count: 1, Types: []string{"boolean"}}})
 	c.finish()
 	s := statOf(t, c.res, CatPropNames, scopeMain)
-	if s.Total != 5 || s.Same != 1 || s.ByClass[ClassDifferentCount] != 1 || s.ByClass[ClassOnlyObsidianItem] != 2 || s.ByClass[ClassOnlySrvItem] != 1 {
+	// cssclasses has count 0 on the Obsidian side (registered by default, used by
+	// no note) and is skipped.
+	if s.Total != 4 || s.Same != 1 || s.ByClass[ClassDifferentCount] != 1 || s.ByClass[ClassOnlyObsidianItem] != 1 || s.ByClass[ClassOnlySrvItem] != 1 {
 		t.Errorf("property-names/main = %+v", s)
 	}
 	if it := findItem(t, c.res, CatPropNames, ClassDifferentCount, "Kind"); it.Obsidian != "5" || it.ObsSrv != "4" {
@@ -267,7 +269,7 @@ func TestComparePropertyNamesIgnoresTypeNames(t *testing.T) {
 			}
 		}
 	}
-	if !found || len(c.res.PropertyTypes) != 5 {
+	if !found || len(c.res.PropertyTypes) != 4 {
 		t.Errorf("property types: %+v", c.res.PropertyTypes)
 	}
 }

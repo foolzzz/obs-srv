@@ -119,6 +119,11 @@ func (c *comparer) compareAliases(obs []obsAlias, srv []api.AliasEntry) {
 func (c *comparer) comparePropertyNames(obs []obsProp, srv []api.PropertyInfo) {
 	o := map[string]obsProp{}
 	for _, p := range obs {
+		// Obsidian also lists properties it registers by default (such as
+		// cssclasses) with a count of 0; no note uses them, so skip them.
+		if p.Count == 0 {
+			continue
+		}
 		o[strings.ToLower(p.Name)] = p
 	}
 	s := map[string]api.PropertyInfo{}

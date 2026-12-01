@@ -133,7 +133,7 @@ func Parse(content []byte) Parsed {
 	p.Blocks = scanBlockIDs(body, p.BodyStart, code, lines)
 	p.Tasks = scanTasks(content, p.BodyStart, code, lines)
 
-	p.Aliases = frontmatterStrings(p.Frontmatter, false, "aliases", "alias")
+	p.Aliases = frontmatterAliases(p.Frontmatter)
 	tags := frontmatterStrings(p.Frontmatter, true, "tags", "tag")
 	var skip []span
 	for _, l := range p.Links {
@@ -484,6 +484,31 @@ func closesLater(line []byte, delim string) bool {
 // frontmatterStrings collects string values of the given keys (list or single
 // value), trimmed, empties dropped. With splitTags, single strings are split
 // on commas and whitespace and a leading '#' is removed.
+// frontmatterAliases returns the string aliases from "aliases" then "alias".
+// Like Obsidian, only string values count: numbers, booleans and other
+// non-string items are ignored (Obsidian 1.15.1 drops `aliases: [1063001]`).
+func frontmatterAliases(fm map[string]any) []string {
+	var out []string
+	add := func(v any) {
+		if s, ok := v.(string); ok {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	for _, k := range []string{"aliases", "alias"} {
+		switch v := fm[k].(type) {
+		case []any:
+			for _, it := range v {
+				add(it)
+			}
+		default:
+			add(v)
+		}
+	}
+	return out
+}
+
 func frontmatterStrings(fm map[string]any, splitTags bool, keys ...string) []string {
 	var out []string
 	add := func(s string) {
