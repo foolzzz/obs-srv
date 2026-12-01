@@ -12,8 +12,9 @@ The server listens on `127.0.0.1:${OBS_PORT:-8080}` only. The config file is bin
 
 ```bash
 cp deploy/config.example.yaml deploy/compose/config.yaml
-# replace the placeholder token hashes; generate one with:
+# replace the placeholder token hash; generate a token and hash with:
 #   docker run --rm obs-srv:local gen-token
+# (the README has a copy-pasteable sequence that writes the file for you)
 make compose-up
 ```
 
@@ -118,7 +119,7 @@ The binary is not isolated from other programs. Point `OBS_VAULT_DIR` at a direc
 ```bash
 make build
 cp deploy/config.example.yaml /tmp/obs-srv-config.yaml
-# replace the placeholder token hashes
+# replace the placeholder token hash
 export OBS_VAULT_DIR=/tmp/obs-srv-vault
 export OBS_CONFIG=/tmp/obs-srv-config.yaml
 export OBS_LISTEN=127.0.0.1:8080
