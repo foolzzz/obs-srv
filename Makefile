@@ -29,7 +29,7 @@ fmt-check:
 	@files=$$(gofmt -l .); if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi
 
 docker:
-	docker build -f deploy/docker/Dockerfile --build-arg VERSION=$(VERSION) -t obs-srv:local .
+	docker build -f deploy/docker/Dockerfile --build-arg VERSION=$(VERSION) -t "$${OBS_IMAGE:-obs-srv:local}" .
 
 compose-up:
 	$(COMPOSE) up -d --build

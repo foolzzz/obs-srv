@@ -1,14 +1,18 @@
 # In-cluster obs-srv configuration. secretGenerator turns this file into
 # Secret obs-srv-config, mounted at /etc/obs-srv/config.yaml.
-# Replace both token_sha256 values before you apply the base. The hashes
-# below are placeholders. They are not the hash of any real token.
+# Replace the token_sha256 value before you apply the base. The hash below is
+# a placeholder. It is not the hash of any real token.
 # Generate a token with `obs-srv gen-token` and store only the SHA-256.
 
+# One caller per client: give each agent CLI or service its own token, so a
+# leaked token can be removed on its own. The caller name is recorded as the
+# author of that client's git commits. To add a client, run gen-token again
+# and append another entry:
+#   - name: second-client
+#     token_sha256: "<sha256 printed by gen-token>"
 callers:
-  - name: gardener
+  - name: agent
     token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-  - name: cook
-    token_sha256: "1111111111111111111111111111111111111111111111111111111111111111"
 
 # Host header allow-list. Each entry is a host or host:port.
 # Probes send Host: obs-srv (see the StatefulSet). In-cluster clients that

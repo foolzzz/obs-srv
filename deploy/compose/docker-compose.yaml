@@ -8,7 +8,7 @@
 # obssrv_obs-srv-vault. Set COMPOSE_PROJECT_NAME to run a second stack.
 #
 # Copy deploy/config.example.yaml to deploy/compose/config.yaml and replace
-# the placeholder token hashes before `docker compose up`.
+# the placeholder token hash before `docker compose up`.
 #
 # A fresh named volume is owned by root. The image runs as uid 10001 and
 # must be able to write /vault. vault-init chowns the volume, then exits.

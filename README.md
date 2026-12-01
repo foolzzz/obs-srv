@@ -2,54 +2,237 @@
 
 obs-srv is a headless HTTP service for an Obsidian-compatible Markdown vault. It serves the vault over a JSON REST API and a streamable HTTP MCP endpoint, and ships the `obs-cli` client. Notes stay files in a git repository: the service indexes them, enforces zone write rules, and records API writes and settled out-of-band edits as commits.
 
-## Quick start
+This README takes you from a clean machine to an AI agent that reads and writes the vault. For what obs-srv does differently from Obsidian itself, see [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian).
 
-Build the image from the repository root. It contains `obs-srv`, `obs-cli`, and git, and runs as uid/gid 10001.
+## Prerequisites
+
+| Tool | Needed for |
+| --- | --- |
+| Docker with Compose v2 (`docker compose version`) | running the service |
+| `make`, `git` | every `make` target below |
+| `python3`, `curl` | `make vault-import` and the other vault targets |
+| Go 1.25 or newer (`go version`) | building `obs-cli` only. Not needed if you only call the REST or MCP API |
+
+## Quick start (Docker, local)
+
+Run everything from a clone of this repository.
 
 ```bash
-docker build -f deploy/docker/Dockerfile -t obs-srv:local .
+git clone https://github.com/foolzzz/obs-srv.git && cd obs-srv
 ```
 
-Generate a caller token. The command prints the bearer token and its SHA-256. The config file stores only the hash.
+### 1. Create a caller token
+
+A caller is one client of the service: each agent CLI or service gets its own caller and token, and the caller name becomes the git commit author of that client's writes. The config file stores only the token's SHA-256; the client keeps the token itself.
+
+`make docker` builds the image (`obs-srv:local`); the first build takes a few minutes. Then generate a token and write the config with its hash:
 
 ```bash
-docker run --rm obs-srv:local gen-token
+make docker
+out=$(docker run --rm obs-srv:local gen-token)
+OBS_TOKEN=$(printf '%s\n' "$out" | awk '/^token:/ {print $2}')
+SHA=$(printf '%s\n' "$out" | awk '/^sha256:/ {print $2}')
+cat > deploy/compose/config.yaml <<EOF
+callers:
+  - name: agent
+    token_sha256: "$SHA"
+allowed_hosts:
+  - localhost
+  - 127.0.0.1
+allowed_origins: []
+EOF
+echo "$OBS_TOKEN"
 ```
 
-Copy the example and replace both `token_sha256` values:
+The last line prints your token (43 characters). Save it now: it cannot be recovered from the hash, and it is what `OBS_TOKEN` means everywhere below. To keep it for obs-cli:
 
 ```bash
-cp deploy/config.example.yaml deploy/compose/config.yaml
+mkdir -p ~/.config/obs-cli && printf '%s' "$OBS_TOKEN" > ~/.config/obs-cli/agent.token && chmod 600 ~/.config/obs-cli/agent.token
 ```
 
-Start the service. The vault is a Docker named volume, `obs-srv-vault`, mounted at `/vault`. It is not a host directory, so other programs do not share it. The port is published on the loopback interface only. An empty volume becomes a new vault. A volume that already contains a git repository is used as it is. A volume of files without a repository is initialized and those files become the first commit.
+To add a caller later, run `gen-token` again, append another entry under `callers:` in `deploy/compose/config.yaml` (see [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including zones), and run `docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`.
+
+### 2. Start the service: pick ONE of these
+
+The vault lives in a Docker named volume (`obssrv_obs-srv-vault`), not in a host directory. The port is published on `127.0.0.1` only.
+
+**A. Start with an empty vault**
 
 ```bash
 make compose-up
 ```
 
-To load an existing tree (including `.git` and hidden directories) into an empty volume:
+This builds the image if needed (`up -d --build`) and starts the service. An empty volume becomes a new git repository.
+
+**B. Start from an existing vault (a directory of Markdown files, with or without `.git`)**
 
 ```bash
-make vault-import SRC=testdata/vault
+make vault-import SRC=/path/to/your/vault
 ```
 
-The compose file mounts `deploy/compose/config.yaml` read-only at `/etc/obs-srv/config.yaml` and passes `OBS_READONLY` (default `false`). Import, export, backup, and restore are described in [Deploying obs-srv](docs/deploy.md).
+This creates the volume, copies `SRC` in (hidden directories and `.git` included), starts the service itself, and waits until it is ready. Do not run `make compose-up` first: the volume would no longer be empty and the import is refused with `volume ... already has content; re-run with FORCE=1`. `FORCE=1` deletes whatever is in the volume and replaces it with `SRC`, so use it only when that is what you want. To try the service with sample notes, use `SRC=testdata/vault`.
 
-Check the service from the host. `OBS_URL` uses the published port, so the `Host` header is `127.0.0.1`, which the example config allows.
+Stop the service with `make compose-down`; the volume stays. Export, backup and restore: [Deploying obs-srv](docs/deploy.md).
+
+### 3. Install obs-cli
 
 ```bash
-make build
-OBS_URL="http://127.0.0.1:${OBS_PORT:-8080}" OBS_TOKEN='the-token-from-gen-token' ./bin/obs-cli status
+go install github.com/foolzzz/obs-srv/cmd/obs-cli@latest
+export PATH="$PATH:$(go env GOPATH)/bin"   # add this line to your shell profile too
+obs-cli --help
+which obs-cli
 ```
 
-Stop it with `make compose-down`. That leaves the volume in place.
+`--help` prints the command list and exits 0. `which obs-cli` must print the binary you just installed; if an older `obs-cli` earlier on PATH shadows it, put `$(go env GOPATH)/bin` first. Alternatively, from the clone run `make build` and put `bin/obs-cli` on your PATH (for example `cp bin/obs-cli /usr/local/bin/`). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
+
+### 4. Point obs-cli at the service
+
+Simplest, with environment variables (`OBS_TOKEN` is the token printed by `gen-token`, never the sha256):
+
+```bash
+export OBS_URL=http://127.0.0.1:8080     # use your OBS_PORT if you changed it
+export OBS_TOKEN='<the token>'
+```
+
+Or a config file, `~/.config/obs-cli/config.yaml`, which agents pick up without environment setup:
+
+```yaml
+default: local            # entry used when --vault is not given
+vaults:
+  local:                  # pick another entry with: obs-cli --vault NAME ...
+    url: http://127.0.0.1:8080
+    token_file: ~/.config/obs-cli/agent.token     # file with the token, chmod 600
+  # token_cmd runs through `sh -c` and prints the token, for example a macOS keychain item:
+  # work:
+  #   url: https://notes.example.com
+  #   token_cmd: security find-generic-password -s obs-srv -w
+```
+
+Each entry takes `url` plus one of `token` (plain text, discouraged), `token_file`, or `token_cmd`. Precedence: command-line flags, then `OBS_URL`/`OBS_TOKEN`, then the config file. `--vault NAME` selects a config entry and wins over the environment. Avoid `--token` (it shows in process lists).
+
+### 5. Verify
+
+```bash
+curl -s http://127.0.0.1:8080/readyz        # expect: {"status":"ok"}
+obs-cli status                              # expect: server version, note count, caller "agent"
+```
+
+Optional MCP check (expect an `initialize` result naming `obs-srv`):
+
+```bash
+curl -s http://127.0.0.1:8080/mcp \
+  -H "Authorization: Bearer $OBS_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}'
+```
+
+If a step fails, see [Troubleshooting](#troubleshooting).
+
+## Connect AI agents
+
+Give every client its own caller and token (for example `claude-code`, `codex`, `looper`), so each one is audited and revocable separately. The examples below use `$OBS_TOKEN` for the token of that client.
+
+### Option 1: the obs-cli skill
+
+Copy the folder [`skills/obs-cli`](skills/obs-cli/SKILL.md) into the agent's skills directory:
+
+| Agent | Directory |
+| --- | --- |
+| Claude Code | `~/.claude/skills/obs-cli/` |
+| Codex | `~/.codex/skills/obs-cli/` |
+| Agents that read the shared directory | `~/.agents/skills/obs-cli/` |
+
+```bash
+mkdir -p ~/.claude/skills && cp -R skills/obs-cli ~/.claude/skills/
+```
+
+The agent then runs `obs-cli`, so `obs-cli` must be on its PATH and configured (steps 3 and 4; the config file is the most reliable way, because it does not depend on the agent's environment).
+
+### Option 2: MCP
+
+The endpoint is streamable HTTP at `http://127.0.0.1:<port>/mcp` with the header `Authorization: Bearer <token>`.
+
+```bash
+# Claude Code (scope: local, user or project)
+claude mcp add --transport http obs http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer $OBS_TOKEN" --scope user
+
+# Codex (the variable must be set in the environment Codex runs in)
+codex mcp add obs --url http://127.0.0.1:8080/mcp --bearer-token-env-var OBS_TOKEN
+```
+
+Any other MCP client needs only the URL and that header. The tools:
+
+| Tool | What it does |
+| --- | --- |
+| `obs_status` | Version, note counts, read-only flag, current caller |
+| `obs_search` | Keyword search, or `mode: obsidian` for Obsidian search syntax |
+| `obs_grep` | RE2 regular-expression search over lines |
+| `obs_ls` | List files by glob with title, kind, summary |
+| `obs_read` | Read notes by path or link text; returns the sha256 needed for edits |
+| `obs_backlinks`, `obs_outlinks` | Links to a note, links from a note |
+| `obs_resolve` | Resolve a link text to a note and list candidates |
+| `obs_tags` | All tags with counts and notes |
+| `obs_lint` | Broken links, missing frontmatter, stale inbox, recent external commits |
+| `obs_apply` | Write, edit, append, prepend, mv, rm, property and task changes as one atomic commit |
+| `obs_outline` | Headings of a note |
+| `obs_aliases` | All frontmatter aliases |
+| `obs_orphans`, `obs_deadends` | Files nothing links to, notes that link to nothing |
+| `obs_folders` | Folders with file and note counts |
+| `obs_properties` | Frontmatter properties, counts and types |
+| `obs_tasks` | Checkbox tasks with path, line and status |
+| `obs_history` | Git history of a file |
+| `obs_history_read` | A file's content at a commit |
+| `obs_history_diff` | Diff of a file between two commits |
+| `obs_wordcount` | Word and character counts |
+| `obs_templates`, `obs_template_read` | List templates, read one with variables resolved |
+| `obs_daily` | Daily note path for a date and its template |
+| `obs_bases`, `obs_base_views`, `obs_base_query` | List `.base` files and their views, evaluate a view |
+
+## Using obs-cli
+
+Paths are relative to the vault root; use notes from your own vault. (With the sample vault from `testdata/vault` the notes live under `codex-mem/`, for example `codex-mem/cooking/sourdough.md`.)
+
+```bash
+obs-cli status                                        # server, note count, who you are
+obs-cli search sourdough starter                      # keyword search, best matches first
+obs-cli search --obsidian 'tag:#recipe path:cooking "hydration" -draft'   # Obsidian operators
+obs-cli read cooking/sourdough.md                     # header line carries sha256=<hash>
+obs-cli edit cooking/sourdough.md --sha <hash> --old '75% hydration' --new '78% hydration' -m "adjust hydration"
+obs-cli append cooking/shopping.md --text '- [ ] rye flour' -m "add to list"   # no sha needed
+obs-cli apply changes.json -m "new note plus index entry"    # several files, one atomic commit
+obs-cli backlinks cooking/sourdough.md                # who links here
+obs-cli tasks --todo                                  # open checkbox tasks
+obs-cli history cooking/sourdough.md                  # git log of the file
+```
+
+`apply` takes `{"ops":[{"op":"write","path":"a.md","sha256":"","content":"..."},{"op":"append","path":"index.md","text":"- [[a]]"}]}`. Every write needs `-m` (the commit message). A write to an existing file needs the sha256 from your last read. Add `--json` for machine-readable output. The full command list is `obs-cli --help`; `obs-cli <command> --help` shows one command. The complete agent-facing guide is [`skills/obs-cli/SKILL.md`](skills/obs-cli/SKILL.md).
+
+Exit codes: `0` ok, `1` other error, `2` usage or missing configuration, `3` conflict (the file changed since you read it, or it already exists: re-read, redo the change, retry), `4` not found.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `error: unauthorized` / HTTP 401 | Wrong token, or `OBS_TOKEN` holds the sha256 instead of the token, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block your address for a minute |
+| 403 `host not allowed` | The `Host` header is not in `allowed_hosts`. Add the host (with `:port` if it is not 80/443) to `deploy/compose/config.yaml` and restart |
+| `address already in use` on `compose-up` | Port 8080 is taken. Use another port: `OBS_PORT=8090 make compose-up`, and `OBS_URL=http://127.0.0.1:8090` for the client |
+| `volume ... already has content; re-run with FORCE=1` | The volume already holds a vault (you started the service or imported before). `FORCE=1 make vault-import SRC=...` replaces its content; leave it off to keep what is there |
+| obs-cli exit 3 | Conflict. Re-read the file, redo the edit on the new content, retry. Never retry with the old sha |
+| obs-cli exit 2, "no server configured" | Neither `OBS_URL`/`OBS_TOKEN` nor `~/.config/obs-cli/config.yaml` is set (step 4) |
+| Failures under 32+ parallel clients on macOS | Docker Desktop's port forwarding drops connections; it is not obs-srv. 1 to 8 clients are fine. See [docs/deploy.md](docs/deploy.md#macos-docker-desktop) |
+
+Logs: `docker compose -f deploy/compose/docker-compose.yaml logs obs-srv` (add `-f` to follow). Logs never contain note content or tokens.
+
+## Backup
+
+`make vault-backup` writes a git bundle of the committed history; `make vault-archive` writes a tar of the whole volume, including the `inbox/` and `generated/` files git does not track. Together they are a complete backup, and the archive alone also restores everything. Copy them off the machine. Details and restore steps: [Deploying obs-srv](docs/deploy.md#backup).
 
 ## Kubernetes
 
 The manifests set no namespace. They land in the namespace you pass to `kubectl`.
 
-Edit `deploy/k8s/base/config.yaml` first: replace the placeholder hashes, and uncomment the `obs-srv.<namespace>.svc` names for the namespace you use. Then render or apply the base:
+Edit `deploy/k8s/base/config.yaml` first: replace the placeholder hash, and uncomment the `obs-srv.<namespace>.svc` names for the namespace you use. Then render or apply the base:
 
 ```bash
 kubectl kustomize deploy/k8s/base

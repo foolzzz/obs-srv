@@ -74,6 +74,10 @@ func run(ctx context.Context, e *env, args []string) int {
 	gfs.SetOutput(io.Discard)
 	g.register(gfs)
 	rest, err := parseInterspersed(gfs, args, true)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(e.stdout, topUsage())
+		return exitOK
+	}
 	if err != nil {
 		return e.fail(err)
 	}

@@ -16,9 +16,18 @@ obs-cli status
 ```
 
 Prints the server version, note count and the caller name. If it fails with
-exit code 2, connection settings are missing: set `OBS_URL` and `OBS_TOKEN`, or
-configure `~/.config/obs-cli/config.yaml` (use `--vault <name>` to pick an
-entry). Do not pass `--token` on the command line.
+exit code 2, connection settings are missing. Configure one of:
+
+- Environment: `OBS_URL` (for example `http://127.0.0.1:8080`) and `OBS_TOKEN`.
+  `OBS_TOKEN` is the bearer token printed by `obs-srv gen-token` (the `token:`
+  line), never the sha256 hash.
+- Config file `~/.config/obs-cli/config.yaml`: `default: <entry>` and
+  `vaults: {<entry>: {url, token_file | token_cmd | token}}`. `token_file` is a
+  chmod 600 file holding the token; `token_cmd` is a shell command that prints it.
+  Use `--vault <entry>` to pick an entry.
+
+Precedence: flags, then environment, then the config file. Do not pass `--token`
+on the command line. Setup steps: the README in the obs-srv repository.
 
 ## Find notes
 

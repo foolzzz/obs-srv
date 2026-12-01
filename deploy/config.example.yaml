@@ -1,14 +1,19 @@
 # Example obs-srv configuration.
-# Copy to deploy/compose/config.yaml and replace both token_sha256 values.
+# Copy to deploy/compose/config.yaml and replace the token_sha256 value.
 # Generate a token with `obs-srv gen-token` (or `docker run --rm obs-srv:local gen-token`).
-# The command prints the bearer token and its SHA-256. Store only the hash.
-# The hashes below are placeholders. They are not the hash of any real token.
+# The command prints the bearer token and its SHA-256. Store only the hash here;
+# the client (obs-cli, an MCP client) sends the token itself.
+# The hash below is a placeholder. It is not the hash of any real token.
 
+# One caller per client: give each agent CLI or service its own token, so a
+# leaked token can be removed on its own. The caller name is recorded as the
+# author of that client's git commits. To add a client, run gen-token again
+# and append another entry:
+#   - name: second-client
+#     token_sha256: "<sha256 printed by gen-token>"
 callers:
-  - name: gardener
+  - name: agent
     token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-  - name: cook
-    token_sha256: "1111111111111111111111111111111111111111111111111111111111111111"
 
 # Host header allow-list. Each entry is a host or host:port.
 allowed_hosts:
