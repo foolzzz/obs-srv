@@ -8,3 +8,6 @@
 # Local compose config (holds token hashes)
 /deploy/compose/config.yaml
 /tools/compare/compare
+/compare
+/obs-srv
+/obs-cli
