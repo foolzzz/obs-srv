@@ -21,7 +21,8 @@ func (s *Service) zoneFilter(requested []string, allIfEmpty bool) (map[string]bo
 	return s.Zones.Filter(requested)
 }
 
-// Search ranks notes by query terms.
+// Search finds notes: keyword mode ranks them by query terms, obsidian mode
+// evaluates Obsidian search syntax and sorts by path.
 func (s *Service) Search(ctx context.Context, req api.SearchRequest) (api.SearchResponse, error) {
 	_, snap, err := s.begin(ctx)
 	if err != nil {
@@ -34,7 +35,16 @@ func (s *Service) Search(ctx context.Context, req api.SearchRequest) (api.Search
 	if err != nil {
 		return api.SearchResponse{}, err
 	}
-	resp := snap.Search(req, zones)
+	var resp api.SearchResponse
+	if req.Mode == api.SearchObsidian {
+		q, err := parseObsidianQuery(req.Query)
+		if err != nil {
+			return api.SearchResponse{}, err
+		}
+		resp = snap.SearchObsidian(q, req, zones)
+	} else {
+		resp = snap.Search(req, zones)
+	}
 	if resp.Hits == nil {
 		resp.Hits = []api.SearchHit{}
 	}
