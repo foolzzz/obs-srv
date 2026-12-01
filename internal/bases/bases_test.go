@@ -62,9 +62,13 @@ views:
 		t.Fatal(err)
 	}
 	row := func(path string, kv ...string) Row {
-		m := map[string]string{}
+		m := map[string]any{}
 		for i := 0; i < len(kv); i += 2 {
-			m[kv[i]] = kv[i+1]
+			if kv[i+1] == "<nil>" {
+				m[kv[i]] = nil
+			} else {
+				m[kv[i]] = kv[i+1]
+			}
 		}
 		return Row{Path: path, Values: m}
 	}
@@ -75,7 +79,7 @@ views:
 	}{
 		{"All", []string{"file name", "Status", "price", "double"}, []Row{
 			// A string sorts after numbers, so it leads in descending order.
-			row("garden/Zed.md", "file name", "Zed", "Status", "", "price", "n/a", "double", ""),
+			row("garden/Zed.md", "file name", "Zed", "Status", "<nil>", "price", "n/a", "double", "<nil>"),
 			row("garden/b.md", "file name", "b", "Status", "todo", "price", "10", "double", "20"),
 			row("garden/a.md", "file name", "a", "Status", "done", "price", "3", "double", "6"),
 			row("garden/sub/c.md", "file name", "c", "Status", "todo", "price", "1.5", "double", "3"),
@@ -134,7 +138,7 @@ func filterNames(t *testing.T, filter string) []string {
 	}
 	var out []string
 	for _, r := range res.Rows {
-		out = append(out, r.Values["file name"])
+		out = append(out, r.Values["file name"].(string))
 	}
 	return out
 }
@@ -285,7 +289,7 @@ func TestSortOrdersNumbersNumericallyStringsCaselessAndTiesByPath(t *testing.T) 
 			}
 			var got []string
 			for _, r := range res.Rows {
-				got = append(got, r.Values["file name"])
+				got = append(got, r.Values["file name"].(string))
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)
@@ -354,7 +358,7 @@ views:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Title", "State", "Cost", "due", "x", "path", "modified time"}
+	want := []string{"Title", "State", "Cost", "due", "x", "file path", "modified time"}
 	if !reflect.DeepEqual(res.Columns, want) {
 		t.Fatalf("columns = %v, want %v", res.Columns, want)
 	}
@@ -411,5 +415,37 @@ func TestParseToleratesUnsupportedViewKeys(t *testing.T) {
 	}
 	if res, err := b.Query("V", testFiles(), testNow); err != nil || len(res.Rows) != 6 {
 		t.Fatalf("rows = %v, err = %v", res, err)
+	}
+}
+
+func TestQueryRendersBuiltInPropertiesAndMissingValues(t *testing.T) {
+	files := []*File{
+		{Path: "probe/bases/d.md", Size: 106, MTime: testNow,
+			Frontmatter: map[string]any{"status": "todo", "price": 7, "due": time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), "flag": true, "list": []any{"x", "y"}, "tags": []any{"game", "game/board"}},
+			Tags:        []string{"inline", "game", "game/board"}},
+		{Path: "probe/bases/a.md", Size: 50, MTime: testNow,
+			Frontmatter: map[string]any{"status": "done", "price": 3, "tags": []any{"book", "fiction"}},
+			Tags:        []string{"book", "fiction"}},
+	}
+	b, err := Parse([]byte("views:\n  - type: table\n    name: V\n    order: [file.name, file.basename, file.path, file.folder, file.ext, file.size, file.tags, tags, due, flag, list, missing]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := b.Query("V", files, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCols := []string{"file name", "file base name", "file path", "folder", "file extension", "file size", "file tags", "tags", "due", "flag", "list", "missing"}
+	if !reflect.DeepEqual(res.Columns, wantCols) {
+		t.Fatalf("columns = %v", res.Columns)
+	}
+	want := []Row{
+		{Path: "probe/bases/a.md", Values: map[string]any{"file name": "a", "file base name": "a", "file path": "probe/bases/a.md", "folder": "probe/bases", "file extension": "md", "file size": "50",
+			"file tags": "#book, #fiction", "tags": "#book, #fiction", "due": nil, "flag": nil, "list": nil, "missing": nil}},
+		{Path: "probe/bases/d.md", Values: map[string]any{"file name": "d", "file base name": "d", "file path": "probe/bases/d.md", "folder": "probe/bases", "file extension": "md", "file size": "106",
+			"file tags": "#inline, #game, #game/board", "tags": "#game, #game/board", "due": "2026-12-24", "flag": "true", "list": "x, y", "missing": nil}},
+	}
+	if !reflect.DeepEqual(res.Rows, want) {
+		t.Fatalf("rows = %+v\nwant   %+v", res.Rows, want)
 	}
 }

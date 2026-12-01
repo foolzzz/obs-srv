@@ -9,5 +9,11 @@
 // regular expressions, arrow functions) is rejected with a message naming the
 // construct, so a result is never silently different from what the base says.
 //
+// Cells are strings as in Obsidian's base:query: shortest-form numbers,
+// true/false, dates as YYYY-MM-DD, lists joined with ", ", tags with a leading
+// '#'; a missing value is null. file.tags lists inline tags before frontmatter
+// tags. file.ctime falls back to the modification time because the index
+// keeps no creation time.
+//
 // "not" follows Obsidian: it holds when none of its filters hold.
 package bases

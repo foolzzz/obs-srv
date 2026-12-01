@@ -10,7 +10,7 @@ import (
 // Row is one result row; Values holds the rendered text per column.
 type Row struct {
 	Path   string
-	Values map[string]string
+	Values map[string]any // rendered text per column; nil for a missing value
 }
 
 // Result is the outcome of querying one view.
@@ -132,9 +132,9 @@ func (p propRef) value(c *evalCtx) any { return c.member(nsVal(p.ns), p.name) }
 
 // defaultNames are the column titles of built-in file properties.
 var defaultNames = map[string]string{
-	"name": "file name", "basename": "file name", "path": "path", "folder": "folder",
-	"ext": "extension", "size": "size", "mtime": "modified time", "ctime": "created time",
-	"tags": "tags", "links": "links",
+	"name": "file name", "basename": "file base name", "path": "file path", "folder": "folder",
+	"ext": "file extension", "size": "file size", "mtime": "modified time", "ctime": "created time",
+	"tags": "file tags", "links": "file links",
 }
 
 func (q *query) displayName(p propRef) string {
@@ -234,9 +234,9 @@ func (b *Base) Query(viewName string, files []*File, now time.Time) (*Result, er
 	res.Rows = make([]Row, len(rows))
 	for i, r := range rows {
 		c := ctxs[r.file]
-		vals := make(map[string]string, len(cols))
+		vals := make(map[string]any, len(cols))
 		for j, p := range cols {
-			vals[res.Columns[j]] = render(p.value(c))
+			vals[res.Columns[j]] = cellValue(p, p.value(c))
 		}
 		if c.err != nil {
 			return nil, fmt.Errorf("view %q, file %q: %w", v.name, r.file.Path, c.err)
@@ -262,4 +262,23 @@ func compareKeys(a, b any, desc bool) int {
 		return -c
 	}
 	return c
+}
+
+// cellValue renders one cell. A missing value is nil (JSON null). The
+// frontmatter tags property shows its tags with a leading '#', like Obsidian.
+func cellValue(p propRef, v any) any {
+	if v == nil {
+		return nil
+	}
+	if l, ok := v.([]any); ok && p.ns == "note" && p.name == "tags" {
+		tagged := make([]any, len(l))
+		for i, e := range l {
+			if s, ok := e.(string); ok {
+				e = "#" + strings.TrimPrefix(s, "#")
+			}
+			tagged[i] = e
+		}
+		v = tagged
+	}
+	return render(v)
 }
