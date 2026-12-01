@@ -28,6 +28,8 @@ type Metrics struct {
 	IsError     bool           `json:"is_error"`
 	Subtype     string         `json:"subtype,omitempty"`
 	SawResult   bool           `json:"-"`
+	// BashCommands holds every command string passed to the Bash tool, in order.
+	BashCommands []string `json:"-"`
 }
 
 type streamEvent struct {
@@ -52,9 +54,12 @@ type streamEvent struct {
 }
 
 type contentBlock struct {
-	Type    string          `json:"type"`
-	Name    string          `json:"name"`
-	Text    string          `json:"text"`
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	Text  string `json:"text"`
+	Input struct {
+		Command string `json:"command"`
+	} `json:"input"`
 	Content json.RawMessage `json:"content"` // tool_result: string or []{type,text}
 }
 
@@ -80,6 +85,9 @@ func ParseStream(r io.Reader) (*Metrics, error) {
 						case "tool_use":
 							m.ToolCalls++
 							m.ToolsByName[b.Name]++
+							if b.Name == "Bash" {
+								m.BashCommands = append(m.BashCommands, b.Input.Command)
+							}
 						case "text":
 							lastText = b.Text
 						}

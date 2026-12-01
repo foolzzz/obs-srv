@@ -17,7 +17,8 @@ func writeFakeClaude(t *testing.T, body string) (bin, argsFile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\npwd >> '" + argsFile + "'\n" + body + "\ncat '" + fixture + "'\n"
+	// obs-cli in the fixture becomes git so that files-mode runs stay pure.
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\npwd >> '" + argsFile + "'\n" + body + "\nsed 's/obs-cli /git /' '" + fixture + "'\n"
 	bin = filepath.Join(dir, "claude")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
