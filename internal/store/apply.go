@@ -121,7 +121,7 @@ func validate(s *Store, req api.ApplyRequest) (clean []api.Op, err error) {
 			return err
 		}
 		switch op.Op {
-		case api.OpWrite, api.OpEdit, api.OpAppend, api.OpMove, api.OpRemove, api.OpPropSet, api.OpPropRemove, api.OpTask:
+		case api.OpWrite, api.OpEdit, api.OpAppend, api.OpPrepend, api.OpMove, api.OpRemove, api.OpPropSet, api.OpPropRemove, api.OpTask:
 		default:
 			return nil, wrap(api.Errorf(api.CodeBadRequest, "unknown op %q", op.Op))
 		}
@@ -142,7 +142,7 @@ func validate(s *Store, req api.ApplyRequest) (clean []api.Op, err error) {
 				return nil, wrap(api.Errorf(api.CodeBadRequest, "content exceeds %d bytes", s.opts.MaxFileBytes))
 			}
 			fallthrough
-		case api.OpEdit, api.OpAppend:
+		case api.OpEdit, api.OpAppend, api.OpPrepend:
 			if err := writable(p); err != nil {
 				return nil, wrap(err)
 			}
@@ -377,6 +377,8 @@ func (b *batch) apply(op api.Op, rewritten map[string]bool) error {
 		return b.opEdit(op)
 	case api.OpAppend:
 		return b.opAppend(op)
+	case api.OpPrepend:
+		return b.opPrepend(op)
 	case api.OpMove:
 		return b.opMove(op, rewritten)
 	case api.OpRemove:
@@ -479,6 +481,24 @@ func (b *batch) opAppend(op api.Op) error {
 		}
 		st.content = []byte(res)
 	}
+	st.edited = true
+	return nil
+}
+
+func (b *batch) opPrepend(op api.Op) error {
+	st, err := b.load(op.Path)
+	if err != nil {
+		return err
+	}
+	if !st.exists {
+		return api.Errorf(api.CodeNotFound, "file does not exist")
+	}
+	res, ok := prependText(string(st.content), op.Heading, op.Text)
+	if !ok {
+		return api.Errorf(api.CodeNotFound, "heading %q not found", op.Heading)
+	}
+	st.touched = true
+	st.content = []byte(res)
 	st.edited = true
 	return nil
 }

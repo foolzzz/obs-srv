@@ -82,6 +82,7 @@ type Deps struct {
 	Version        string
 	ExternalAuthor string
 	Now            func() time.Time // default time.Now
+	Location       *time.Location   // zone for "today" in daily notes and template dates; default time.Local
 	LastScan       func() time.Time // optional; default is the snapshot's BuiltAt
 	Metrics        *metrics.Metrics // optional
 	Logger         *slog.Logger     // optional
@@ -100,6 +101,9 @@ func New(d Deps) *Service {
 	}
 	if d.MaxReadBytes <= 0 {
 		d.MaxReadBytes = 256 << 10
+	}
+	if d.Location == nil {
+		d.Location = time.Local
 	}
 	if d.ExternalAuthor == "" {
 		d.ExternalAuthor = "external"
