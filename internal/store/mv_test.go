@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -233,5 +234,37 @@ func TestApplyMoveAfterEditingBacklinkSourceInSameBatchIsConflict(t *testing.T) 
 	wantCode(t, err, api.CodeConflict)
 	if e.read("codex-mem/ref.md") != "[[old]]\n" || !e.exists("codex-mem/old.md") {
 		t.Fatal("state changed on failure")
+	}
+}
+
+func TestApplyMoveRewritesLinksUsingRealIndex(t *testing.T) {
+	e := newEnv(t, map[string]string{
+		"codex-mem/garden/old.md": "# Old\n## Water\nsee [[codex-mem/garden/old#Water]]\n",
+		"codex-mem/ref.md":        "---\ntitle: x\n---\n[[old|alias]] and ![[old#Water]]\n\n| a |\n|---|\n| [[old\\|cell]] |\n\n```\n[[old]]\n```\n",
+		"codex-mem/other/old.md":  "different note, ambiguous name\n",
+	})
+	ix := index.New(e.root, e.zones)
+	if err := ix.Rebuild(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.st.snap = ix.Current
+	// Two notes are called "old": link [[old]] is ambiguous, so use the unambiguous path form in a fresh file.
+	e.mustApply("bob", "add path link", api.Op{Op: api.OpWrite, Path: "codex-mem/pl.md", SHA256: ptr(""), Content: "[[codex-mem/garden/old]]\n"})
+	if err := ix.Rebuild(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	refBefore := e.read("codex-mem/ref.md")
+	r := e.mustApply("bob", "rename", mvOp(e, "codex-mem/garden/old.md", "codex-mem/garden/young.md"))
+	if got := e.read("codex-mem/pl.md"); got != "[[young]]\n" {
+		t.Fatalf("pl.md = %q", got)
+	}
+	if e.read("codex-mem/ref.md") != refBefore {
+		t.Fatal("ambiguous links must not be rewritten")
+	}
+	if got := e.read("codex-mem/garden/young.md"); got != "# Old\n## Water\nsee [[young#Water]]\n" {
+		t.Fatalf("young.md = %q", got)
+	}
+	if strings.Join(r.Rewritten, ",") != "codex-mem/garden/young.md,codex-mem/pl.md" {
+		t.Fatalf("rewritten = %v", r.Rewritten)
 	}
 }
