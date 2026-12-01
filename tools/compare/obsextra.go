@@ -74,7 +74,7 @@ func looksLikePath(s string) bool {
 	return strings.HasSuffix(strings.ToLower(s), ".md") || strings.Contains(s, "/")
 }
 
-// parseAliasesVerbose parses "alias<TAB>path" lines. An alias may contain
+// parseAliasesVerbose parses "alias<TAB>path1, path2" lines. An alias may contain
 // spaces. A line without a TAB is taken as an alias whose path is printed on a
 // later line; when the next TAB-less line looks like a path the two are
 // joined. Lines that cannot be placed are returned as unparsed.
@@ -99,7 +99,13 @@ func parseAliasesVerbose(out string) (pairs []obsAlias, unparsed []string) {
 				continue
 			}
 			flush()
-			pairs = append(pairs, obsAlias{Alias: alias, Path: path})
+			// Several notes carrying the same alias share one line:
+			// "alias<TAB>path1, path2".
+			for _, pp := range strings.Split(path, ", ") {
+				if pp = strings.TrimSpace(pp); pp != "" {
+					pairs = append(pairs, obsAlias{Alias: alias, Path: pp})
+				}
+			}
 			continue
 		}
 		line = strings.TrimSpace(line)
