@@ -228,13 +228,25 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestHelpExitsZero(t *testing.T) {
-	r := runCLI(t, t.TempDir(), nil, "", "help")
-	if r.code != exitOK || !strings.Contains(r.stdout, "search") {
-		t.Fatalf("exit %d stdout %q", r.code, r.stdout)
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"help command", []string{"help"}, "search"},
+		{"long flag", []string{"--help"}, "usage: obs-cli"},
+		{"short flag", []string{"-h"}, "usage: obs-cli"},
+		{"global flag before help", []string{"--json", "--help"}, "usage: obs-cli"},
+		{"subcommand short flag", []string{"search", "-h"}, "usage: obs-cli search"},
+		{"subcommand long flag", []string{"search", "--help"}, "usage: obs-cli search"},
 	}
-	r = runCLI(t, t.TempDir(), nil, "", "search", "-h")
-	if r.code != exitOK || !strings.Contains(r.stdout, "usage: obs-cli search") {
-		t.Fatalf("exit %d stdout %q", r.code, r.stdout)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := runCLI(t, t.TempDir(), nil, "", tt.args...)
+			if r.code != exitOK || !strings.Contains(r.stdout, tt.want) || r.stderr != "" {
+				t.Fatalf("exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+			}
+		})
 	}
 }
 
