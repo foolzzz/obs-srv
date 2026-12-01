@@ -80,9 +80,10 @@ Stop the service with `make compose-down`; the volume stays. Export, backup and 
 go install github.com/foolzzz/obs-srv/cmd/obs-cli@latest
 export PATH="$PATH:$(go env GOPATH)/bin"   # add this line to your shell profile too
 obs-cli --help
+which obs-cli
 ```
 
-`--help` prints the command list and exits 0. Alternatively, from the clone run `make build` and put `bin/obs-cli` on your PATH (for example `cp bin/obs-cli /usr/local/bin/`). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
+`--help` prints the command list and exits 0. `which obs-cli` must print the binary you just installed; if an older `obs-cli` earlier on PATH shadows it, put `$(go env GOPATH)/bin` first. Alternatively, from the clone run `make build` and put `bin/obs-cli` on your PATH (for example `cp bin/obs-cli /usr/local/bin/`). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
 
 ### 4. Point obs-cli at the service
 
@@ -112,7 +113,7 @@ Each entry takes `url` plus one of `token` (plain text, discouraged), `token_fil
 ### 5. Verify
 
 ```bash
-curl -s http://127.0.0.1:8080/readyz        # expect: ok (HTTP 200)
+curl -s http://127.0.0.1:8080/readyz        # expect: {"status":"ok"}
 obs-cli status                              # expect: server version, note count, caller "agent"
 ```
 
@@ -189,6 +190,8 @@ Any other MCP client needs only the URL and that header. The tools:
 | `obs_bases`, `obs_base_views`, `obs_base_query` | List `.base` files and their views, evaluate a view |
 
 ## Using obs-cli
+
+Paths are relative to the vault root; use notes from your own vault. (With the sample vault from `testdata/vault` the notes live under `codex-mem/`, for example `codex-mem/cooking/sourdough.md`.)
 
 ```bash
 obs-cli status                                        # server, note count, who you are
