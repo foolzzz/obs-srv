@@ -5,7 +5,14 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -18,19 +25,89 @@ type Git struct {
 // New returns a Git for root.
 func New(root string) *Git { return &Git{Root: root, Bin: "git"} }
 
-// Run executes `git -C Root args...` and returns stdout.
+// readOnlyCmds are subcommands that never need the index lock; running them
+// with GIT_OPTIONAL_LOCKS=0 keeps them from racing with a concurrent writer.
+var readOnlyCmds = map[string]bool{
+	"status": true, "log": true, "show": true, "rev-parse": true,
+	"diff": true, "ls-files": true, "cat-file": true,
+}
+
+// Run executes `git -C Root args...` and returns trimmed stdout.
 func (g *Git) Run(ctx context.Context, args ...string) (string, error) {
-	panic("gitx.Run: not implemented")
+	out, err := g.run(ctx, nil, nil, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// run executes git and returns raw stdout. extraEnv is appended to the
+// environment; stdin may be nil.
+func (g *Git) run(ctx context.Context, stdin []byte, extraEnv []string, args ...string) ([]byte, error) {
+	bin := g.Bin
+	if bin == "" {
+		bin = "git"
+	}
+	full := append([]string{
+		"-C", g.Root,
+		"-c", "safe.directory=*",
+		"-c", "core.quotepath=off",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "commit.gpgsign=false",
+	}, args...)
+	cmd := exec.CommandContext(ctx, bin, full...)
+	env := append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "LC_ALL=C", "GIT_LITERAL_PATHSPECS=1")
+	if len(args) > 0 && readOnlyCmds[args[0]] {
+		env = append(env, "GIT_OPTIONAL_LOCKS=0")
+	}
+	cmd.Env = append(env, extraEnv...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), cerr)
+		}
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
 }
 
 // IsRepo reports whether Root is (inside) a git work tree.
 func (g *Git) IsRepo(ctx context.Context) (bool, error) {
-	panic("gitx.IsRepo: not implemented")
+	if st, err := os.Stat(g.Root); err != nil || !st.IsDir() {
+		return false, nil
+	}
+	out, err := g.run(ctx, nil, nil, "rev-parse", "--is-inside-work-tree")
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, err
+		}
+		// "not a git repository" is a plain negative answer.
+		return false, nil
+	}
+	return strings.TrimSpace(string(out)) == "true", nil
 }
 
 // Head returns the current HEAD commit hash ("" for an unborn branch).
 func (g *Git) Head(ctx context.Context) (string, error) {
-	panic("gitx.Head: not implemented")
+	out, err := g.run(ctx, nil, nil, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
+		// --verify --quiet exits 1 without output when HEAD does not exist.
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // StatusEntry is one line of `git status --porcelain=v1 -z`.
@@ -42,20 +119,135 @@ type StatusEntry struct {
 
 // Status returns modified, deleted and untracked (non-ignored) paths.
 func (g *Git) Status(ctx context.Context) ([]StatusEntry, error) {
-	panic("gitx.Status: not implemented")
+	out, err := g.run(ctx, nil, nil, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	return parseStatus(out), nil
+}
+
+func parseStatus(out []byte) []StatusEntry {
+	var entries []StatusEntry
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if len(f) < 4 {
+			continue
+		}
+		e := StatusEntry{XY: f[:2], Path: f[3:]}
+		if e.XY[0] == 'R' || e.XY[0] == 'C' || e.XY[1] == 'R' || e.XY[1] == 'C' {
+			if i+1 < len(fields) {
+				i++
+				e.Orig = fields[i]
+			}
+		}
+		entries = append(entries, e)
+	}
+	return entries
 }
 
 // Commit stages exactly the given paths (additions, modifications and
 // deletions) and commits them with the given author name and message.
-// The author email is "<name>@obs-srv.local". Returns the new commit hash.
-// It never stages anything outside paths.
+// The author email is "<name>@obs-srv.local". Returns the new commit hash,
+// or "" if the paths contain no change. It never stages or commits anything
+// outside paths.
 func (g *Git) Commit(ctx context.Context, paths []string, author, message string) (string, error) {
-	panic("gitx.Commit: not implemented")
+	if len(paths) == 0 {
+		return "", nil
+	}
+	// Paths go through stdin so large batches cannot exceed the argument limit.
+	var spec bytes.Buffer
+	for _, p := range paths {
+		spec.WriteString(p)
+		spec.WriteByte(0)
+	}
+	if _, err := g.run(ctx, spec.Bytes(), nil, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		return "", err
+	}
+	// diff has no pathspec-from-file, so list everything staged and intersect.
+	staged, err := g.run(ctx, nil, nil, "diff", "--cached", "--name-only", "--no-renames", "-z")
+	if err != nil {
+		return "", err
+	}
+	want := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		want[p] = true
+	}
+	changed := false
+	for f := range strings.SplitSeq(string(staged), "\x00") {
+		if want[f] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return "", nil
+	}
+	name := sanitizeName(author)
+	env := []string{
+		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
+		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
+	}
+	if _, err := g.run(ctx, spec.Bytes(), env, "commit", "-q", "-m", message, "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		// Do not leave our paths staged: the caller is about to restore the files.
+		_, _ = g.run(context.WithoutCancel(ctx), spec.Bytes(), nil, "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul")
+		return "", err
+	}
+	return g.Head(ctx)
+}
+
+func sanitizeName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '<' || r == '>' || r == '\n' || r == '\r' || r == 0 {
+			return -1
+		}
+		return r
+	}, s)
+	if s = strings.TrimSpace(s); s == "" {
+		return "unknown"
+	}
+	return s
+}
+
+func sanitizeEmailLocal(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return '-'
+	}, s)
+	if strings.Trim(s, "-") == "" {
+		return "unknown"
+	}
+	return s
 }
 
 // ShowHead returns the content of path at HEAD (ok=false if absent at HEAD).
 func (g *Git) ShowHead(ctx context.Context, path string) (content []byte, ok bool, err error) {
-	panic("gitx.ShowHead: not implemented")
+	head, err := g.Head(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if head == "" {
+		return nil, false, nil
+	}
+	// cat-file -e distinguishes "absent" from real failures without parsing stderr.
+	if _, err := g.run(ctx, nil, nil, "cat-file", "-e", "HEAD:"+path); err != nil {
+		if ctx.Err() != nil {
+			return nil, false, err
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	out, err := g.run(ctx, nil, nil, "show", "HEAD:"+path)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 // LogEntry is one commit from Log.
@@ -66,7 +258,37 @@ type LogEntry struct {
 	Subject string
 }
 
-// Log returns commits since `since`, optionally filtered by author name.
+// Log returns commits since `since`, optionally filtered by exact author name.
 func (g *Git) Log(ctx context.Context, since time.Time, author string) ([]LogEntry, error) {
-	panic("gitx.Log: not implemented")
+	head, err := g.Head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if head == "" {
+		return nil, nil
+	}
+	args := []string{"log", "--since=" + since.Format(time.RFC3339), "--format=%H%x1f%an%x1f%aI%x1f%s"}
+	if author != "" {
+		args = append(args, "--extended-regexp", "--author=^"+regexp.QuoteMeta(author)+" <")
+	}
+	out, err := g.run(ctx, nil, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	var entries []LogEntry
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x1f", 4)
+		if len(parts) != 4 {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, parts[2])
+		if err != nil {
+			return nil, fmt.Errorf("git log: bad date %q: %w", parts[2], err)
+		}
+		entries = append(entries, LogEntry{Hash: parts[0], Author: parts[1], Time: t, Subject: parts[3]})
+	}
+	return entries, nil
 }
