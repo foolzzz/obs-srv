@@ -593,6 +593,177 @@ func TestIndexMissingRootIsAnError(t *testing.T) {
 	}
 }
 
+func TestIndexRefreshHandlesAddModifyDeleteMove(t *testing.T) {
+	root := t.TempDir()
+	copyDir(t, sampleVault, root)
+	ctx := context.Background()
+	ix := newTestIndex(t, root)
+	first := ix.Current()
+
+	write := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("mine/journal.md", "# Journal\nnew text [[Fresh Note]]\n")                   // modify
+	write("Fresh Note.md", "# Fresh\n")                                                // add
+	write("mine/moved/pests2.md", "# moved\n")                                         // move target
+	if err := os.Remove(filepath.Join(root, "codex-mem/topic/pests.md")); err != nil { // delete / move source
+		t.Fatal(err)
+	}
+	write("mine/hidden/.secret.md", "# hidden\n")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(root), "escape.md"), []byte("# outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(filepath.Dir(root), "escape.md")) })
+
+	tests := []struct {
+		name  string
+		paths []string
+		want  []string
+	}{
+		{"nothing named, nothing changes", nil, nil},
+		{"unchanged file", []string{"mine/gone-already.md", "../escape.md", ""}, nil},
+		{"hidden path is ignored", []string{"mine/hidden/.secret.md", ".obsidian/app.json"}, nil},
+		{"all kinds at once", []string{"mine/journal.md", "Fresh Note.md", "mine/moved/pests2.md", "codex-mem/topic/pests.md", "Fresh Note.md"},
+			[]string{"Fresh Note.md", "codex-mem/topic/pests.md", "mine/journal.md", "mine/moved/pests2.md"}},
+		{"already refreshed", []string{"mine/journal.md", "Fresh Note.md"}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			before := ix.Current()
+			changed, err := ix.Refresh(ctx, tc.paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(changed, tc.want) {
+				t.Fatalf("changed = %v, want %v", changed, tc.want)
+			}
+			if (ix.Current() != before) != (tc.want != nil) {
+				t.Fatalf("snapshot swapped = %v with changes %v", ix.Current() != before, tc.want)
+			}
+		})
+	}
+
+	snap := ix.Current()
+	if _, ok := snap.Notes["codex-mem/topic/pests.md"]; ok {
+		t.Error("deleted note still present")
+	}
+	if _, ok := snap.Notes["mine/moved/pests2.md"]; !ok {
+		t.Error("moved note missing")
+	}
+	if _, ok := snap.Notes["mine/hidden/.secret.md"]; ok {
+		t.Error("hidden file indexed")
+	}
+	if r := snap.Out["mine/journal.md"][0].Resolution; r.Kind != Resolved || r.Path != "Fresh Note.md" {
+		t.Errorf("journal link = %+v", r)
+	}
+	if _, ok := first.Notes["codex-mem/topic/pests.md"]; !ok {
+		t.Error("previous snapshot was mutated")
+	}
+
+	// The cache is consistent: a full Scan finds nothing left to do, and a
+	// from-scratch index over the same tree agrees with the refreshed one.
+	if changed, err := ix.Scan(ctx); err != nil || len(changed) != 0 {
+		t.Fatalf("Scan after Refresh = %v, %v; want no changes", changed, err)
+	}
+	fresh := newTestIndex(t, root).Current()
+	if len(fresh.Files) != len(snap.Files) || len(fresh.Notes) != len(snap.Notes) {
+		t.Fatalf("refreshed snapshot has %d files/%d notes, fresh build %d/%d",
+			len(snap.Files), len(snap.Notes), len(fresh.Files), len(fresh.Notes))
+	}
+	for p, f := range fresh.Files {
+		if g := snap.Files[p]; g == nil || g.SHA256 != f.SHA256 || g.Size != f.Size {
+			t.Errorf("file %s differs between refresh and fresh build", p)
+		}
+	}
+}
+
+func TestIndexRefreshReloadsEvenWhenSizeAndMtimeMatch(t *testing.T) {
+	root := t.TempDir()
+	copyDir(t, sampleVault, root)
+	ix := newTestIndex(t, root)
+	p := filepath.Join(root, "mine/journal.md")
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := os.ReadFile(p)
+	edited := []byte(strings.Replace(string(old), "a", "b", 1)) // same size
+	if len(edited) != len(old) || string(edited) == string(old) {
+		t.Skip("sample note has no letter a to flip")
+	}
+	if err := os.WriteFile(p, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ix.Refresh(context.Background(), []string{"mine/journal.md"})
+	if err != nil || !reflect.DeepEqual(changed, []string{"mine/journal.md"}) {
+		t.Fatalf("Refresh = %v, %v", changed, err)
+	}
+	if got := ix.Current().Notes["mine/journal.md"].Content; got != string(edited) {
+		t.Error("content not reloaded")
+	}
+}
+
+func TestIndexRefreshBeforeFirstBuildDoesAFullScan(t *testing.T) {
+	root := t.TempDir()
+	copyDir(t, sampleVault, root)
+	zs, _ := zone.NewSet(zone.Default())
+	ix := New(root, zs)
+	if _, err := ix.Refresh(context.Background(), []string{"mine/journal.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := ix.Current(); s == nil || len(s.Notes) < 40 {
+		t.Fatal("no complete snapshot after the first Refresh")
+	}
+}
+
+func TestIndexConcurrentRefreshScansAndReads(t *testing.T) {
+	root := t.TempDir()
+	copyDir(t, sampleVault, root)
+	ix := newTestIndex(t, root)
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				rel := "mine/gen" + strconv.Itoa(i) + ".md"
+				_ = os.WriteFile(filepath.Join(root, rel), []byte("# g\n[[journal]]\n"+strings.Repeat("x", j)), 0o644)
+				var err error
+				if i%2 == 0 {
+					_, err = ix.Refresh(ctx, []string{rel})
+				} else {
+					_, err = ix.Scan(ctx)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				if s := ix.Current(); s == nil || len(s.Notes) < 40 {
+					t.Error("reader saw an incomplete snapshot")
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	if _, err := ix.Refresh(ctx, []string{"mine/gen0.md", "mine/gen1.md", "mine/gen2.md", "mine/gen3.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := ix.Scan(ctx); err != nil || len(changed) != 0 {
+		t.Fatalf("Scan after concurrent work = %v, %v", changed, err)
+	}
+}
+
 func TestIndexConcurrentScansAndReads(t *testing.T) {
 	root := t.TempDir()
 	copyDir(t, sampleVault, root)
