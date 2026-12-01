@@ -13,11 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,6 +34,9 @@ const defaultMaxFileBytes = 4 << 20
 type Options struct {
 	ExternalAuthor string // author of external-change commits, e.g. "external"
 	MaxFileBytes   int    // reject writes producing larger files; default 4 MiB
+	// Phase, if set, receives the duration of each phase of a write
+	// (lock_wait, external_precommit, write_files, git_commit, index_refresh).
+	Phase func(phase string, d time.Duration)
 }
 
 // Store applies writes. It is safe for concurrent use: writes are serialized
@@ -45,6 +50,8 @@ type Store struct {
 
 	mu   sync.Mutex
 	seen map[string]time.Time // dirty path -> first time CommitExternal saw it
+	// pending mirrors len(seen) so callers can poll it without the write lock.
+	pending atomic.Int64
 }
 
 // New creates a store. snap returns the current index snapshot (used for
@@ -82,6 +89,7 @@ func (s *Store) Init(ctx context.Context) error {
 		return err
 	}
 	if ok {
+		s.refreshIndex(ctx)
 		return nil
 	}
 	if _, err := s.git.Run(ctx, "init", "-q", "-b", "main"); err != nil {
@@ -106,7 +114,7 @@ func (s *Store) Init(ctx context.Context) error {
 	// .gitignore and includes hidden directories such as .obsidian/), limited
 	// to git-tracked zones. This is the same view CommitExternal uses, so the
 	// first scan does not find leftovers to commit as external changes.
-	entries, err := s.git.Status(ctx)
+	entries, err := s.git.StatusLocked(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("scan vault for initial import: %w", err)
 	}
@@ -120,7 +128,30 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.git.Commit(ctx, paths, "obs-srv", "obs-srv: initial import"); err != nil {
 		return err
 	}
+	s.refreshIndex(ctx)
 	return nil
+}
+
+// refreshIndex brings the git index stat data in line with the work tree so
+// later status calls do not re-hash every file. Callers hold the write lock
+// (or are in Init, before serving). A failure only costs speed and never
+// invalidates a commit that already happened, so it is logged, not returned.
+func (s *Store) refreshIndex(ctx context.Context) {
+	if err := s.git.RefreshIndex(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("git index refresh failed", "err", err.Error())
+	}
+}
+
+// Pending returns how many dirty paths CommitExternal has seen but not yet
+// committed (still inside their quiet period). It does not take the write lock.
+func (s *Store) Pending() int { return int(s.pending.Load()) }
+
+func (s *Store) phase(name string, since time.Time) time.Duration {
+	d := time.Since(since)
+	if s.opts.Phase != nil {
+		s.opts.Phase(name, d)
+	}
+	return d
 }
 
 // lock takes the in-process mutex and the cross-process file lock. The
@@ -158,9 +189,10 @@ func (s *Store) lock(ctx context.Context) (func(), error) {
 }
 
 // dirtyTracked returns the git-tracked-zone paths that are dirty in the work
-// tree (renames contribute both names).
-func (s *Store) dirtyTracked(ctx context.Context) ([]string, error) {
-	entries, err := s.git.Status(ctx)
+// tree (renames contribute both names). With a non-nil paths only those paths
+// are examined. The caller holds the write lock, so git may refresh the index.
+func (s *Store) dirtyTracked(ctx context.Context, paths []string) ([]string, error) {
+	entries, err := s.git.StatusLocked(ctx, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +225,7 @@ func (s *Store) commitExternal(ctx context.Context, paths []string, subject stri
 	for _, p := range paths {
 		delete(s.seen, p)
 	}
+	s.pending.Store(int64(len(s.seen)))
 	return h, nil
 }
 
@@ -207,7 +240,7 @@ func (s *Store) CommitExternal(ctx context.Context, quiet time.Duration, now tim
 	}
 	defer unlock()
 
-	dirty, err := s.dirtyTracked(ctx)
+	dirty, err := s.dirtyTracked(ctx, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -240,6 +273,7 @@ func (s *Store) CommitExternal(ctx context.Context, quiet time.Duration, now tim
 			delete(s.seen, p)
 		}
 	}
+	s.pending.Store(int64(len(s.seen)))
 	if len(eligible) == 0 {
 		return "", nil, nil
 	}
@@ -250,5 +284,6 @@ func (s *Store) CommitExternal(ctx context.Context, quiet time.Duration, now tim
 	if h == "" {
 		return "", nil, nil
 	}
+	s.refreshIndex(ctx)
 	return h, eligible, nil
 }

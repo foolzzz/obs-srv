@@ -236,3 +236,111 @@ func TestRunHonoursCancelledContext(t *testing.T) {
 		t.Fatal("expected error on cancelled context")
 	}
 }
+
+func TestStatusLockedPersistsRefreshedIndexButStatusDoesNot(t *testing.T) {
+	ctx := context.Background()
+	g := newRepo(t)
+	write(t, g, "a.md", "one\n")
+	if _, err := g.Commit(ctx, []string{"a.md"}, "alice", "first"); err != nil {
+		t.Fatal(err)
+	}
+	idx := filepath.Join(g.Root, ".git", "index")
+	readIdx := func() string {
+		b, err := os.ReadFile(idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	// Same content, new mtime: the index stat data is now stale.
+	stale := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(g.Root, "a.md"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	before := readIdx()
+	entries, err := g.Status(ctx)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("Status = %v, %v", entries, err)
+	}
+	if readIdx() != before {
+		t.Fatal("Status (optional locks off) must not rewrite the index")
+	}
+	entries, err = g.StatusLocked(ctx, nil)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("StatusLocked = %v, %v", entries, err)
+	}
+	if readIdx() == before {
+		t.Fatal("StatusLocked should persist the refreshed stat data")
+	}
+}
+
+func TestStatusLockedLimitsToPaths(t *testing.T) {
+	ctx := context.Background()
+	g := newRepo(t)
+	write(t, g, "a.md", "a\n")
+	write(t, g, "b.md", "b\n")
+	if _, err := g.Commit(ctx, []string{"a.md", "b.md"}, "alice", "first"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, g, "a.md", "a2\n")
+	write(t, g, "b.md", "b2\n")
+	write(t, g, "dir/new.md", "n\n")
+	write(t, g, "dir/other.md", "o\n")
+
+	tests := []struct {
+		name  string
+		paths []string
+		want  string
+	}{
+		{"all", nil, "a.md,b.md,dir/new.md,dir/other.md"},
+		{"tracked subset", []string{"a.md"}, "a.md"},
+		{"untracked inside dir", []string{"dir/new.md", "missing.md"}, "dir/new.md"},
+		{"empty list examines nothing", []string{}, ""},
+		{"glob chars are literal", []string{"*.md"}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			entries, err := g.StatusLocked(ctx, tc.paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, e := range entries {
+				got = append(got, e.Path)
+			}
+			if s := strings.Join(got, ","); s != tc.want {
+				t.Fatalf("paths = %q, want %q", s, tc.want)
+			}
+		})
+	}
+}
+
+func TestRefreshIndexIgnoresNeedsUpdate(t *testing.T) {
+	ctx := context.Background()
+	g := newRepo(t)
+	write(t, g, "a.md", "one\n")
+	if _, err := g.Commit(ctx, []string{"a.md"}, "alice", "first"); err != nil {
+		t.Fatal(err)
+	}
+	// A genuinely modified file makes `update-index --refresh` exit 1.
+	write(t, g, "a.md", "two\n")
+	if err := g.RefreshIndex(ctx); err != nil {
+		t.Fatalf("modified file: %v", err)
+	}
+	// A stale-but-identical file is refreshed in place.
+	write(t, g, "a.md", "one\n")
+	stale := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(g.Root, "a.md"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.RefreshIndex(ctx); err != nil {
+		t.Fatalf("stale file: %v", err)
+	}
+	if out, err := g.Run(ctx, "diff-files", "--name-only"); err != nil || out != "" {
+		t.Fatalf("diff-files after refresh = %q, %v (index still stale)", out, err)
+	}
+	// A real failure (not a repository) is reported.
+	if err := New(t.TempDir()).RefreshIndex(ctx); err == nil {
+		t.Fatal("expected an error outside a repository")
+	}
+}

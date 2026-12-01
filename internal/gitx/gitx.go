@@ -118,12 +118,49 @@ type StatusEntry struct {
 }
 
 // Status returns modified, deleted and untracked (non-ignored) paths.
+// It runs with GIT_OPTIONAL_LOCKS=0, so it never writes the index back and is
+// safe to call without holding the store's write lock.
 func (g *Git) Status(ctx context.Context) ([]StatusEntry, error) {
-	out, err := g.run(ctx, nil, nil, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	return g.status(ctx, nil, nil)
+}
+
+// StatusLocked is Status for callers that hold the store's write lock: git may
+// persist the refreshed index stat data, so later calls do not re-hash files.
+// With paths, only those paths (exact, no globbing) are examined.
+func (g *Git) StatusLocked(ctx context.Context, paths []string) ([]StatusEntry, error) {
+	return g.status(ctx, paths, []string{"GIT_OPTIONAL_LOCKS=1"})
+}
+
+func (g *Git) status(ctx context.Context, paths, extraEnv []string) ([]StatusEntry, error) {
+	args := []string{"status", "--porcelain=v1", "-z", "--untracked-files=all"}
+	if paths != nil {
+		if len(paths) == 0 {
+			return nil, nil
+		}
+		args = append(args, "--")
+		args = append(args, paths...)
+	}
+	out, err := g.run(ctx, nil, extraEnv, args...)
 	if err != nil {
 		return nil, err
 	}
 	return parseStatus(out), nil
+}
+
+// RefreshIndex runs `git update-index -q --refresh` so the index stat data
+// matches the work tree (after a clone, rsync or a different git touching the
+// same files). "Needs update" (exit status 1) is not an error: it only means
+// some files differ from the index, which is normal. Call it under the
+// store's write lock.
+func (g *Git) RefreshIndex(ctx context.Context) error {
+	_, err := g.run(ctx, nil, nil, "update-index", "-q", "--refresh")
+	if err != nil && ctx.Err() == nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil
+		}
+	}
+	return err
 }
 
 func parseStatus(out []byte) []StatusEntry {

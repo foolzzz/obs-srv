@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/foolzzz/obs-srv/internal/vault"
@@ -255,11 +256,16 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 		}
 	}
 
+	t0 := time.Now()
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return api.ApplyResponse{}, err
 	}
 	defer unlock()
+	phases := map[string]time.Duration{"lock_wait": s.phase("lock_wait", t0)}
+	defer func() {
+		slog.Debug("write phases", "caller", caller, "phases_ms", phasesMS(phases))
+	}()
 
 	b := &batch{s: s, states: map[string]*fstate{}, lower: map[string]string{}}
 	outcomes := make([]opOutcome, len(ops))
@@ -297,27 +303,25 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 
 	// Commit out-of-band edits to every touched tracked path first, so the
 	// caller's commit never carries someone else's changes.
-	dirty, err := s.dirtyTracked(ctx)
+	t0 = time.Now()
+	extPaths, err := s.dirtyTracked(ctx, append([]string{}, b.order...))
 	if err != nil {
 		return api.ApplyResponse{}, err
-	}
-	var extPaths []string
-	for _, d := range dirty {
-		if _, ok := b.states[d]; ok {
-			extPaths = append(extPaths, d)
-		}
 	}
 	if len(extPaths) > 0 {
 		if _, err := s.commitExternal(ctx, extPaths, "external: out-of-band edit"); err != nil {
 			return api.ApplyResponse{}, err
 		}
 	}
+	phases["external_precommit"] = s.phase("external_precommit", t0)
 
+	t0 = time.Now()
 	undo, err := s.writeAll(changed)
 	if err != nil {
 		undo()
 		return api.ApplyResponse{}, err
 	}
+	phases["write_files"] = s.phase("write_files", t0)
 
 	var tracked []string
 	for _, st := range changed {
@@ -334,12 +338,17 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 			msg = z.CommitPrefix + " " + req.Reason
 		}
 		msg += "\n\nObs-Srv-Caller: " + caller
+		t0 = time.Now()
 		h, err := s.git.Commit(ctx, tracked, caller, msg)
 		if err != nil {
 			undo()
 			return api.ApplyResponse{}, err
 		}
 		resp.Commit = h
+		phases["git_commit"] = s.phase("git_commit", t0)
+		t0 = time.Now()
+		s.refreshIndex(ctx)
+		phases["index_refresh"] = s.phase("index_refresh", t0)
 	}
 	for _, op := range ops {
 		for _, p := range []string{op.Path, op.To} {
@@ -365,6 +374,14 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 	}
 	sort.Strings(resp.Rewritten)
 	return resp, nil
+}
+
+func phasesMS(p map[string]time.Duration) map[string]float64 {
+	out := make(map[string]float64, len(p))
+	for k, d := range p {
+		out[k] = float64(d.Microseconds()) / 1000
+	}
+	return out
 }
 
 func conflict(format string, args ...any) error { return api.Errorf(api.CodeConflict, format, args...) }

@@ -114,6 +114,7 @@ type app struct {
 	handler http.Handler
 
 	lastScan    atomic.Int64 // unix nanos of the last successful scan
+	lastExtScan time.Time    // last CommitExternal run (loop goroutine only)
 	metricsSnap *index.Snapshot
 	readyWindow time.Duration
 }
@@ -130,7 +131,10 @@ func build(ctx context.Context, cfg *config.Config, version string, log *slog.Lo
 	}
 	g := gitx.New(cfg.VaultDir)
 	a.ix = index.New(cfg.VaultDir, zones)
-	a.store = store.New(cfg.VaultDir, zones, g, a.ix.Current, store.Options{ExternalAuthor: cfg.ExternalAuthor})
+	a.store = store.New(cfg.VaultDir, zones, g, a.ix.Current, store.Options{
+		ExternalAuthor: cfg.ExternalAuthor,
+		Phase:          func(phase string, d time.Duration) { m.WritePhase(phase, d.Seconds()) },
+	})
 	if !cfg.ReadOnly {
 		if err := a.store.Init(ctx); err != nil {
 			m.GitError("init")
@@ -218,8 +222,9 @@ func (a *app) tick(ctx context.Context) {
 			a.log.Error("background tick panicked", "panic", r)
 		}
 	}()
-	a.scan(ctx)
-	if !a.cfg.ReadOnly {
+	changed := a.scan(ctx)
+	if !a.cfg.ReadOnly && a.needExternalCheck(changed) {
+		a.lastExtScan = time.Now()
 		hash, paths, err := a.store.CommitExternal(ctx, a.cfg.ExternalQuiet, time.Now())
 		switch {
 		case err != nil:
@@ -236,14 +241,38 @@ func (a *app) tick(ctx context.Context) {
 	a.updateIndexMetrics()
 }
 
-func (a *app) scan(ctx context.Context) {
-	if _, err := a.ix.Scan(ctx); err != nil {
+// externalRecheck bounds how long an out-of-band edit the index cannot see
+// (hidden directories such as .obsidian/, or a change a write's own rescan
+// absorbed) waits before git is asked about it.
+const externalRecheck = 30 * time.Second
+
+// needExternalCheck decides whether this tick should run CommitExternal, which
+// takes the write lock and a git status. It is needed when the scan reported a
+// change in a git-tracked zone, when earlier rounds left paths in their quiet
+// period, or, as a safety net, every externalRecheck.
+func (a *app) needExternalCheck(changed []string) bool {
+	if a.store.Pending() > 0 || time.Since(a.lastExtScan) >= externalRecheck {
+		return true
+	}
+	for _, p := range changed {
+		if a.zones.Of(p).Git {
+			return true
+		}
+	}
+	return false
+}
+
+// scan rescans the index and returns the changed paths (nil on failure).
+func (a *app) scan(ctx context.Context) []string {
+	changed, err := a.ix.Scan(ctx)
+	if err != nil {
 		if ctx.Err() == nil {
 			a.log.Error("index scan failed", "err", err.Error())
 		}
-		return
+		return nil
 	}
 	a.lastScan.Store(time.Now().UnixNano())
+	return changed
 }
 
 // updateIndexMetrics refreshes the index gauges. The per-zone unresolved
