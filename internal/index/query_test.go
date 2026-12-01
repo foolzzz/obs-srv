@@ -1047,3 +1047,27 @@ func BenchmarkSearch1000Notes(b *testing.B) {
 		}
 	}
 }
+
+func TestLintReportsTieBreakResolvedLinksAsAmbiguous(t *testing.T) {
+	notes := []*Note{
+		{File: File{Path: "a/src.md", Zone: "root"}, Title: "src", Content: "x\nSee [[dup]]\n"},
+		{File: File{Path: "a/dup.md", Zone: "root"}, Title: "dup"},
+		{File: File{Path: "b/dup.md", Zone: "root"}, Title: "dup"},
+	}
+	out := map[string][]ResolvedLink{
+		"a/src.md": {{
+			Link:       ofm.Link{Line: 2, Raw: "[[dup]]", Target: "dup"},
+			Source:     "a/src.md",
+			Resolution: Resolution{Kind: Resolved, Path: "a/dup.md", Candidates: []string{"a/dup.md", "b/dup.md"}},
+		}},
+	}
+	s := makeTestSnapshot(nil, notes, out)
+	resp := s.Lint(LintInput{}, nil, time.Now())
+	if len(resp.Unresolved) != 0 || len(resp.Ambiguous) != 1 {
+		t.Fatalf("Unresolved=%+v Ambiguous=%+v", resp.Unresolved, resp.Ambiguous)
+	}
+	got := resp.Ambiguous[0]
+	if got.Resolved != "a/dup.md" || got.LineText != "See [[dup]]" || !slices.Equal(got.Candidates, []string{"a/dup.md", "b/dup.md"}) {
+		t.Errorf("Ambiguous[0] = %+v", got)
+	}
+}

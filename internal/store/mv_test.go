@@ -268,3 +268,29 @@ func TestApplyMoveRewritesLinksUsingRealIndex(t *testing.T) {
 		t.Fatalf("rewritten = %v", r.Rewritten)
 	}
 }
+
+func TestApplyMoveRewritesOnlyLinksThatTieBreakToTheMovedNote(t *testing.T) {
+	e := newEnv(t, map[string]string{
+		"codex-mem/a/old.md": "o\n",
+		"codex-mem/b/old.md": "other note with the same name\n",
+		"codex-mem/a/ref.md": "[[old]]\n",
+		"codex-mem/b/ref.md": "[[old]]\n",
+	})
+	e.snap = e.buildSnap()
+	// The test snapshot resolves bare names only when unique; mirror what the
+	// real index does by attaching the tie-break result to each link.
+	for src, dir := range map[string]string{"codex-mem/a/ref.md": "a", "codex-mem/b/ref.md": "b"} {
+		l := e.snap.Out[src][0]
+		l.Resolution = index.Resolution{Kind: index.Resolved, Path: "codex-mem/" + dir + "/old.md",
+			Candidates: []string{"codex-mem/a/old.md", "codex-mem/b/old.md"}}
+		e.snap.Out[src][0] = l
+		e.snap.In[l.Resolution.Path] = append(e.snap.In[l.Resolution.Path], l)
+	}
+	e.mustApply("bob", "move", mvOp(e, "codex-mem/a/old.md", "codex-mem/a/new.md"))
+	if got := e.read("codex-mem/a/ref.md"); got != "[[new]]\n" {
+		t.Fatalf("a/ref = %q", got)
+	}
+	if got := e.read("codex-mem/b/ref.md"); got != "[[old]]\n" {
+		t.Fatalf("b/ref = %q, want it untouched", got)
+	}
+}

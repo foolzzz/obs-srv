@@ -42,7 +42,7 @@ func writeReport(w io.Writer, res *Result) {
 	for _, s := range res.Summary {
 		fmt.Fprintf(w, "| %s | %s | %d | %d | %d | %s |\n", s.Category, s.Scope, s.Total, s.Same, s.Different(), rateText(s))
 	}
-	fmt.Fprintln(w, "\nFor search, total is the number of Obsidian hits (capped at 30 per query) and rate is the coverage by obs-srv.")
+	fmt.Fprintln(w, "\nFor search, total is the number of Obsidian hits over queries where Obsidian returned fewer than 30, and rate is the coverage by obs-srv. Capped queries are listed separately.")
 
 	fmt.Fprint(w, "\n## Link classes\n\n")
 	for _, s := range res.Summary {
@@ -61,9 +61,16 @@ func writeReport(w io.Writer, res *Result) {
 		fmt.Fprintf(w, "- `%s` %s: `%s` -> %s\n", mdEscape(l.Path), mdEscape(l.Key), mdEscape(l.Original), destText(l.Dest))
 	}
 
-	if len(res.Search) > 0 {
-		fmt.Fprintln(w, "\n## Search\n\n| query | obsidian | obs-srv | both | coverage |\n|---|---|---|---|---|")
-		for _, q := range res.Search {
+	var uncapped, capped []QueryResult
+	for _, q := range res.Search {
+		if q.Capped {
+			capped = append(capped, q)
+		} else {
+			uncapped = append(uncapped, q)
+		}
+	}
+	searchRows := func(qs []QueryResult) {
+		for _, q := range qs {
 			cov := "n/a"
 			if q.Coverage >= 0 {
 				cov = fmt.Sprintf("%.0f%%", 100*q.Coverage)
@@ -73,6 +80,14 @@ func writeReport(w io.Writer, res *Result) {
 			}
 			fmt.Fprintf(w, "| %s | %d | %d | %d | %s |\n", mdEscape(q.Query), q.ObsidianCount, q.SrvCount, q.Both, cov)
 		}
+	}
+	if len(uncapped) > 0 {
+		fmt.Fprintln(w, "\n## Search\n\n| query | obsidian | obs-srv | both | coverage |\n|---|---|---|---|---|")
+		searchRows(uncapped)
+	}
+	if len(capped) > 0 {
+		fmt.Fprintln(w, "\n## Search: capped on both sides, ordering differs\n\nObsidian returned the maximum number of hits, so the overlap depends on ranking and is information only (not in the summary).\n\n| query | obsidian | obs-srv | both | overlap |\n|---|---|---|---|---|")
+		searchRows(capped)
 	}
 
 	fmt.Fprint(w, "\n## obs-srv lint counts\n\n")
