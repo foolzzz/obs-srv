@@ -57,3 +57,26 @@ jobs:
         run: kubectl kustomize deploy/k8s/base
       - name: kustomize ingress overlay
         run: kubectl kustomize deploy/k8s/overlays/ingress
+      - name: kustomize storage-class overlay
+        run: |
+          kubectl kustomize deploy/k8s/overlays/storage-class | grep -q 'storageClassName: fast-ssd'
+
+  k8s-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: kind cluster
+        uses: helm/kind-action@v1.12.0
+        with:
+          version: v0.29.0
+          cluster_name: obs-srv-e2e
+      - name: build and load image
+        run: |
+          docker build -f deploy/docker/Dockerfile -t obs-srv:e2e .
+          kind load docker-image obs-srv:e2e --name obs-srv-e2e
+      - name: e2e
+        run: make k8s-e2e

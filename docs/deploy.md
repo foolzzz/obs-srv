@@ -91,26 +91,140 @@ Prefer the named volume. At very high concurrency (32 parallel clients) Docker D
 
 ## Kubernetes
 
-The base manifests are a StatefulSet with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, `fsGroup: 10001`, a ClusterIP Service, and the config Secret. Applying them is described in the README. The volume is the claim created by `volumeClaimTemplates` (`vault` on pod `obs-srv-0`). It is not a host directory.
+The base manifests are a StatefulSet with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, `fsGroup: 10001`, a ClusterIP Service, and the config Secret. Applying them is described in the README. The volume is the claim created by `volumeClaimTemplates` (`vault` on pod `obs-srv-0`, so the claim is `vault-obs-srv-0`). It is not a host directory.
 
-Import a directory into the running pod, then restart so the process reads a settled tree:
+`make k8s-e2e` deploys the base to a throwaway namespace and checks it on a real cluster. CI runs it on kind. See [Check it on a cluster](#check-it-on-a-cluster).
 
-```bash
-kubectl cp <dir>/. obs-srv-0:/vault/
-kubectl delete pod obs-srv-0
-```
+The `k8s-vault-*` targets below act on the current kubectl context. Set `NS=<namespace>` to use another namespace, and `KUBECONFIG` to use another cluster.
 
-`kubectl cp` needs the pod to be running. The container runs as uid 10001, and the volume is group-writable via `fsGroup`, so the copy is owned by that user. Restarting the pod (the StatefulSet recreates it) makes the server load the tree. If the copy includes a `.git` directory, the server uses that repository. If it does not, the server initializes one on startup.
+### Image
 
-For a clean import before the process starts, use an init container that mounts the same claim at `/vault` and copies into it (`cp -a /import/. /vault/`). The pod sets `runAsNonRoot`, so the init container also runs as uid 10001 and the claim must already be writable by that uid. The base manifests do not ship an init container.
+The manifest uses `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. That name is not on a public registry. Make the image available to the nodes, or point the manifest at a registry.
 
-Back up committed history from the pod. The redirect is local: the bundle is written on the machine where you run kubectl.
+Load a local build into kind:
 
 ```bash
-kubectl exec obs-srv-0 -- git -C /vault bundle create - --all > backup.bundle
+make docker OBS_IMAGE=obs-srv:latest
+kind load docker-image obs-srv:latest --name <cluster>
 ```
 
-Copy `backup.bundle` off the cluster. Restore by cloning it and importing again. A volume snapshot of the claim is the other backup, taken outside this service.
+For k3s, import it on the node: `docker save obs-srv:latest | sudo k3s ctr images import -`. For containerd on any node, `ctr -n k8s.io images import`.
+
+For a registry, push the image, then set the name in an overlay with kustomize `images:`. The manifests stay unchanged:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: obs-srv
+    newName: registry.example.com/team/obs-srv
+    newTag: v1
+```
+
+A private registry also needs an image pull secret on the pod. Add it with a patch.
+
+### Storage class
+
+The claim does not set `storageClassName`, so it uses the cluster's default StorageClass. On a cluster with no default, the pod stays `Pending` with an unbound claim. `deploy/k8s/overlays/storage-class` is an example overlay that pins a class. Replace `fast-ssd` with a name from `kubectl get storageclass`, then apply it instead of the base:
+
+```bash
+kubectl apply -k deploy/k8s/overlays/storage-class
+```
+
+The patch adds the field to the volumeClaimTemplate:
+
+```yaml
+patches:
+  - target:
+      kind: StatefulSet
+      name: obs-srv
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: fast-ssd
+```
+
+Kubernetes does not allow changing `volumeClaimTemplates` on an existing StatefulSet, so choose the class on first install. CI renders the overlay on every change.
+
+### In-cluster access
+
+The server checks the `Host` header against `allowed_hosts`. The check compares the host name only: the port is ignored, case is ignored, and there are no wildcards. A client that calls the Service sends the name in its URL as `Host`, so each name it may use must be listed.
+
+| URL host | Works when listed |
+| --- | --- |
+| `obs-srv` (same namespace only) | `obs-srv` (in the base config) |
+| `obs-srv.<namespace>` | `obs-srv.<namespace>` |
+| `obs-srv.<namespace>.svc` | `obs-srv.<namespace>.svc` |
+| `obs-srv.<namespace>.svc.cluster.local` | `obs-srv.<namespace>.svc.cluster.local` |
+
+An unlisted name gets `403 host not allowed`, even with a valid token. Add the names your clients use to `allowed_hosts` in `deploy/k8s/base/config.yaml` and reapply. The Secret name changes with its content, so the StatefulSet rolls and the pod restarts.
+
+`kubectl port-forward` clients use `localhost` or `127.0.0.1`, which the base config allows.
+
+`/healthz`, `/readyz`, and `/metrics` skip the `Host` check. The probes in the StatefulSet send `Host: obs-srv` anyway.
+
+### Import
+
+`make k8s-vault-import SRC=<dir>` does a clean import while the server is stopped:
+
+1. Scale the StatefulSet to 0 and wait for `obs-srv-0` to go away.
+2. Start a helper pod from the same image (`deploy/k8s/tools/import-pod.yaml`: `sleep 3600`, uid, gid, and `fsGroup` 10001) that mounts the claim at `/vault`.
+3. If `/vault` has any file, stop with an error unless `FORCE=1`. With `FORCE=1`, empty it first.
+4. `kubectl cp <dir>/. obs-srv-import:/vault/`, so `.git` and other hidden entries are kept. The target compares the top-level entry count afterwards.
+5. Delete the helper pod, scale back to 1, and wait until the pod is Ready.
+
+If a step fails, the helper pod is deleted and the StatefulSet is scaled back to 1. With `FORCE=1`, a failure after the vault is emptied leaves it empty or partly copied. Restart from the same `SRC`.
+
+```bash
+make k8s-vault-import SRC=testdata/vault NS=obs
+```
+
+The helper pod runs the StatefulSet's image, so the image must be on the nodes. If `SRC` has a `.git` directory, the server uses that repository. If not, it initializes one on startup.
+
+A fresh claim is empty only until the server first starts. After that it holds the server's own repository, so the first import onto a running install needs `FORCE=1`.
+
+### Backup
+
+`make k8s-vault-backup` writes a git bundle of every ref, taken from the running pod with `git bundle create - --all`. The default file is `obs-srv-YYYY-MM-DD.bundle` in the current directory. Set `OUT` to choose the path. The bundle is written on the machine where you run make.
+
+```bash
+make k8s-vault-backup OUT=obs-srv.bundle NS=obs
+```
+
+As with the Docker bundle, it holds committed history only. It leaves out the `inbox/` and `generated/` zones, which git does not track.
+
+`make k8s-vault-archive` writes a gzip tar of the whole vault, `.git` included (`obs-srv-YYYY-MM-DD.tar.gz`, or `OUT`). It reads the volume while the server runs. Use the bundle and the archive together for a complete backup, and copy both off the cluster. A volume snapshot of the claim is the other option, taken outside this service.
+
+Restore by cloning the bundle (or extracting the archive) and importing it again:
+
+```bash
+git clone obs-srv.bundle /tmp/vault-restore
+make k8s-vault-import SRC=/tmp/vault-restore FORCE=1 NS=obs
+```
+
+### Check it on a cluster
+
+`make k8s-e2e` runs `deploy/k8s/e2e.sh` against the cluster in `KUBECONFIG`. It needs the image `IMAGE` (default `obs-srv:e2e`) loaded on the nodes, plus `kubectl`, `docker`, `go`, `git`, and `curl`. With kind:
+
+```bash
+kind create cluster --name obs-srv-e2e
+docker build -f deploy/docker/Dockerfile -t obs-srv:e2e .
+kind load docker-image obs-srv:e2e --name obs-srv-e2e
+make k8s-e2e
+```
+
+The script builds a temporary overlay (image `IMAGE`, a freshly generated token, `obs-srv.<namespace>.svc` in `allowed_hosts`) and applies it to namespace `obs-e2e` (`NS`). It checks:
+
+- The pod becomes Ready and the claim binds.
+- A note can be written, read, and found by search through `kubectl port-forward` (local port 18181, or `PORT`), and the write is a git commit in the pod.
+- The note and its history survive deleting the pod.
+- Import refuses a non-empty vault without `FORCE=1`, and `testdata/vault` imports with its `.git`; the API note count matches the local count.
+- The backup bundle clones and the archive extracts.
+- A pod in the namespace gets 200 from `obs-srv` and `obs-srv.<namespace>.svc`, and 403 from `obs-srv.<namespace>.svc.cluster.local`, which is not listed. This step pulls `curlimages/curl` (`CURL_IMAGE` to override).
+
+The namespace is deleted on exit unless `KEEP=1`. The files under `deploy/k8s` are not changed.
 
 ## Native binary
 
