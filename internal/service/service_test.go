@@ -489,6 +489,12 @@ func TestApplyEnforcesZonePolicyBeforeTheStore(t *testing.T) {
 		{"git directory", []api.Op{{Op: api.OpWrite, Path: "codex-mem/.git/config", Content: "x"}}, nil, api.CodeForbidden},
 		{"move destination traversal", []api.Op{{Op: api.OpMove, Path: "codex-mem/a.md", To: "../a.md"}}, nil, api.CodeBadRequest},
 		{"empty path", []api.Op{{Op: api.OpWrite, Content: "x"}}, nil, api.CodeBadRequest},
+		{"property set in authoritative zone", []api.Op{{Op: api.OpPropSet, Path: "codex-mem/a.md", Name: "k", Value: "v"}}, nil, ""},
+		{"property set in personal zone without flag", []api.Op{{Op: api.OpPropSet, Path: "mine/a.md", Name: "k", Value: "v"}}, nil, api.CodeForbidden},
+		{"property set in personal zone with flag", []api.Op{{Op: api.OpPropSet, Path: "mine/a.md", Name: "k", Value: "v"}}, flag, ""},
+		{"property remove in deny zone", []api.Op{{Op: api.OpPropRemove, Path: "archive/a.md", Name: "k"}}, flag, api.CodeForbidden},
+		{"task in authoritative zone", []api.Op{{Op: api.OpTask, Path: "codex-mem/a.md", Line: 1, Status: "x"}}, nil, ""},
+		{"task in personal zone without flag", []api.Op{{Op: api.OpTask, Path: "mine/a.md", Line: 1, Status: "x"}}, nil, api.CodeForbidden},
 		{"unknown op", []api.Op{{Op: "chmod", Path: "codex-mem/a.md"}}, nil, api.CodeBadRequest},
 		{"no ops", nil, nil, api.CodeBadRequest},
 	}
