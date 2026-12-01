@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - statefulset.yaml
+  - service.yaml
+
+# Key in the Secret is config.yaml, so the mount at /etc/obs-srv is
+# /etc/obs-srv/config.yaml (OBS_CONFIG's default).
+secretGenerator:
+  - name: obs-srv-config
+    files:
+      - config.yaml
+
+commonLabels:
+  app.kubernetes.io/name: obs-srv
