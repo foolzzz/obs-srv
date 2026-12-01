@@ -46,6 +46,18 @@ var commands = []command{
 	{name: "history:read", usage: "history:read <path> <commit>", help: "Print a file's content at a commit.", setup: setupHistoryRead},
 	{name: "history:diff", usage: "history:diff <path> <from> [to]", help: "Unified diff of a file between two commits, or a commit and the current content.", setup: setupHistoryDiff},
 	{name: "restore", usage: "restore <path> <commit> --sha S -m reason [--allow-mine]", help: "Restore a file to its content at a commit (a new commit; history is kept).", setup: setupRestore},
+	{name: "prepend", usage: "prepend <path> (--text T | --file F | stdin) [--heading H] -m reason [--allow-mine]", help: "Insert at the start of the body (after frontmatter) or right after a heading line.", setup: setupPrepend},
+	{name: "wordcount", usage: "wordcount <path-or-link> [--words | --characters]", help: "Word and character counts, counted the way Obsidian does.", setup: setupWordCount},
+	{name: "templates", usage: "templates", help: "List templates from the vault's templates folder.", setup: setupTemplates},
+	{name: "template:read", usage: "template:read <name> [--resolve] [--title T] [--date D]", help: "Print a template, optionally with {{title}}, {{date}}, {{time}} resolved.", setup: setupTemplateRead},
+	{name: "create", usage: "create <path> --template NAME [--title T] -m reason [--allow-mine]", help: "Create a new note from a template (variables resolved; title defaults to the file name).", setup: setupCreate},
+	{name: "daily:path", usage: "daily:path [--date YYYY-MM-DD]", help: "Path of the daily note (today by default, in your local time zone).", setup: setupDailyPath},
+	{name: "daily:read", usage: "daily:read [--date YYYY-MM-DD]", help: "Print the daily note.", setup: setupDailyRead},
+	{name: "daily:append", usage: "daily:append (--text T | --file F | stdin) [--heading H] [--date D] -m reason", help: "Append to the daily note, creating it from its template first if needed (one commit).", setup: setupDailyAppend},
+	{name: "daily:prepend", usage: "daily:prepend (--text T | --file F | stdin) [--heading H] [--date D] -m reason", help: "Prepend to the daily note, creating it from its template first if needed (one commit).", setup: setupDailyPrepend},
+	{name: "bases", usage: "bases", help: "List .base files.", setup: setupBases},
+	{name: "base:views", usage: "base:views <path>", help: "List the views of a .base file.", setup: setupBaseViews},
+	{name: "base:query", usage: "base:query <path> [--view V] [--format table|tsv|paths]", help: "Evaluate a view of a .base file.", setup: setupBaseQuery},
 }
 
 func findCommand(name string) *command {

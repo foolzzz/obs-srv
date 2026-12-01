@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	_ "time/tzdata" // the container image has no zoneinfo; embed it for config.timezone
 
 	"github.com/foolzzz/obs-srv/internal/app"
 	"github.com/foolzzz/obs-srv/internal/auth"

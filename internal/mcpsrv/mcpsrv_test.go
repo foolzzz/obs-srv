@@ -183,7 +183,7 @@ func TestListToolsExposesAllOperations(t *testing.T) {
 	for _, tl := range res.Tools {
 		got[tl.Name] = tl
 	}
-	for _, name := range []string{"obs_status", "obs_search", "obs_grep", "obs_ls", "obs_read", "obs_backlinks", "obs_outlinks", "obs_resolve", "obs_tags", "obs_lint", "obs_apply", "obs_outline", "obs_aliases", "obs_orphans", "obs_deadends", "obs_folders", "obs_properties", "obs_tasks", "obs_history", "obs_history_read", "obs_history_diff"} {
+	for _, name := range []string{"obs_status", "obs_search", "obs_grep", "obs_ls", "obs_read", "obs_backlinks", "obs_outlinks", "obs_resolve", "obs_tags", "obs_lint", "obs_apply", "obs_outline", "obs_aliases", "obs_orphans", "obs_deadends", "obs_folders", "obs_properties", "obs_tasks", "obs_history", "obs_history_read", "obs_history_diff", "obs_wordcount", "obs_templates", "obs_template_read", "obs_daily", "obs_bases", "obs_base_views", "obs_base_query"} {
 		tl, ok := got[name]
 		if !ok {
 			t.Errorf("missing tool %s", name)
@@ -193,8 +193,8 @@ func TestListToolsExposesAllOperations(t *testing.T) {
 			t.Errorf("%s has no description", name)
 		}
 	}
-	if len(got) != 21 {
-		t.Errorf("got %d tools, want 21", len(got))
+	if len(got) != 28 {
+		t.Errorf("got %d tools, want 28", len(got))
 	}
 	if a := got["obs_search"].Annotations; a == nil || !a.ReadOnlyHint {
 		t.Error("obs_search should be marked read-only")
