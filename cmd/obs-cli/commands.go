@@ -1,0 +1,535 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/foolzzz/obs-srv/pkg/api"
+)
+
+type runFunc = func(ctx context.Context, c *runCtx, args []string) error
+
+var commands = []command{
+	{name: "status", usage: "status", help: "Show server version, note counts and the authenticated caller.", setup: setupStatus},
+	{name: "search", usage: "search <query...> [--limit N] [--zone Z]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher.", setup: setupSearch},
+	{name: "grep", usage: "grep <pattern> [-i] [--zone Z]... [--glob G] [--context N] [--limit N]", help: "Regular-expression (RE2) search over lines.", setup: setupGrep},
+	{name: "ls", usage: "ls [glob] [--zone Z]...", help: "List files, optionally filtered by a doublestar glob.", setup: setupLs},
+	{name: "read", usage: "read <path-or-link>... [--from NOTE] [--lines a-b] [--heading H]", help: "Read notes. The output header carries the sha256 needed for later edits.", setup: setupRead},
+	{name: "backlinks", usage: "backlinks <path>", help: "List links pointing at a note.", setup: setupLinks(false)},
+	{name: "outlinks", usage: "outlinks <path>", help: "List links found in a note, with their resolution.", setup: setupLinks(true)},
+	{name: "resolve", usage: "resolve <link> [--from NOTE]", help: "Resolve link text to a note and list candidates.", setup: setupResolve},
+	{name: "tags", usage: "tags [--zone Z]...", help: "List tags with counts.", setup: setupTags},
+	{name: "lint", usage: "lint [--zone Z]...", help: "Vault health check.", setup: setupLint},
+	{name: "write", usage: "write <path> (--file F | stdin) [--sha S | --new] -m reason [--allow-mine]", help: "Write a whole file. Use --new for a file that must not exist yet, --sha for overwriting.", setup: setupWrite},
+	{name: "edit", usage: "edit <path> --sha S (--old T --new T | --old-file F --new-file F) -m reason [--allow-mine]", help: "Replace a text that occurs exactly once.", setup: setupEdit},
+	{name: "append", usage: "append <path> (--text T | --file F | stdin) [--heading H] -m reason [--allow-mine]", help: "Append to the end of the file or of a heading's section.", setup: setupAppend},
+	{name: "mv", usage: "mv <from> <to> --sha S -m reason [--allow-mine]", help: "Move or rename a note; links to it are rewritten.", setup: setupMv},
+	{name: "rm", usage: "rm <path> --sha S [--force] -m reason [--allow-mine]", help: "Delete a file. Refused when notes link to it, unless --force.", setup: setupRm},
+	{name: "apply", usage: "apply <file.json|-> [-m reason] [--allow-mine]", help: "Apply several operations as one commit. The file holds an ApplyRequest or {\"ops\":[...]}.", setup: setupApply},
+}
+
+func findCommand(name string) *command {
+	for i := range commands {
+		if commands[i].name == name {
+			return &commands[i]
+		}
+	}
+	return nil
+}
+
+func topUsage() string {
+	var b strings.Builder
+	b.WriteString("usage: obs-cli [--vault NAME] [--json] [--url URL] [--token TOKEN] <command> [args]\n\ncommands:\n")
+	for _, c := range commands {
+		fmt.Fprintf(&b, "  %s\n", c.usage)
+	}
+	b.WriteString("\nConnection: --url/--token, else OBS_URL/OBS_TOKEN, else ~/.config/obs-cli/config.yaml (--vault picks an entry).\n")
+	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage, 3 conflict (re-read and retry), 4 not found.\n")
+	return b.String()
+}
+
+// printJSON writes v as indented JSON.
+func printJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func needArgs(args []string, min, max int, what string) error {
+	if len(args) < min || (max >= 0 && len(args) > max) {
+		return usageErrorf("expected %s", what)
+	}
+	return nil
+}
+
+// ---- read-only commands ----
+
+func setupStatus(fs *flag.FlagSet) runFunc {
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
+			return err
+		}
+		resp, err := c.client.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatStatus(resp))
+		return nil
+	}
+}
+
+func setupSearch(fs *flag.FlagSet) runFunc {
+	limit := fs.Int("limit", 0, "max hits (default 10, max 30)")
+	var zones, tags, where stringList
+	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	fs.Var(&tags, "tag", "require a tag (repeatable)")
+	fs.Var(&where, "where", "frontmatter field equals value, k=v (repeatable)")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, -1, "a query"); err != nil {
+			return err
+		}
+		req := api.SearchRequest{Query: strings.Join(args, " "), Limit: *limit, Zones: zones, Tags: tags}
+		if len(where) > 0 {
+			req.Where = map[string]string{}
+			for _, kv := range where {
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok || k == "" {
+					return usageErrorf("--where wants key=value, got %q", kv)
+				}
+				req.Where[k] = v
+			}
+		}
+		resp, err := c.client.Search(ctx, req)
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatSearch(resp))
+		return nil
+	}
+}
+
+func setupGrep(fs *flag.FlagSet) runFunc {
+	ic := fs.Bool("i", false, "ignore case")
+	glob := fs.String("glob", "", "only files matching this path glob")
+	ctxLines := fs.Int("context", 0, "lines of context (max 10)")
+	limit := fs.Int("limit", 0, "max matches")
+	var zones stringList
+	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "one pattern"); err != nil {
+			return err
+		}
+		resp, err := c.client.Grep(ctx, api.GrepRequest{
+			Pattern: args[0], IgnoreCase: *ic, Zones: zones, PathGlob: *glob, Context: *ctxLines, Limit: *limit,
+		})
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatGrep(resp))
+		return nil
+	}
+}
+
+func setupLs(fs *flag.FlagSet) runFunc {
+	var zones stringList
+	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 0, 1, "at most one glob"); err != nil {
+			return err
+		}
+		req := api.LsRequest{Zones: zones}
+		if len(args) == 1 {
+			req.Glob = args[0]
+		}
+		resp, err := c.client.Ls(ctx, req)
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatLs(resp))
+		return nil
+	}
+}
+
+func setupRead(fs *flag.FlagSet) runFunc {
+	from := fs.String("from", "", "source note for resolving link texts")
+	lines := fs.String("lines", "", "line range a-b, a- or -b")
+	heading := fs.String("heading", "", "read only this heading's section")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, -1, "at least one path"); err != nil {
+			return err
+		}
+		resp, err := c.client.Read(ctx, api.ReadRequest{Paths: args, From: *from, Lines: *lines, Heading: *heading})
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatRead(resp))
+		return nil
+	}
+}
+
+func setupLinks(outgoing bool) func(fs *flag.FlagSet) runFunc {
+	return func(fs *flag.FlagSet) runFunc {
+		return func(ctx context.Context, c *runCtx, args []string) error {
+			if err := needArgs(args, 1, 1, "one path"); err != nil {
+				return err
+			}
+			req := api.LinksRequest{Path: args[0]}
+			var resp api.LinksResponse
+			var err error
+			if outgoing {
+				resp, err = c.client.Outlinks(ctx, req)
+			} else {
+				resp, err = c.client.Backlinks(ctx, req)
+			}
+			if err != nil {
+				return err
+			}
+			if c.json {
+				return printJSON(c.out, resp)
+			}
+			fmt.Fprint(c.out, formatLinks(resp, outgoing))
+			return nil
+		}
+	}
+}
+
+func setupResolve(fs *flag.FlagSet) runFunc {
+	from := fs.String("from", "", "source note the link is written in")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "one link"); err != nil {
+			return err
+		}
+		resp, err := c.client.Resolve(ctx, api.ResolveRequest{Link: args[0], From: *from})
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatResolve(resp))
+		return nil
+	}
+}
+
+func setupTags(fs *flag.FlagSet) runFunc {
+	var zones stringList
+	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
+			return err
+		}
+		resp, err := c.client.Tags(ctx, api.TagsRequest{Zones: zones})
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatTags(resp))
+		return nil
+	}
+}
+
+func setupLint(fs *flag.FlagSet) runFunc {
+	var zones stringList
+	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
+			return err
+		}
+		resp, err := c.client.Lint(ctx, api.LintRequest{Zones: zones})
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatLint(resp))
+		return nil
+	}
+}
+
+// ---- write commands ----
+
+// writeFlags are shared by every command that ends in an apply call.
+type writeFlags struct {
+	reason    *string
+	allowMine *bool
+}
+
+func addWriteFlags(fs *flag.FlagSet) *writeFlags {
+	return &writeFlags{
+		reason:    fs.String("m", "", "reason (commit message), required"),
+		allowMine: fs.Bool("allow-mine", false, "allow writing the personal (mine) zone"),
+	}
+}
+
+func (w *writeFlags) request(ops ...api.Op) (api.ApplyRequest, error) {
+	reason := strings.TrimSpace(*w.reason)
+	if reason == "" {
+		return api.ApplyRequest{}, usageErrorf("-m <reason> is required")
+	}
+	req := api.ApplyRequest{Ops: ops, Reason: reason}
+	if *w.allowMine {
+		req.Flags = map[string]bool{"allow_mine": true}
+	}
+	return req, nil
+}
+
+func visited(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
+}
+
+func commitApply(ctx context.Context, c *runCtx, req api.ApplyRequest) error {
+	resp, err := c.client.Apply(ctx, req)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return printJSON(c.out, resp)
+	}
+	fmt.Fprint(c.out, formatApply(resp))
+	return nil
+}
+
+// readInput returns the content of file, or of stdin when file is empty.
+func (e *env) readInput(file string) (string, error) {
+	var data []byte
+	var err error
+	if file == "" || file == "-" {
+		data, err = io.ReadAll(e.stdin)
+	} else {
+		data, err = os.ReadFile(file)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read input: %w", err)
+	}
+	return string(data), nil
+}
+
+func setupWrite(fs *flag.FlagSet) runFunc {
+	wf := addWriteFlags(fs)
+	file := fs.String("file", "", "read content from this file (default: stdin)")
+	sha := fs.String("sha", "", "sha256 of the file you last read (overwrite)")
+	isNew := fs.Bool("new", false, "the file must not exist yet")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "one path"); err != nil {
+			return err
+		}
+		if *isNew && *sha != "" {
+			return usageErrorf("--new and --sha are mutually exclusive")
+		}
+		op := api.Op{Op: api.OpWrite, Path: args[0]}
+		switch {
+		case *isNew:
+			empty := ""
+			op.SHA256 = &empty
+		case *sha != "":
+			op.SHA256 = sha
+		}
+		req, err := wf.request(op)
+		if err != nil {
+			return err
+		}
+		content, err := c.env.readInput(*file)
+		if err != nil {
+			return err
+		}
+		req.Ops[0].Content = content
+		return commitApply(ctx, c, req)
+	}
+}
+
+func setupEdit(fs *flag.FlagSet) runFunc {
+	wf := addWriteFlags(fs)
+	sha := fs.String("sha", "", "sha256 of the file you last read (required)")
+	oldText := fs.String("old", "", "text to replace")
+	newText := fs.String("new", "", "replacement text")
+	oldFile := fs.String("old-file", "", "read the text to replace from this file")
+	newFile := fs.String("new-file", "", "read the replacement from this file")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "one path"); err != nil {
+			return err
+		}
+		if *sha == "" {
+			return usageErrorf("--sha is required")
+		}
+		var oldV, newV string
+		switch {
+		case *oldFile != "" && !visited(fs, "old"):
+			b, err := os.ReadFile(*oldFile)
+			if err != nil {
+				return fmt.Errorf("read --old-file: %w", err)
+			}
+			oldV = string(b)
+		case visited(fs, "old") && *oldFile == "":
+			oldV = *oldText
+		default:
+			return usageErrorf("give exactly one of --old or --old-file")
+		}
+		switch {
+		case *newFile != "" && !visited(fs, "new"):
+			b, err := os.ReadFile(*newFile)
+			if err != nil {
+				return fmt.Errorf("read --new-file: %w", err)
+			}
+			newV = string(b)
+		case visited(fs, "new") && *newFile == "":
+			newV = *newText
+		default:
+			return usageErrorf("give exactly one of --new or --new-file")
+		}
+		if oldV == "" {
+			return usageErrorf("the text to replace must not be empty")
+		}
+		req, err := wf.request(api.Op{Op: api.OpEdit, Path: args[0], SHA256: sha, Old: oldV, New: newV})
+		if err != nil {
+			return err
+		}
+		return commitApply(ctx, c, req)
+	}
+}
+
+func setupAppend(fs *flag.FlagSet) runFunc {
+	wf := addWriteFlags(fs)
+	text := fs.String("text", "", "text to append")
+	file := fs.String("file", "", "read the text from this file (default: stdin)")
+	heading := fs.String("heading", "", "append at the end of this heading's section")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "one path"); err != nil {
+			return err
+		}
+		if visited(fs, "text") && *file != "" {
+			return usageErrorf("--text and --file are mutually exclusive")
+		}
+		req, err := wf.request(api.Op{Op: api.OpAppend, Path: args[0], Heading: *heading})
+		if err != nil {
+			return err
+		}
+		if visited(fs, "text") {
+			req.Ops[0].Text = *text
+		} else {
+			if req.Ops[0].Text, err = c.env.readInput(*file); err != nil {
+				return err
+			}
+		}
+		return commitApply(ctx, c, req)
+	}
+}
+
+func setupMv(fs *flag.FlagSet) runFunc {
+	wf := addWriteFlags(fs)
+	sha := fs.String("sha", "", "sha256 of the file you last read (required)")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 2, 2, "<from> <to>"); err != nil {
+			return err
+		}
+		if *sha == "" {
+			return usageErrorf("--sha is required")
+		}
+		req, err := wf.request(api.Op{Op: api.OpMove, Path: args[0], To: args[1], SHA256: sha})
+		if err != nil {
+			return err
+		}
+		return commitApply(ctx, c, req)
+	}
+}
+
+func setupRm(fs *flag.FlagSet) runFunc {
+	wf := addWriteFlags(fs)
+	sha := fs.String("sha", "", "sha256 of the file you last read (required)")
+	force := fs.Bool("force", false, "delete even if other notes link to it")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "one path"); err != nil {
+			return err
+		}
+		if *sha == "" {
+			return usageErrorf("--sha is required")
+		}
+		req, err := wf.request(api.Op{Op: api.OpRemove, Path: args[0], SHA256: sha, Force: *force})
+		if err != nil {
+			return err
+		}
+		return commitApply(ctx, c, req)
+	}
+}
+
+func setupApply(fs *flag.FlagSet) runFunc {
+	reason := fs.String("m", "", "reason; overrides the file's reason")
+	allowMine := fs.Bool("allow-mine", false, "allow writing the personal (mine) zone")
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "one JSON file (or - for stdin)"); err != nil {
+			return err
+		}
+		raw, err := c.env.readInput(args[0])
+		if err != nil {
+			return err
+		}
+		req, err := parseApplyFile([]byte(raw))
+		if err != nil {
+			return usageErrorf("%s: %v", args[0], err)
+		}
+		if r := strings.TrimSpace(*reason); r != "" {
+			req.Reason = r
+		}
+		if strings.TrimSpace(req.Reason) == "" {
+			return usageErrorf("no reason: pass -m or set \"reason\" in the file")
+		}
+		if len(req.Ops) == 0 {
+			return usageErrorf("the file has no ops")
+		}
+		if *allowMine {
+			if req.Flags == nil {
+				req.Flags = map[string]bool{}
+			}
+			req.Flags["allow_mine"] = true
+		}
+		return commitApply(ctx, c, req)
+	}
+}
+
+// parseApplyFile accepts an ApplyRequest object or a bare array of ops.
+func parseApplyFile(raw []byte) (api.ApplyRequest, error) {
+	var req api.ApplyRequest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.HasPrefix(trimmed, []byte("[")) {
+		if err := dec.Decode(&req.Ops); err != nil {
+			return req, fmt.Errorf("invalid ops array: %w", err)
+		}
+		return req, nil
+	}
+	if err := dec.Decode(&req); err != nil {
+		return req, fmt.Errorf("invalid JSON: %w", err)
+	}
+	return req, nil
+}
