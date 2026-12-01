@@ -66,7 +66,9 @@ var (
 	// Where a tag may start is decided separately in scanInlineTags.
 	tagRe = regexp.MustCompile("#([^\\s!-,.:-@\\[-\\^`{-~\\x{2000}-\\x{206F}\\x{2E00}-\\x{2E7F}]+)")
 	// Link destination of an inline markdown link; the link text stays scannable.
-	mdLinkDestRe = regexp.MustCompile(`\]\(([^)\n]*)\)`)
+	// A destination containing spaces (other than before a quoted title) is not
+	// a destination, so its content stays plain text.
+	mdLinkDestRe = regexp.MustCompile(`\]\(\s*(?:<[^>\n]*>|[^\s()<>]*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)`)
 	// An HTML tag (or comment) ending at the end of the matched text.
 	htmlTagEndRe = regexp.MustCompile(`<(?:/?[A-Za-z][^<>\n]*|!--[^\n]*?--)>$`)
 	urlRe        = regexp.MustCompile(`(?:https?|ftp)://[^\s<>)\]]+`)
@@ -341,7 +343,7 @@ func scanBlockIDs(body []byte, base int, code ranges, lines lineIndex) []Block {
 func scanInlineTags(body []byte, base int, code, tables, links ranges) []string {
 	skip := []span(nil)
 	for _, m := range mdLinkDestRe.FindAllSubmatchIndex(body, -1) {
-		skip = append(skip, span{base + m[2] - 1, base + m[3] + 1}) // "(" .. ")"
+		skip = append(skip, span{base + m[0] + 1, base + m[1]}) // "(" .. ")"
 	}
 	for _, m := range urlRe.FindAllIndex(body, -1) {
 		skip = append(skip, span{base + m[0], base + m[1]})
@@ -360,15 +362,29 @@ func scanInlineTags(body []byte, base int, code, tables, links ranges) []string 
 		if !ok {
 			continue
 		}
-		prevEnd = m[1]
 		tag := string(body[m[2]:m[3]])
-		// The closing underscores of "_#tag_" belong to the emphasis, not the tag.
-		if delim != "" && delim[0] == '_' {
-			tag = strings.TrimSuffix(tag, delim)
+		switch {
+		case delim != "" && delim[0] == '_':
+			// Closing underscores of "_#tag_" belong to the emphasis, not the tag;
+			// a closer longer than the opener leaves the span unmatched.
+			trimmed := strings.TrimRight(tag, "_")
+			if len(tag)-len(trimmed) > len(delim) {
+				continue
+			}
+			tag = strings.TrimSuffix(tag, strings.Repeat("_", min(len(tag)-len(trimmed), len(delim))))
+		case delim != "" && delim[0] == '*':
+			run := 0
+			for m[3]+run < len(body) && body[m[3]+run] == '*' {
+				run++
+			}
+			if run > len(delim) {
+				continue
+			}
 		}
-		if tag == "" || strings.Trim(tag, "0123456789") == "" { // numeric-only is not a tag
+		if tag == "" || strings.Trim(tag, "0123456789") == "" { // numeric-only is not a tag, nor does it chain
 			continue
 		}
+		prevEnd = m[1]
 		out = append(out, tag)
 	}
 	return out
@@ -384,8 +400,11 @@ func tagMayStart(body []byte, hash, prevEnd int, inTable bool) (delim string, ok
 		return "", true
 	}
 	switch prev := body[hash-1]; prev {
-	case ' ', '\t', '\n', '\r', '\f', '[':
+	case ' ', '\t', '\n', '\r', '\f':
 		return "", true
+	case '[':
+		// The bracket must be closed later on the line.
+		return "", bytes.IndexByte(body[hash:lineEnd(body, hash)], ']') >= 0
 	case '|':
 		return "", inTable
 	case '>':
@@ -401,12 +420,12 @@ func tagMayStart(body []byte, hash, prevEnd int, inTable bool) (delim string, ok
 		default:
 			return "", false
 		}
-		delim = string(bytes.Repeat([]byte{prev}, n))
-		le := bytes.IndexByte(body[hash:], '\n')
-		if le < 0 {
-			le = len(body) - hash
+		if prev == '_' && n < hash && isWordRune(body[:hash-n]) {
+			return "", false // intraword underscore cannot open emphasis
 		}
-		if !closesLater(body[hash:hash+le], delim) {
+		delim = string(bytes.Repeat([]byte{prev}, n))
+		// An unclosed %% comment runs to the end of the document.
+		if prev != '%' && !closesLater(body[hash:lineEnd(body, hash)], delim) {
 			return "", false
 		}
 		return delim, true
@@ -414,9 +433,27 @@ func tagMayStart(body []byte, hash, prevEnd int, inTable bool) (delim string, ok
 	return "", false
 }
 
+// lineEnd returns the offset of the newline ending the line containing off,
+// or len(body).
+func lineEnd(body []byte, off int) int {
+	if i := bytes.IndexByte(body[off:], '\n'); i >= 0 {
+		return off + i
+	}
+	return len(body)
+}
+
+// isWordRune reports whether b ends with a letter or digit.
+func isWordRune(b []byte) bool {
+	r, _ := utf8.DecodeLastRune(b)
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
 // closesLater reports whether line contains the closing form of delim. An
 // underscore run only closes when not followed by an alphanumeric character.
 func closesLater(line []byte, delim string) bool {
+	if delim[0] == '_' {
+		delim = "_" // a shorter closing run still pairs with a longer opener
+	}
 	for off := 0; ; {
 		i := bytes.Index(line[off:], []byte(delim))
 		if i < 0 {
