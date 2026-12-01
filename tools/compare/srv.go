@@ -16,6 +16,13 @@ type SrvAPI interface {
 	Tags(ctx context.Context, req api.TagsRequest) (api.TagsResponse, error)
 	Lint(ctx context.Context, req api.LintRequest) (api.LintResponse, error)
 	Search(ctx context.Context, req api.SearchRequest) (api.SearchResponse, error)
+	Outline(ctx context.Context, req api.OutlineRequest) (api.OutlineResponse, error)
+	Aliases(ctx context.Context, req api.AliasesRequest) (api.AliasesResponse, error)
+	Orphans(ctx context.Context, req api.GraphRequest) (api.PathsResponse, error)
+	Deadends(ctx context.Context, req api.GraphRequest) (api.PathsResponse, error)
+	Folders(ctx context.Context, req api.FoldersRequest) (api.FoldersResponse, error)
+	Properties(ctx context.Context, req api.PropertiesRequest) (api.PropertiesResponse, error)
+	Tasks(ctx context.Context, req api.TasksRequest) (api.TasksResponse, error)
 }
 
 const readBatch = 20
@@ -73,4 +80,60 @@ func exportSrv(ctx context.Context, s SrvAPI) (*srvExport, error) {
 		return nil, fmt.Errorf("obs-srv lint: %w", err)
 	}
 	return exp, nil
+}
+
+// maxTasks is the largest page obs-srv returns for tasks.
+const maxTasks = 5000
+
+// srvExtra is what obs-srv answers for the categories besides links and tags.
+// A failed call has an entry in Errors and an empty value.
+type srvExtra struct {
+	Orphans, OrphansAll   []string
+	Deadends, DeadendsAll []string
+	Aliases               []api.AliasEntry
+	Folders               []string
+	Properties            []api.PropertyInfo
+	Tasks                 []api.Task
+	TasksTruncated        bool
+	Errors                map[string]string
+}
+
+// collectSrvExtra queries every zone; scoping happens when comparing.
+func collectSrvExtra(ctx context.Context, s SrvAPI) *srvExtra {
+	x := &srvExtra{Errors: map[string]string{}}
+	fail := func(cat string, err error) bool {
+		if err != nil {
+			x.Errors[cat] = err.Error()
+		}
+		return err == nil
+	}
+	if r, err := s.Orphans(ctx, api.GraphRequest{}); fail(CatOrphans, err) {
+		x.Orphans = r.Paths
+	}
+	if r, err := s.Orphans(ctx, api.GraphRequest{All: true}); fail(CatOrphansAll, err) {
+		x.OrphansAll = r.Paths
+	}
+	if r, err := s.Deadends(ctx, api.GraphRequest{}); fail(CatDeadends, err) {
+		x.Deadends = r.Paths
+	}
+	if r, err := s.Deadends(ctx, api.GraphRequest{All: true}); fail(CatDeadendsAll, err) {
+		x.DeadendsAll = r.Paths
+	}
+	if r, err := s.Aliases(ctx, api.AliasesRequest{}); fail(CatAliases, err) {
+		x.Aliases = r.Aliases
+	}
+	if r, err := s.Folders(ctx, api.FoldersRequest{}); fail(CatFolders, err) {
+		for _, f := range r.Folders {
+			if p := strings.Trim(f.Path, "/"); p != "" {
+				x.Folders = append(x.Folders, p)
+			}
+		}
+	}
+	if r, err := s.Properties(ctx, api.PropertiesRequest{}); fail(CatPropNames, err) {
+		x.Properties = r.Properties
+	}
+	if r, err := s.Tasks(ctx, api.TasksRequest{Limit: maxTasks}); fail(CatTasks, err) {
+		x.Tasks, x.TasksTruncated = r.Tasks, r.Truncated
+	}
+	return x
 }

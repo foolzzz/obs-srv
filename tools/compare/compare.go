@@ -56,6 +56,7 @@ type Item struct {
 	Detail       string   `json:"detail,omitempty"`
 	OnlyObsidian []string `json:"only_obsidian,omitempty"`
 	OnlyObsSrv   []string `json:"only_obs_srv,omitempty"`
+	Diff         string   `json:"diff,omitempty"` // short unified diff (rename check)
 
 	tieBreak bool // counted under ClassTieBreak as well
 }
@@ -97,6 +98,16 @@ type QueryResult struct {
 	Capped        bool     `json:"capped,omitempty"` // Obsidian hit the result cap; ordering decides the overlap, so it is informational
 	Misses        []string `json:"misses,omitempty"`
 	Error         string   `json:"error,omitempty"`
+
+	// Full recall: obs-srv's top 200 against all of Obsidian's hits in the
+	// compared zones. Recall is -1 when the query was not scored.
+	RecallObsidian int      `json:"recall_obsidian"`
+	RecallSrv      int      `json:"recall_obs_srv"`
+	RecallBoth     int      `json:"recall_both"`
+	Recall         float64  `json:"recall"`
+	SrvTotal       int      `json:"obs_srv_total"` // matching notes in obs-srv before its limit
+	Over200        bool     `json:"over_200,omitempty"`
+	RecallMisses   []string `json:"recall_misses,omitempty"`
 }
 
 // Result is the full comparison, written as diff.json.
@@ -107,6 +118,12 @@ type Result struct {
 	FrontmatterLinks []FMLink       `json:"frontmatter_links"`
 	Search           []QueryResult  `json:"search,omitempty"`
 	LintCounts       map[string]int `json:"obs_srv_lint_counts"`
+
+	Errors          []CategoryError `json:"errors,omitempty"`  // categories that could not be compared
+	Notices         []string        `json:"notices,omitempty"` // caveats that affect how to read a category
+	AliasesUnparsed []string        `json:"aliases_unparsed,omitempty"`
+	PropertyTypes   []PropTypeRow   `json:"property_types,omitempty"`
+	Rename          *RenameReport   `json:"rename,omitempty"`
 }
 
 type comparer struct {
@@ -115,6 +132,7 @@ type comparer struct {
 	srv      *srvExport
 	res      *Result
 	stats    map[string]*Stats
+	both     []notePair // notes known to both sides
 }
 
 func zonePrefixes(zones []string) []string {
@@ -182,6 +200,7 @@ func newComparer(obs *obsExport, srv *srvExport, zones []string) *comparer {
 		"external_commits":       len(srv.Lint.ExternalCommits),
 	}}
 	both := c.compareFiles()
+	c.both = both
 	c.compareLinks(both)
 	c.compareBacklinks(both)
 	c.compareUnresolved(both)
@@ -236,6 +255,9 @@ func (c *comparer) finish() {
 var categoryOrder = map[string]int{
 	CatFiles: 0, CatLinks: 1, CatBacklinks: 2, CatUnresolved: 3,
 	CatTagsNote: 4, CatTagsTag: 5, CatProperties: 6, CatSearch: 7,
+	CatOrphans: 8, CatOrphansAll: 9, CatDeadends: 10, CatDeadendsAll: 11,
+	CatAliases: 12, CatFolders: 13, CatPropNames: 14, CatTasks: 15,
+	CatOutline: 16, CatSearchRecall: 17, CatRename: 18,
 }
 
 // notePair holds the canonical path (Obsidian's spelling) of a note present on both sides.
@@ -675,10 +697,13 @@ func (c *comparer) compareProperties(both []notePair) {
 
 // ---- search ----
 
+// searchCap is the result count of the ordering comparison.
+const searchCap = 30
+
 // compareSearch scores one query: obsPaths is Obsidian's list (already
 // restricted to the zones), srvPaths is obs-srv's.
 func (c *comparer) compareSearch(query string, obsPaths, srvPaths []string) QueryResult {
-	const capN = 30
+	const capN = searchCap
 	// With Obsidian at the cap, which hits it returns depends on its ranking,
 	// so the overlap is reported but not counted in the summary.
 	capped := len(obsPaths) >= capN
@@ -686,7 +711,7 @@ func (c *comparer) compareSearch(query string, obsPaths, srvPaths []string) Quer
 		obsPaths = obsPaths[:capN]
 	}
 	srvSet := toSet(lowerAll(srvPaths))
-	qr := QueryResult{Query: query, ObsidianCount: len(obsPaths), SrvCount: len(srvPaths), Coverage: -1, Capped: capped}
+	qr := QueryResult{Query: query, ObsidianCount: len(obsPaths), SrvCount: len(srvPaths), Coverage: -1, Recall: -1, Capped: capped}
 	for _, p := range obsPaths {
 		it := Item{Category: CatSearch, Scope: c.scope(p), Path: p, Raw: query, Class: ClassSame}
 		if srvSet[strings.ToLower(p)] {
