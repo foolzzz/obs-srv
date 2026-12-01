@@ -5,10 +5,24 @@ package index
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/ofm"
+	"github.com/foolzzz/obs-srv/internal/vault"
 	"github.com/foolzzz/obs-srv/internal/zone"
 )
 
@@ -64,22 +78,177 @@ type Snapshot struct {
 	In      map[string][]ResolvedLink // target path -> links resolving to it (Resolved, ViaAlias)
 	Lower   map[string]string         // lowercase path -> exact path
 	BuiltAt time.Time
+
+	// Lookup tables derived from Files and Notes, built once on first use so
+	// snapshots constructed by hand work too.
+	lookupOnce sync.Once
+	byBase     map[string][]string // lowercase base name -> exact paths
+	byAlias    map[string][]string // lowercase alias -> exact note paths
+	lower      map[string]string   // Lower, or derived from Files when Lower is nil
+}
+
+func (s *Snapshot) prepare() {
+	s.lookupOnce.Do(func() {
+		s.lower = s.Lower
+		if s.lower == nil {
+			s.lower = make(map[string]string, len(s.Files))
+			for p := range s.Files {
+				s.lower[strings.ToLower(p)] = p
+			}
+		}
+		s.byBase = make(map[string][]string, len(s.Files))
+		for p := range s.Files {
+			b := strings.ToLower(path.Base(p))
+			s.byBase[b] = append(s.byBase[b], p)
+		}
+		s.byAlias = make(map[string][]string)
+		for p, n := range s.Notes {
+			seen := map[string]bool{}
+			for _, a := range n.Aliases {
+				k := strings.ToLower(strings.TrimSpace(a))
+				if k != "" && !seen[k] {
+					seen[k] = true
+					s.byAlias[k] = append(s.byAlias[k], p)
+				}
+			}
+		}
+	})
 }
 
 // Build resolves every link and returns a complete snapshot.
 func Build(files []*File, notes []*Note, builtAt time.Time) *Snapshot {
-	panic("index.Build: not implemented")
+	s := &Snapshot{
+		Files:   make(map[string]*File, len(files)),
+		Notes:   make(map[string]*Note, len(notes)),
+		Out:     make(map[string][]ResolvedLink, len(notes)),
+		In:      make(map[string][]ResolvedLink),
+		Lower:   make(map[string]string, len(files)),
+		BuiltAt: builtAt,
+	}
+	for _, f := range files {
+		s.Files[f.Path] = f
+		s.Lower[strings.ToLower(f.Path)] = f.Path
+	}
+	for _, n := range notes {
+		s.Notes[n.Path] = n
+	}
+	s.prepare()
+
+	// Iterate in path order so In lists are deterministic.
+	paths := make([]string, 0, len(s.Notes))
+	for p := range s.Notes {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		n := s.Notes[p]
+		out := make([]ResolvedLink, len(n.Links))
+		for i, l := range n.Links {
+			rl := ResolvedLink{Link: l, Source: p, Resolution: s.Resolve(l.Target, p)}
+			out[i] = rl
+			if k := rl.Resolution.Kind; k == Resolved || k == ViaAlias {
+				s.In[rl.Resolution.Path] = append(s.In[rl.Resolution.Path], rl)
+			}
+		}
+		s.Out[p] = out
+	}
+	return s
 }
 
 // Lookup finds a file by path, case-insensitively, returning its exact path.
 func (s *Snapshot) Lookup(path string) (string, bool) {
-	panic("Snapshot.Lookup: not implemented")
+	s.prepare()
+	p, ok := s.lower[strings.ToLower(path)]
+	return p, ok
+}
+
+// pickCandidates decides what several matching files mean. Today every tie is
+// Ambiguous; the choice is isolated here so a tie-break rule (for example
+// "closest to the source note") can be added without touching the lookup.
+func pickCandidates(cands []string) Resolution {
+	switch len(cands) {
+	case 0:
+		return Resolution{Kind: Unresolved}
+	case 1:
+		return Resolution{Kind: Resolved, Path: cands[0]}
+	}
+	sorted := append([]string(nil), cands...)
+	sort.Strings(sorted)
+	return Resolution{Kind: Ambiguous, Candidates: sorted}
 }
 
 // Resolve resolves a link target (no fragment, no alias) as written in note
 // `from` ("" = vault root).
 func (s *Snapshot) Resolve(target, from string) Resolution {
-	panic("Snapshot.Resolve: not implemented")
+	s.prepare()
+	if target == "" {
+		return Resolution{Kind: Self, Path: from}
+	}
+	rootOnly := false
+	if strings.HasPrefix(target, "/") {
+		target = strings.TrimLeft(target, "/")
+		rootOnly = true
+		if target == "" {
+			return Resolution{Kind: Unresolved}
+		}
+	}
+
+	// A name that does not end in ".md" is tried as a note first, then as is.
+	forms := []string{target}
+	if !strings.EqualFold(path.Ext(target), ".md") {
+		forms = []string{target + ".md", target}
+	}
+	for _, f := range forms {
+		if cands := s.find(f, from, rootOnly); len(cands) > 0 {
+			return pickCandidates(cands)
+		}
+	}
+
+	if notes := s.byAlias[strings.ToLower(target)]; len(notes) > 0 {
+		if len(notes) == 1 {
+			return Resolution{Kind: ViaAlias, Path: notes[0]}
+		}
+		r := pickCandidates(notes)
+		return r
+	}
+	return Resolution{Kind: Unresolved}
+}
+
+// find returns the files named by one candidate form: path-like names try
+// exact path, source-relative path, then path suffix; bare names match on the
+// file name. The first level with any hit wins.
+func (s *Snapshot) find(name, from string, rootOnly bool) []string {
+	lname := strings.ToLower(name)
+	if rootOnly || strings.Contains(name, "/") {
+		if p, ok := s.lower[lname]; ok {
+			return []string{p}
+		}
+		if rootOnly {
+			return nil
+		}
+	} else {
+		return s.byBase[lname]
+	}
+	if rel := path.Join(path.Dir(from), name); !strings.HasPrefix(rel, "../") && rel != ".." {
+		if p, ok := s.lower[strings.ToLower(rel)]; ok {
+			return []string{p}
+		}
+	}
+	var out []string
+	suffix := "/" + lname
+	for _, p := range s.byBase[path.Base(lname)] {
+		if strings.HasSuffix(strings.ToLower(p), suffix) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+type cacheEntry struct {
+	size  int64
+	mtime time.Time
+	file  *File
+	note  *Note // nil for non-markdown files
 }
 
 // Index owns the current snapshot and refreshes it from disk.
@@ -87,6 +256,9 @@ type Index struct {
 	root  string
 	zones *zone.Set
 	cur   atomic.Pointer[Snapshot]
+
+	mu    sync.Mutex // serializes Rebuild and Scan, guards cache
+	cache map[string]*cacheEntry
 }
 
 // New creates an index over root. Call Rebuild before serving.
@@ -99,12 +271,207 @@ func (ix *Index) Current() *Snapshot { return ix.cur.Load() }
 
 // Rebuild reads every non-hidden file under root and swaps in a new snapshot.
 func (ix *Index) Rebuild(ctx context.Context) error {
-	panic("Index.Rebuild: not implemented")
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	_, err := ix.refresh(ctx, false)
+	return err
 }
 
 // Scan stats every file, reparses those whose size or mtime changed, picks up
 // additions and deletions, and swaps in a new snapshot if anything changed.
 // It returns the changed paths (added, modified or removed).
 func (ix *Index) Scan(ctx context.Context) ([]string, error) {
-	panic("Index.Scan: not implemented")
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	return ix.refresh(ctx, true)
+}
+
+// refresh walks the vault and builds a snapshot. With reuse, entries whose
+// size and mtime are unchanged are taken from the cache, and the snapshot is
+// only swapped when something changed (or none exists yet).
+func (ix *Index) refresh(ctx context.Context, reuse bool) ([]string, error) {
+	zs := ix.zones
+	if zs == nil {
+		var err error
+		if zs, err = zone.NewSet(nil); err != nil {
+			return nil, err
+		}
+	}
+	prev := ix.cache
+	if !reuse {
+		prev = nil
+	}
+	next := make(map[string]*cacheEntry, len(prev))
+	var changed []string
+	var todo []pending // files to (re)read, loaded in parallel after the walk
+
+	// The root itself may be a symlink (e.g. a mounted volume); WalkDir would
+	// not descend into it.
+	root, err := filepath.EvalSymlinks(ix.root)
+	if err != nil {
+		return nil, err
+	}
+	err = filepath.WalkDir(root, func(abs string, d fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && abs != root {
+				return nil // vanished while walking
+			}
+			return err
+		}
+		if abs == root {
+			return nil
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if vault.IsHidden(rel) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() { // symlinks, sockets, devices
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if old, ok := prev[rel]; ok && old.size == info.Size() && old.mtime.Equal(info.ModTime()) {
+			next[rel] = old
+			return nil
+		}
+		todo = append(todo, pending{abs, rel, info})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := ix.loadAll(ctx, todo, zs)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range loaded {
+		if l.entry == nil { // vanished since the walk
+			continue
+		}
+		next[l.rel] = l.entry
+		changed = append(changed, l.rel)
+	}
+	for p := range prev {
+		if _, ok := next[p]; !ok {
+			changed = append(changed, p)
+		}
+	}
+	sort.Strings(changed)
+
+	if reuse && len(changed) == 0 && ix.cur.Load() != nil {
+		return nil, nil
+	}
+	files := make([]*File, 0, len(next))
+	var notes []*Note
+	for _, e := range next {
+		files = append(files, e.file)
+		if e.note != nil {
+			notes = append(notes, e.note)
+		}
+	}
+	ix.cache = next
+	ix.cur.Store(Build(files, notes, time.Now()))
+	return changed, nil
+}
+
+type pending struct {
+	abs, rel string
+	info     fs.FileInfo
+}
+
+type loadResult struct {
+	rel   string
+	entry *cacheEntry
+}
+
+// loadAll reads and parses files concurrently; opening files dominates cold
+// builds, so a small worker pool pays off. A file that disappears is skipped.
+func (ix *Index) loadAll(ctx context.Context, todo []pending, zs *zone.Set) ([]loadResult, error) {
+	out := make([]loadResult, len(todo))
+	workers := min(runtime.GOMAXPROCS(0), 8, max(len(todo), 1))
+	var (
+		wg       sync.WaitGroup
+		next     atomic.Int64
+		errOnce  sync.Once
+		firstErr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(todo) || ctx.Err() != nil {
+					return
+				}
+				t := todo[i]
+				e, err := ix.load(t.abs, t.rel, t.info, zs)
+				switch {
+				case err == nil:
+					out[i] = loadResult{t.rel, e}
+				case errors.Is(err, fs.ErrNotExist):
+				default:
+					errOnce.Do(func() { firstErr = fmt.Errorf("index %s: %w", t.rel, err) })
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return out, firstErr
+}
+
+func (ix *Index) load(abs, rel string, info fs.FileInfo, zs *zone.Set) (*cacheEntry, error) {
+	f := &File{Path: rel, Zone: zs.Of(rel).Name, Size: info.Size(), ModTime: info.ModTime()}
+	e := &cacheEntry{size: info.Size(), mtime: info.ModTime(), file: f}
+	h := sha256.New()
+	if vault.IsMarkdown(rel) {
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			return nil, err
+		}
+		h.Write(data)
+		f.SHA256 = hex.EncodeToString(h.Sum(nil))
+		f.Size = int64(len(data))
+		content := string(data)
+		e.note = &Note{
+			File:    *f,
+			Parsed:  ofm.Parse(data),
+			Title:   strings.TrimSuffix(path.Base(rel), path.Ext(rel)),
+			Content: content,
+			Lower:   strings.ToLower(content),
+		}
+		return e, nil
+	}
+	fh, err := os.Open(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	if _, err := io.Copy(h, fh); err != nil {
+		return nil, err
+	}
+	f.SHA256 = hex.EncodeToString(h.Sum(nil))
+	return e, nil
 }
