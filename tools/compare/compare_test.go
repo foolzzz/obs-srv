@@ -142,8 +142,8 @@ func fixtureSrv() *fakeSrv {
 		r.Frontmatter = fm
 		f.notes[path] = r
 	}
-	setFM(tc, map[string]any{"tags": []any{"garden", "veg"}})
-	setFM("codex-mem/Compost.md", map[string]any{"tags": "organic"})
+	setFM(tc, map[string]any{"tags": []any{"garden", "veg"}, "aliases": []any{"Tomatoes"}})
+	setFM("codex-mem/Compost.md", map[string]any{"tags": "organic", "aliases": []any{"Humus"}})
 	setFM("mine/Kyoto.md", map[string]any{"tag": "travel"})
 	f.entries = append(f.entries, api.NoteMeta{Path: "codex-mem/diagram.png", Zone: "codex-mem"})
 	f.tags = []api.TagCount{
