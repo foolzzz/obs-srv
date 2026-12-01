@@ -29,6 +29,14 @@ entry). Do not pass `--token` on the command line.
 - `obs-cli tags`: all tags and their notes.
 - `obs-cli backlinks <path>` / `outlinks <path>`: who links here / what this links to.
 - `obs-cli resolve '[[some link]]' [--from <note>]`: which note a link means.
+- `obs-cli outline <path>`: headings with levels and line numbers (pair with `read --heading`).
+- `obs-cli aliases` / `obs-cli properties [--name P]` / `obs-cli folders [prefix]`: vault-wide
+  aliases, frontmatter properties (counts, types, per-note values) and folders.
+- `obs-cli orphans` / `obs-cli deadends` (`--all` adds attachments): notes nothing links to /
+  notes that link to nothing.
+- `obs-cli tasks [--todo | --done] [--glob 'dir/**']`: checkbox tasks with path and line.
+- `obs-cli history <path>`, `history:read <path> <commit>`, `history:diff <path> <from> [to]`:
+  the file's git history, an old version, a diff.
 
 ## Read
 
@@ -53,13 +61,16 @@ Read the file first to get its sha256.
 | Replace a whole note | `obs-cli write <path> --sha <sha> --file note.md -m "..."` |
 | Rename or move | `obs-cli mv <from> <to> --sha <sha> -m "..."` (links to the note are rewritten) |
 | Delete | `obs-cli rm <path> --sha <sha> -m "..."` (refused while other notes link to it, and the error lists them; `--force` overrides) |
+| Set or remove a frontmatter property | `obs-cli property:set <path> <name> <value> --sha <sha> [--type text\|number\|boolean\|list] -m "..."` / `obs-cli property:remove <path> <name> --sha <sha> -m "..."` (only that property's lines change) |
+| Tick or untick a task | `obs-cli task <path> --line N --done\|--todo --sha <sha> -m "..."` (line from `tasks`) |
+| Restore an old version | `obs-cli restore <path> <commit> --sha <sha> -m "..."` (a new commit; history is kept) |
 | Several files at once | `obs-cli apply changes.json -m "..."` |
 
 Use `apply` when changes belong together, for example a new note plus its entry
 in an index: one all-or-nothing commit. The file is
 `{"ops":[{"op":"write","path":"a.md","sha256":"","content":"..."},{"op":"append","path":"index.md","text":"- [[a]]"}]}`.
-Ops are `write`, `edit`, `append`, `mv`, `rm`; `sha256: ""` on write means the
-file must not exist.
+Ops are `write`, `edit`, `append`, `mv`, `rm`, `prop_set` (`name`, `value`), `prop_rm` (`name`)
+and `task` (`line`, `status`: `x` or a space); `sha256: ""` on write means the file must not exist.
 
 Keep long text out of the command line: use `--file`, `--old-file`,
 `--new-file`, or pipe it on stdin. A successful write prints

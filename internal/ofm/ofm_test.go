@@ -371,3 +371,24 @@ func TestParseNeverPanicsOnOddInput(t *testing.T) {
 		}
 	}
 }
+
+func TestAliasesKeepOnlyStrings(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"numbers and booleans dropped", "---\naliases: [1063001, real alias, true, 2.5]\n---\n", []string{"real alias"}},
+		{"numeric scalar dropped", "---\naliases: 123\n---\n", nil},
+		{"string scalar kept", "---\naliases: one\n---\n", []string{"one"}},
+		{"alias key too", "---\nalias: [x, 7]\n---\n", []string{"x"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := Parse([]byte(c.in)).Aliases
+			if strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Errorf("Aliases = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
