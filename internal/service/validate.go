@@ -31,6 +31,14 @@ func normalizeSearch(req api.SearchRequest) (api.SearchRequest, error) {
 	if utf8.RuneCountInString(req.Query) > maxQueryChars {
 		return req, api.Errorf(api.CodeBadRequest, "query longer than %d characters", maxQueryChars)
 	}
+	switch req.Mode {
+	case "", api.SearchKeyword:
+		req.Mode = api.SearchKeyword
+	case api.SearchObsidian:
+		return req, ErrNotImplemented
+	default:
+		return req, api.Errorf(api.CodeBadRequest, "unknown search mode %q (want %q or %q)", req.Mode, api.SearchKeyword, api.SearchObsidian)
+	}
 	req.Limit = clamp(req.Limit, defaultSearch, 1, maxSearch)
 	return req, nil
 }

@@ -46,7 +46,14 @@ type NoteMeta struct {
 
 // ---- search ----
 
+// Search modes.
+const (
+	SearchKeyword  = "keyword"  // default: words as case-insensitive substrings, notes matching more words rank first
+	SearchObsidian = "obsidian" // Obsidian search syntax: operators (path:, file:, tag:, line:, section:, block:, task:, [prop:value]...), "phrases", OR, -negation, (groups), /regex/
+)
+
 type SearchRequest struct {
+	Mode  string            `json:"mode,omitempty"` // SearchKeyword (default) or SearchObsidian
 	Query string            `json:"query"`
 	Limit int               `json:"limit,omitempty"` // default 10, max 200
 	Zones []string          `json:"zones,omitempty"` // empty = zones with search_default

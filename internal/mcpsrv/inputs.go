@@ -6,7 +6,8 @@ import "github.com/foolzzz/obs-srv/pkg/api"
 // directly) and add descriptions for the tool schemas.
 
 type searchInput struct {
-	Query string            `json:"query" jsonschema:"search terms separated by whitespace"`
+	Mode  string            `json:"mode,omitempty" jsonschema:"keyword (default) or obsidian (Obsidian search syntax with operators such as tag:, path:, line:, [prop:value], OR, -term)"`
+	Query string            `json:"query" jsonschema:"search terms separated by whitespace, or an Obsidian search query when mode is obsidian"`
 	Limit int               `json:"limit,omitempty" jsonschema:"max hits, default 10, max 200"`
 	Zones []string          `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means the default search zones"`
 	Tags  []string          `json:"tags,omitempty" jsonschema:"note must carry all of these tags"`
