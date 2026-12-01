@@ -60,6 +60,16 @@ func TestParseFrontmatter(t *testing.T) {
 		{"aliases list", "---\naliases: [Dirt, ' 土壤 ', '']\n---\n", map[string]any{"aliases": []any{"Dirt", " 土壤 ", ""}}, false, "", "aliases: [Dirt, ' 土壤 ', '']\n", []string{"Dirt", "土壤"}},
 		{"alias single", "---\nalias: Mulch\n---\n", map[string]any{"alias": "Mulch"}, false, "", "alias: Mulch\n", []string{"Mulch"}},
 		{"aliases then alias", "---\naliases: [A]\nalias: B\n---\n", map[string]any{"aliases": []any{"A"}, "alias": "B"}, false, "", "aliases: [A]\nalias: B\n", []string{"A", "B"}},
+		{"placeholder value is a mapping key", "---\na: {{x}}\nb: ok\n---\n", map[string]any{"a": map[string]any{"{ x }": nil}, "b": "ok"}, false, "", "a: {{x}}\nb: ok\n", nil},
+		{"placeholder with colon", "---\ncreated: {{date:YYYY-MM-DD}}\nstatus: active\n---\n", map[string]any{"created": map[string]any{"{ date:YYYY-MM-DD }": nil}, "status": "active"}, false, "", "created: {{date:YYYY-MM-DD}}\nstatus: active\n", nil},
+		{"null key becomes empty string", "---\n: novalue\nb: ok\n---\n", map[string]any{"": "novalue", "b": "ok"}, false, "", ": novalue\nb: ok\n", nil},
+		{"mapping key with value", "---\n? {a: 1, b}\n: v\n---\n", map[string]any{"{ a: 1, b }": "v"}, false, "", "? {a: 1, b}\n: v\n", nil},
+		{"sequence key", "---\n? [x, y]\n: v\n---\n", map[string]any{"[ x, y ]": "v"}, false, "", "? [x, y]\n: v\n", nil},
+		{"placeholder keeps aliases", "---\nd: {{x}}\naliases: [A]\n---\n", map[string]any{"d": map[string]any{"{ x }": nil}, "aliases": []any{"A"}}, false, "", "d: {{x}}\naliases: [A]\n", []string{"A"}},
+		{"unclosed flow is an error", "---\na: [unclosed\nb: ok\n---\n", nil, true, "", "a: [unclosed\nb: ok\n", nil},
+		{"bad indent is an error", "---\na: ok\n  bad indent: x\nb: 2\n---\n", nil, true, "", "a: ok\n  bad indent: x\nb: 2\n", nil},
+		{"duplicate key is an error", "---\na: 1\na: 2\n---\n", nil, true, "", "a: 1\na: 2\n", nil},
+		{"unterminated string is an error", "---\nt: \"unterminated\nb: ok\n---\n", nil, true, "", "t: \"unterminated\nb: ok\n", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

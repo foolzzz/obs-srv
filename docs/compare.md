@@ -70,7 +70,11 @@ Obsidian names types `text`, `multitext`, `number`, `checkbox`, `date`, `datetim
 
 ### Tasks and aliases
 
-The Obsidian `tasks` text is the whole line. `aliases verbose` prints `alias<TAB>path`; a line without a TAB is joined with a later line that looks like a path, and lines that cannot be placed are listed under "Unparsed alias lines". obs-srv returns at most 5000 tasks; when it truncates, Obsidian tasks that sort after the last returned one are left out and a notice says so.
+The Obsidian `tasks` text is the whole line. `aliases verbose` prints `alias<TAB>path1, path2` (all paths carrying the alias on one line, split on `, ` and compared as (alias, path) pairs); a line without a TAB is joined with a later line that looks like a path, and lines that cannot be placed are listed under "Unparsed alias lines". obs-srv returns at most 5000 tasks; when it truncates, Obsidian tasks that sort after the last returned one are left out and a notice says so.
+
+### Orphans and dead ends
+
+obs-srv lists markdown notes only. Obsidian 1.15.1's `deadends` ignores its own `all` flag and `orphans` also lists files with other extensions, so before comparing the plain `orphans` and `deadends` categories the non-`.md` paths are dropped from Obsidian's output and the count is given in the notices. This is an intentional difference; the `-all` categories (`orphans-all`, `deadends-all`) are not filtered.
 
 Links written inside YAML properties are listed in their own section; obs-srv does not index them.
 
