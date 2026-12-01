@@ -114,7 +114,7 @@ func TestParseTags(t *testing.T) {
 		{"indented code ignored", "para\n\n    #nottag\n\n#real\n", []string{"real"}},
 		{"inline code ignored", "`#nottag` and #real\n", []string{"real"}},
 		{"url fragment ignored", "see https://example.com/page #real and https://example.com/#frag\n", []string{"real"}},
-		{"markdown link ignored", "[a #x](http://e.com/ #y) #real\n", []string{"real"}},
+		{"markdown link destination ignored but link text scanned", "[a #x](http://e.com/ #y) #real\n", []string{"x", "real"}},
 		{"wikilink content ignored", "[[note #h]] #real\n", []string{"real"}},
 		{"dedupe case-insensitive first wins", "---\ntags: [Garden]\n---\n#garden #GARDEN #other\n", []string{"Garden", "other"}},
 		{"frontmatter first then inline order", "---\ntags: [b]\n---\n#a #c\n", []string{"b", "a", "c"}},
@@ -123,6 +123,95 @@ func TestParseTags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			got := Parse([]byte(tt.in)).Tags
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Tags = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestInlineTagStart covers where a '#' may begin a tag (the table was
+// produced by running each input through Obsidian's own metadata parser).
+func TestInlineTagStart(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{"a #t0 x", []string{"t0"}},
+		{"**#t8** x", []string{"t8"}},
+		{"[#t15]", []string{"t15"}},
+		{"#t20/#t21", []string{"t20/", "t21"}},
+		{"*#a*", []string{"a"}},
+		{"_#b_", []string{"b"}},
+		{"__#c__", []string{"c"}},
+		{"~~#d~~", []string{"d"}},
+		{"==#e==", []string{"e"}},
+		{"[#f](http://x.y)", []string{"f"}},
+		{"x [#h] y", []string{"h"}},
+		{"x[#i]", []string{"i"}},
+		{"> #k", []string{"k"}},
+		{"- #l", []string{"l"}},
+		{"1. #m", []string{"m"}},
+		{"## #n x", []string{"n"}},
+		{"| #o | x |\n|---|---|\n| #o2 | y |", []string{"o", "o2"}},
+		{"|#p|q|\n|-|-|\n|#p2|r|", []string{"p", "p2"}},
+		{"%%#q%%", []string{"q"}},
+		{"<b>#r</b>", []string{"r"}},
+		{"x **#s**", []string{"s"}},
+		{"a**#t**b", []string{"t"}},
+		{"x*#u*", []string{"u"}},
+		{"#v#w", []string{"v", "w"}},
+		{"#x1 #x2", []string{"x1", "x2"}},
+		{"(#t1)", nil},
+		{"、#t2", nil},
+		{"–#t3", nil},
+		{"/#t4", nil},
+		{"*#t5 x", nil},
+		{"w#t6", nil},
+		{"（#t7）", nil},
+		{"_#t9", nil},
+		{"-#t10", nil},
+		{"1#t11", nil},
+		{"中#t12", nil},
+		{"。#t13", nil},
+		{"\"#t14", nil},
+		{"=#t16", nil},
+		{":#t17", nil},
+		{",#t18", nil},
+		{"!#t19", nil},
+		{"x—#t22", nil},
+		{"x…#t23", nil},
+		{"x“#t24", nil},
+		{"x.#t25", nil},
+		{"x)#t26", nil},
+		{"x~#t27", nil},
+		{"x+#t28", nil},
+		{"x`#t29`", nil},
+		{"x\\#t30", nil},
+		{"x%#t31", nil},
+		{"x&#t32", nil},
+		{"x;#t33", nil},
+		{"x?#t34", nil},
+		{"x@#t35", nil},
+		{"x^#t36", nil},
+		{"x{#t37", nil},
+		{"x|#t38", nil},
+		{"x}#t39", nil},
+		{"x<#t40", nil},
+		{"x>#t41", nil},
+		{"x$#t42", nil},
+		{"x'#t43", nil},
+		{"`#j`", nil},
+		{"x#y z", nil},
+		{"\\#z1", nil},
+		{"(#z2 x", nil},
+		{"[x](#z3)", nil},
+		{"![[#z4]]", nil},
+		{"x [[note|#z5]]", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
 			got := Parse([]byte(tt.in)).Tags
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Tags = %#v, want %#v", got, tt.want)
