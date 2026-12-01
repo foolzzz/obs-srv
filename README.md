@@ -25,11 +25,11 @@ git clone https://github.com/foolzzz/obs-srv.git && cd obs-srv
 
 A caller is one client of the service: each agent CLI or service gets its own caller and token, and the caller name becomes the git commit author of that client's writes. The config file stores only the token's SHA-256; the client keeps the token itself.
 
-`make docker` builds the image (`obs-srv:local`); the first build takes a few minutes. Then generate a token and write the config with its hash:
+`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. Then generate a token and write the config with its hash:
 
 ```bash
 make docker
-out=$(docker run --rm obs-srv:local gen-token)
+out=$(docker run --rm "${OBS_IMAGE:-obs-srv:local}" gen-token)
 OBS_TOKEN=$(printf '%s\n' "$out" | awk '/^token:/ {print $2}')
 SHA=$(printf '%s\n' "$out" | awk '/^sha256:/ {print $2}')
 cat > deploy/compose/config.yaml <<EOF
@@ -83,7 +83,7 @@ obs-cli --help
 which obs-cli
 ```
 
-`--help` prints the command list and exits 0. `which obs-cli` must print the binary you just installed; if an older `obs-cli` earlier on PATH shadows it, put `$(go env GOPATH)/bin` first. Alternatively, from the clone run `make build` and put `bin/obs-cli` on your PATH (for example `cp bin/obs-cli /usr/local/bin/`). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
+If your Go is older than 1.25, `go install` prints `requires go >= 1.25.0; switching to go1.x` and downloads a newer toolchain automatically (needs network access; set `GOTOOLCHAIN=local` to forbid that and upgrade Go instead). `--help` prints the command list and exits 0. `which obs-cli` must print the binary you just installed; if an older `obs-cli` earlier on PATH shadows it, put `$(go env GOPATH)/bin` first. Alternatively, from the clone run `make build` and put `bin/obs-cli` on your PATH (for example `cp bin/obs-cli /usr/local/bin/`). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
 
 ### 4. Point obs-cli at the service
 
@@ -143,7 +143,11 @@ Copy the folder [`skills/obs-cli`](skills/obs-cli/SKILL.md) into the agent's ski
 | Agents that read the shared directory | `~/.agents/skills/obs-cli/` |
 
 ```bash
-mkdir -p ~/.claude/skills && cp -R skills/obs-cli ~/.claude/skills/
+# from the repository root; run the lines for the agents you use
+mkdir -p ~/.claude/skills && cp -R skills/obs-cli ~/.claude/skills/    # Claude Code
+mkdir -p ~/.codex/skills && cp -R skills/obs-cli ~/.codex/skills/      # Codex
+mkdir -p ~/.agents/skills && cp -R skills/obs-cli ~/.agents/skills/    # shared directory
+ls ~/.claude/skills/obs-cli/SKILL.md                                   # expect the file
 ```
 
 The agent then runs `obs-cli`, so `obs-cli` must be on its PATH and configured (steps 3 and 4; the config file is the most reliable way, because it does not depend on the agent's environment).
@@ -153,13 +157,16 @@ The agent then runs `obs-cli`, so `obs-cli` must be on its PATH and configured (
 The endpoint is streamable HTTP at `http://127.0.0.1:<port>/mcp` with the header `Authorization: Bearer <token>`.
 
 ```bash
-# Claude Code (scope: local, user or project)
+# Claude Code: user scope (all your projects) or local scope (this project, private to you)
 claude mcp add --transport http obs http://127.0.0.1:8080/mcp \
   --header "Authorization: Bearer $OBS_TOKEN" --scope user
+claude mcp list        # expect: obs: http://127.0.0.1:8080/mcp (HTTP) - ✔ Connected
 
 # Codex (the variable must be set in the environment Codex runs in)
 codex mcp add obs --url http://127.0.0.1:8080/mcp --bearer-token-env-var OBS_TOKEN
 ```
+
+With `--scope project` Claude Code writes `.mcp.json` into the project and lists the server as "Pending approval" until you start `claude` there and approve it once; user and local scope connect immediately.
 
 Any other MCP client needs only the URL and that header. The tools:
 
@@ -191,20 +198,22 @@ Any other MCP client needs only the URL and that header. The tools:
 
 ## Using obs-cli
 
-Paths are relative to the vault root; use notes from your own vault. (With the sample vault from `testdata/vault` the notes live under `codex-mem/`, for example `codex-mem/cooking/sourdough.md`.)
+Paths are full vault paths from the vault root, always including the top folder (there is no implicit prefix). The examples below run as written against the sample vault from `testdata/vault`, whose notes live under `codex-mem/`; with your own vault, use your own paths.
 
 ```bash
 obs-cli status                                        # server, note count, who you are
-obs-cli search sourdough starter                      # keyword search, best matches first
-obs-cli search --obsidian 'tag:#recipe path:cooking "hydration" -draft'   # Obsidian operators
-obs-cli read cooking/sourdough.md                     # header line carries sha256=<hash>
-obs-cli edit cooking/sourdough.md --sha <hash> --old '75% hydration' --new '78% hydration' -m "adjust hydration"
-obs-cli append cooking/shopping.md --text '- [ ] rye flour' -m "add to list"   # no sha needed
+obs-cli search sourdough proof                        # keyword search, best matches first
+obs-cli search --obsidian 'tag:#cooking path:codex-mem/cooking "tomato" -draft'   # Obsidian operators (finds pasta.md)
+obs-cli read codex-mem/cooking/sourdough.md           # header line carries sha256=<hash>
+obs-cli edit codex-mem/cooking/sourdough.md --sha <hash> --old 'proof for 12 hours' --new 'proof for 14 hours' -m "longer proof"
+obs-cli append codex-mem/cooking/pasta.md --heading Steps --text '2. Drain and add the sauce.' -m "add a step"   # no sha needed
 obs-cli apply changes.json -m "new note plus index entry"    # several files, one atomic commit
-obs-cli backlinks cooking/sourdough.md                # who links here
+obs-cli backlinks codex-mem/cooking/pasta.md          # who links here (sourdough.md does)
 obs-cli tasks --todo                                  # open checkbox tasks
-obs-cli history cooking/sourdough.md                  # git log of the file
+obs-cli history codex-mem/cooking/sourdough.md        # git log of the file
 ```
+
+`edit` and `append` fail with exit code 4 when the path does not exist; `edit` fails with exit code 3 when the sha256 is stale or the old text is not found exactly once.
 
 `apply` takes `{"ops":[{"op":"write","path":"a.md","sha256":"","content":"..."},{"op":"append","path":"index.md","text":"- [[a]]"}]}`. Every write needs `-m` (the commit message). A write to an existing file needs the sha256 from your last read. Add `--json` for machine-readable output. The full command list is `obs-cli --help`; `obs-cli <command> --help` shows one command. The complete agent-facing guide is [`skills/obs-cli/SKILL.md`](skills/obs-cli/SKILL.md).
 
@@ -295,7 +304,7 @@ The image runs `git config --system --add safe.directory /vault` so git accepts 
 
 ## Make
 
-From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`), `compose-up`, `compose-down`, `k8s-render`, `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`.
+From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `k8s-render`, `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`.
 
 ## Further reading
 
