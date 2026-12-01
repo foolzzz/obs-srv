@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/ofm"
@@ -312,6 +313,99 @@ func (ix *Index) Scan(ctx context.Context) ([]string, error) {
 	return ix.refresh(ctx, true)
 }
 
+// Refresh re-reads exactly the given vault paths (slash-separated, relative)
+// and swaps in a new snapshot if any of them differ from the cache: files
+// that no longer exist (or are not regular files) are dropped, the others are
+// re-read, whatever their size and mtime. No directory walk happens, and the
+// scan cache is updated the same way Scan would, so a later Scan reports no
+// spurious changes. Hidden paths are ignored. It returns the changed paths.
+// Before the first Rebuild it falls back to a full scan.
+func (ix *Index) Refresh(ctx context.Context, paths []string) ([]string, error) {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	if ix.cache == nil || ix.cur.Load() == nil {
+		return ix.refresh(ctx, true)
+	}
+	zs := ix.zones
+	if zs == nil {
+		var err error
+		if zs, err = zone.NewSet(nil); err != nil {
+			return nil, err
+		}
+	}
+	root, err := filepath.EvalSymlinks(ix.root)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(paths))
+	var todo []pending
+	var gone []string
+	for _, rel := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !fs.ValidPath(rel) || rel == "." || seen[rel] || vault.IsHidden(rel) {
+			continue
+		}
+		seen[rel] = true
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		info, err := os.Lstat(abs)
+		switch {
+		case err == nil && info.Mode().IsRegular():
+			todo = append(todo, pending{abs, rel, info})
+		case err == nil, errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			gone = append(gone, rel) // directory, symlink, or vanished
+		default:
+			return nil, fmt.Errorf("index %s: %w", rel, err)
+		}
+	}
+	loaded, err := ix.loadAll(ctx, todo, zs)
+	if err != nil {
+		return nil, err
+	}
+	next := make(map[string]*cacheEntry, len(ix.cache)+len(loaded))
+	for p, e := range ix.cache {
+		next[p] = e
+	}
+	var changed []string
+	for _, l := range loaded {
+		if l.entry == nil { // vanished since the stat
+			gone = append(gone, l.rel)
+			continue
+		}
+		old := next[l.rel]
+		next[l.rel] = l.entry
+		if old == nil || old.file.SHA256 != l.entry.file.SHA256 || old.size != l.entry.size || !old.mtime.Equal(l.entry.mtime) {
+			changed = append(changed, l.rel)
+		}
+	}
+	for _, p := range gone {
+		if _, ok := next[p]; ok {
+			delete(next, p)
+			changed = append(changed, p)
+		}
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	sort.Strings(changed)
+	ix.cache = next
+	ix.cur.Store(buildFrom(next))
+	return changed, nil
+}
+
+func buildFrom(entries map[string]*cacheEntry) *Snapshot {
+	files := make([]*File, 0, len(entries))
+	var notes []*Note
+	for _, e := range entries {
+		files = append(files, e.file)
+		if e.note != nil {
+			notes = append(notes, e.note)
+		}
+	}
+	return Build(files, notes, time.Now())
+}
+
 // refresh walks the vault and builds a snapshot. With reuse, entries whose
 // size and mtime are unchanged are taken from the cache, and the snapshot is
 // only swapped when something changed (or none exists yet).
@@ -405,16 +499,8 @@ func (ix *Index) refresh(ctx context.Context, reuse bool) ([]string, error) {
 	if reuse && len(changed) == 0 && ix.cur.Load() != nil {
 		return nil, nil
 	}
-	files := make([]*File, 0, len(next))
-	var notes []*Note
-	for _, e := range next {
-		files = append(files, e.file)
-		if e.note != nil {
-			notes = append(notes, e.note)
-		}
-	}
 	ix.cache = next
-	ix.cur.Store(Build(files, notes, time.Now()))
+	ix.cur.Store(buildFrom(next))
 	return changed, nil
 }
 

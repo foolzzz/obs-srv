@@ -59,6 +59,19 @@ func (s *Service) checkApply(req api.ApplyRequest, onDeny func(zone, op, reason 
 	return out, nil
 }
 
+// touchedPaths lists every path a successful Apply may have created, changed
+// or removed: op sources and targets, result paths and link-rewritten notes.
+func touchedPaths(req api.ApplyRequest, resp api.ApplyResponse) []string {
+	var out []string
+	for _, op := range req.Ops {
+		out = append(out, op.Path, op.To)
+	}
+	for _, r := range resp.Results {
+		out = append(out, r.Path)
+	}
+	return append(out, resp.Rewritten...)
+}
+
 // Apply validates a batch against the zone rules, hands it to the store and
 // rescans the vault before returning so the caller's next read sees it.
 func (s *Service) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyResponse, error) {
@@ -94,7 +107,7 @@ func (s *Service) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyRes
 	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scanAfterApplyTimeout)
 	defer cancel()
 	scanStart := time.Now()
-	if _, err := s.Index.Scan(scanCtx); err != nil {
+	if _, err := s.Index.Refresh(scanCtx, touchedPaths(checked, resp)); err != nil {
 		s.log.Warn("rescan after apply failed", "err", err.Error())
 	}
 	scanDur := time.Since(scanStart)

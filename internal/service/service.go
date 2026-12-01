@@ -56,6 +56,7 @@ type API interface {
 type Index interface {
 	Current() *index.Snapshot
 	Scan(ctx context.Context) ([]string, error)
+	Refresh(ctx context.Context, paths []string) ([]string, error)
 }
 
 // Store is the part of *store.Store the service needs.
