@@ -76,6 +76,26 @@ Stop the service with `make compose-down`; the volume stays. Export, backup and 
 
 ### 3. Install obs-cli
 
+**Download a release.** Pick the archive for your OS and CPU on the [Releases page](https://github.com/foolzzz/obs-srv/releases): `obs-srv_<version>_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arch` `amd64` or `arm64`. Each archive holds `obs-srv`, `obs-cli`, this README and `skills/`. Example for macOS on Apple silicon (replace `TAG` with a release tag such as `v0.1.0`, and the platform to match your machine):
+
+```bash
+TAG=vX.Y.Z; VER=${TAG#v}; PLATFORM=darwin_arm64
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/obs-srv_${VER}_${PLATFORM}.tar.gz"
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/SHA256SUMS"
+grep "_${PLATFORM}.tar.gz" SHA256SUMS | shasum -a 256 -c -     # on Linux: sha256sum -c -
+tar -xzf "obs-srv_${VER}_${PLATFORM}.tar.gz"
+cd "obs-srv_${VER}_${PLATFORM}"
+mkdir -p ~/.local/bin && cp obs-cli ~/.local/bin/    # add obs-srv too for a native run
+export PATH="$PATH:$HOME/.local/bin"                 # add this line to your shell profile too
+obs-cli --help
+```
+
+With the GitHub CLI: `gh release download "$TAG" -R foolzzz/obs-srv -p "*_${PLATFORM}.tar.gz" -p SHA256SUMS`. The shasum line must print `OK`. Copy `skills/` from the extracted folder as described in step 6.
+
+The macOS binaries are not notarized. A file downloaded with a browser may be quarantined and refuse to start; clear it with `xattr -d com.apple.quarantine obs-cli obs-srv`. Downloads with `curl` or `gh` are not quarantined.
+
+**Or build from source.**
+
 ```bash
 go install github.com/foolzzz/obs-srv/cmd/obs-cli@latest
 export PATH="$PATH:$(go env GOPATH)/bin"   # add this line to your shell profile too
