@@ -4,9 +4,13 @@
 
 # Match the go directive in go.mod. The official image sets GOTOOLCHAIN=local,
 # so an older tag will not download the toolchain the module asks for.
-FROM golang:1.25-alpine AS builder
+# The builder runs on the build host's platform and cross-compiles, so a
+# multi-arch build needs no emulation.
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
 
 ARG VERSION=dev
+ARG TARGETOS
+ARG TARGETARCH
 
 WORKDIR /src
 
@@ -15,8 +19,8 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/obs-srv ./cmd/obs-srv \
-    && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/obs-cli ./cmd/obs-cli
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/obs-srv ./cmd/obs-srv \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/obs-cli ./cmd/obs-cli
 
 FROM alpine:3.20
 
