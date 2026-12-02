@@ -195,7 +195,7 @@ func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
 
 	keyPath := filepath.Join(e.configDir(), profile+".key")
 	profiles[profile] = map[string]any{"url": serverURL, "api_key_file": keyPath}
-	doc["profiles"] = profiles
+	setDocProfiles(doc, profiles)
 	if d, _ := doc["default"].(string); d == "" {
 		doc["default"] = profile
 	}
@@ -241,7 +241,7 @@ func (e *env) logout(g *globalFlags) error {
 		}
 	}
 	delete(profiles, profile)
-	doc["profiles"] = profiles
+	setDocProfiles(doc, profiles)
 	if d, _ := doc["default"].(string); d == profile {
 		delete(doc, "default")
 	}
@@ -300,11 +300,25 @@ func (e *env) loadConfigDoc() (map[string]any, error) {
 	return doc, nil
 }
 
+// docProfiles returns the profiles of a raw config document. A config written
+// before profiles had that name keeps them under "vaults".
 func docProfiles(doc map[string]any) map[string]any {
 	if v, ok := doc["profiles"].(map[string]any); ok {
 		return v
 	}
+	if v, ok := doc["vaults"].(map[string]any); ok {
+		return v
+	}
 	return map[string]any{}
+}
+
+// setDocProfiles stores profiles under "profiles". When they were read from
+// the former "vaults" key, that key is dropped so the entries are not kept twice.
+func setDocProfiles(doc map[string]any, profiles map[string]any) {
+	if _, ok := doc["profiles"]; !ok {
+		delete(doc, "vaults")
+	}
+	doc["profiles"] = profiles
 }
 
 type fileWrite struct {

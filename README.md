@@ -127,7 +127,7 @@ profiles:
 
 Each entry takes `url` plus one of `api_key` (plain text, discouraged), `api_key_file`, or `api_key_cmd`. Precedence: command-line flags, then `OBS_URL`/`OBS_API_KEY`, then the config file. `--profile NAME` selects a config entry and wins over the environment. Avoid `--api-key` (it shows in process lists).
 
-Renamed settings: this client used to call the key a token. `OBS_TOKEN`, `--token` and the entry keys `token`, `token_file` and `token_cmd` still work; `OBS_API_KEY` wins when both environment variables are set, and an entry that mixes old and new key names is rejected.
+Renamed settings: this client used to call the key a token. `OBS_TOKEN`, `--token` and the entry keys `token`, `token_file` and `token_cmd` still work; `OBS_API_KEY` wins when both environment variables are set, and an entry that mixes old and new key names is rejected. Config entries used to be called vaults: a config file that has `vaults:` instead of `profiles:` still works (`profiles:` wins when both are present), and `login` and `logout` rewrite it as `profiles:`. `--vault` and `OBS_VAULT` now name the vault to work on, so replace an `OBS_VAULT` that picks an entry with `OBS_PROFILE`.
 
 ### 6. Verify
 
@@ -420,7 +420,7 @@ The process reads environment variables. Caller tokens, host checks, and spaces 
 | `admin_accounts` | Admin logins, `{name, password_bcrypt, must_change_password}`. On a fresh config (no `admins` and no `admin_accounts` key) the server creates `admin` with a random initial password written to `initial-admin-password` next to the config file (must change; the file is deleted when the password changes). Removing the last credential by hand: leave `admin_accounts: []` / `admins: []` in the file, or the next start creates the initial account again (`obs-srv admin-key revoke` leaves `admins: []` itself); `obs-cli admin passwd` and `obs-srv admin-password reset` change them. Never write them by hand |
 | `allowed_hosts` | Optional hardening. `Host` header allow-list; each entry is a host or `host:port`. Absent or empty: any `Host` is accepted. Every data endpoint needs an API key, and the unauthenticated endpoints (`/healthz`, `/readyz`) reveal nothing |
 | `allowed_origins` | Optional hardening. `Origin` header allow-list. Absent or empty: any `Origin` is accepted. When set, a request that sends any other `Origin` is rejected |
-| `spaces` | Optional space rules: path prefix, write policy, whether the space is in the default search. Omit to use the built-in spaces |
+| `spaces` | Optional space rules: path prefix, write policy, whether the space is in the default search. Omit to use the built-in spaces. Every entry needs a `prefix` (`""` for the root space). The vault list used to be called `spaces:` and these rules `zones:`; the server refuses a config that still uses those names |
 | `max_read_bytes` | Cap on a single read response. Default 262144 (256 KiB) |
 | `external_author` | Git author for commits of out-of-band edits. Default `external` |
 

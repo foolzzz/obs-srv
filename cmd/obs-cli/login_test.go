@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -216,6 +218,41 @@ func TestLoginOverwriteAndKeepsOtherEntries(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "default.key")); strings.TrimSpace(string(b)) != "obs_third" {
 		t.Errorf("key file = %q", b)
+	}
+}
+
+// login and logout read a config that keeps its entries under the former
+// vaults: key and write them back under profiles:, keeping every entry.
+func TestLoginAndLogoutMigrateFormerVaultsKey(t *testing.T) {
+	f := whoamiServer(t)
+	home := t.TempDir()
+	writeConfig(t, home, "default: other\nvaults:\n  other: {url: \"http://o\", api_key: o}\n  gone: {url: \"http://g\", api_key: g}\n")
+	cfgPath := filepath.Join(home, ".config", "obs-cli", "config.yaml")
+
+	r, _ := runLogin(t, loginOpts{home: home, stdin: "obs_w\n"}, "login", "--profile", "work", "--url", f.URL, "--api-key-stdin")
+	if r.code != exitOK {
+		t.Fatalf("login: exit %d %s", r.code, r.stderr)
+	}
+	var doc struct {
+		Default  string                    `yaml:"default"`
+		Profiles map[string]map[string]any `yaml:"profiles"`
+		Vaults   map[string]any            `yaml:"vaults"`
+	}
+	b, _ := os.ReadFile(cfgPath)
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Default != "other" || len(doc.Profiles) != 3 || doc.Profiles["other"]["url"] != "http://o" || doc.Profiles["work"] == nil || doc.Vaults != nil {
+		t.Fatalf("config after login:\n%s", b)
+	}
+
+	writeConfig(t, home, "default: other\nvaults:\n  other: {url: \"http://o\", api_key: o}\n  gone: {url: \"http://g\", api_key: g}\n")
+	if r, _ := runLogin(t, loginOpts{home: home}, "logout", "--profile", "gone"); r.code != exitOK {
+		t.Fatalf("logout: exit %d %s", r.code, r.stderr)
+	}
+	b, _ = os.ReadFile(cfgPath)
+	if !strings.Contains(string(b), "profiles:") || strings.Contains(string(b), "vaults:") || strings.Contains(string(b), "http://g") || !strings.Contains(string(b), "http://o") {
+		t.Fatalf("config after logout:\n%s", b)
 	}
 }
 
