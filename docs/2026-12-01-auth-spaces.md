@@ -77,11 +77,14 @@ users:
 - `sha256` 不是 64 位十六进制，或同一个哈希出现两次。
 - 两个 space 的目录相同或互相嵌套。
 - `expires` 解析失败。
+- `admins`（见 10.1）里的名字重复、`sha256` 不合法或与别的 key 重复、`expires` 缺失或超过 365 天。
+- 配置文件位于某个 space 的目录之内。
+- 有 `callers` 但没有名为 `default` 的 space。
 
 兼容旧配置：
 
 - 没有 `spaces` 时，只有一个 space，名字是 `default`，目录就是 `OBS_VAULT_DIR`。现有部署不用搬数据。
-- `callers` 仍然可用。每个 caller 视为同名的 user，带一个同名的 key，绑定全部 space。`callers` 和 `users` 可以同时存在，名字不能冲突。
+- `callers` 仍然可用。每个 caller 视为同名的 user，带一个同名的 key，只绑定名为 `default` 的 space（没有 `spaces` 段时，那就是唯一的 space）。新增 space 不会自动授权给 caller，想让它访问别的 space，要把它迁到 `users` 里。有 `callers` 但没有名为 `default` 的 space，配置无效。`callers` 和 `users` 可以同时存在，名字不能冲突。管理接口只列出 caller，不修改。
 
 配置文件是唯一的数据来源。手工编辑和通过管理接口修改等价。
 
@@ -114,7 +117,7 @@ users:
 
 - `/healthz`：不变。
 - `/readyz`：所有 space 都就绪时返回成功，否则返回 503，响应体只有通用的 `not_ready`，不带 space 名字；哪个 space、什么原因只写日志。这两个接口不需要认证，不能泄露 space 名字。
-- `/metrics`：不再放在 API 端口上（那里返回 404），改为单独的监听，地址由 `OBS_METRICS_LISTEN` 指定，默认 `127.0.0.1:9464`，设为 `off` 关闭。指标里有 space 和 user 的名字，所以只给本机采集器用；容器内要给外部采集，由部署方显式映射该端口。
+- `/metrics`：不再放在 API 端口上（那里返回 404），改为单独的监听，地址由 `OBS_METRICS_LISTEN` 指定，二进制默认 `off`（避免端口被占或起第二个实例时启动失败），compose 和 k8s 的清单显式开启（compose 是容器内 `127.0.0.1:9464`，k8s 是 `0.0.0.0:9464`，不进 Service）。指标里有 space 和 user 的名字，所以只给本机采集器用；容器内要给外部采集，由部署方显式映射该端口。
 - `GET /v1/whoami`：返回当前 key 的信息。
 
 ```json
@@ -167,15 +170,24 @@ users:
 
 ### 10.1 形态
 
-管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，默认 `127.0.0.1:8081`。只允许绑定回环地址；配置成其他地址时服务拒绝启动。
+管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，compose 和 k8s 的清单显式设为 `127.0.0.1:8081`。只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`）；配置成其他地址时服务拒绝启动。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，Host 只接受回环名称，带 `Origin` 的请求一律拒绝。
 
-- 本机 Docker：只映射到宿主机的 `127.0.0.1`。
-- k8s：不放进 Service 和 Ingress，用 `kubectl port-forward` 访问。
+管理口永远不对外发布，从服务所在的位置进去：
 
-接口修改的就是配置文件：读入、修改、校验、原子写回，然后走第 9 节的热生效流程。配置文件要放在可写的位置：
+- 本机 Docker：compose 不映射 8081。用 `make admin ARGS="key list"`，它在容器里执行 `obs-cli admin ...`（`docker compose exec -T -e OBS_ADMIN_KEY obs-srv obs-cli admin ...`），admin key 从宿主机的 `OBS_ADMIN_KEY` 或 `OBS_ADMIN_KEY_FILE` 读，经环境变量传入容器，不出现在命令行里。
+- k8s：不放进 Service 和 Ingress。`kubectl exec obs-srv-0 -- obs-cli admin ...`（密钥经 stdin 传入，`make k8s-admin`），或 `kubectl port-forward pod/obs-srv-0 8081`：port-forward 的终点是 Pod 自己的回环，所以能到达只监听回环的管理口。
 
-- 本机 Docker：配置目录以可写方式挂进容器。
-- k8s：配置放在数据卷上的独立目录里，和 space 的数据分开，不进任何 space 的 git。首次启动时从 Secret 里的初始配置复制一份。
+接口修改的就是配置文件：读入、修改、校验、原子写回，然后立即走第 9 节的热生效流程，调用返回时改动已经生效。应用失败（例如新 space 的目录建不出来）时，把改动前的文件内容写回并重新加载，错误返回给调用方。配置文件要放在服务可写的位置：
+
+- 本机 Docker：配置文件所在的目录以可写方式挂到 `/etc/obs-srv`（挂目录而不是单个文件，单文件挂载看不到编辑器的保存），`OBS_CONFIG=/etc/obs-srv/config.yaml`。
+- k8s：Secret 只是种子。init container 在 `/vault/.obs-srv/config.yaml` 不存在时把它复制过去，服务用 `OBS_CONFIG=/vault/.obs-srv/config.yaml`。基础配置改用显式的 `spaces`（目录默认 `/vault/<name>`），配置目录因此不在任何 space 里；之后改 Secret 不会覆盖已有配置。init container 先对种子（以及已有的配置）运行 `obs-srv check-config <文件>`（完整校验，无副作用，出错返回非零），不合格就让 init container 失败并给出明确提示，而不是让服务反复崩溃重启。从旧版本升级，要先在 Secret 里写好 `spaces:`（含名为 `default` 的 space）。
+- 启动时，配置文件位于任何 space 的目录之内则拒绝启动：它含有 key 的哈希，会被外部改动的提交流程提交进笔记。
+
+配置文件由接口以 0600 写入（跟随符号链接，写的是目标文件），配置目录的 git 仓库只有属主可读。本机命令 `obs-srv admin-key` 在运行用户不是配置文件属主时拒绝执行（例如 sudo 之后会留下 root 属主的文件）。
+
+所有写入配置的操作（接口的和本机命令的）是同一个事务，持有同一把锁（进程内互斥加文件锁）直到整件事做完：确认历史 → 读入修改校验写回 → 重新加载 → 提交历史；重新加载或提交失败时回滚，回滚是比较后交换：只有文件内容仍是这次事务写下的才写回旧内容，否则报冲突、不覆盖别人的改动。本机命令失败时以非零状态退出，不会打印“已吊销”却没有记录。
+
+admin key 存在配置文件的 `admins` 里：`[{name, sha256, expires}]`，`expires` 必填，最长 365 天。管理接口不能读也不能改 `admins`（接口的编辑 API 只重写 `callers`、`users`、`spaces` 三段，其余原样保留）。admin key 只在管理口认证；普通 key 在管理口是 401；admin key 在主端口和未知 key 一样是 401。
 
 ### 10.2 命令
 
@@ -205,13 +217,16 @@ obs-cli admin audit [--limit 50]
 | 措施 | 说明 |
 |---|---|
 | 凭证分离 | admin key 只能调管理接口，不能访问任何 space 的内容。普通 key 调不了管理接口 |
-| admin key 只能在本机生成 | `obs-srv admin-key gen` 在服务所在的机器或容器里运行。管理接口不能创建、修改、列出 admin key |
-| 强制过期 | admin key 必须带过期时间，默认 90 天，最长 365 天 |
+| admin key 只能在本机生成 | `obs-srv admin-key gen --name N [--expires 90d|YYYY-MM-DD]` 在服务所在的机器或容器里运行，把 `obs_` 加 32 字节随机数的 base64url 编码生成的 key 打印一次，把哈希写进配置的 `admins`（同名则替换）；`obs-srv admin-key revoke --name N` 删除。管理接口不能创建、修改、列出 admin key。运行中的服务在下一次配置检查（5 秒内）起接受新 key |
+| 强制过期 | admin key 必须带过期时间，默认 90 天，最长 365 天（配置校验也检查） |
 | 只监听回环地址 | 见 10.1 |
-| 审计 | 每次管理操作记一条：时间、admin key 的名字、来源地址、操作、对象、结果。key 明文和哈希都不记录 |
-| 配置有历史 | 配置目录是一个独立的 git 仓库，每次经接口的修改提交一次，可以查看和回滚 |
+| 审计 | 每次成功的管理操作是配置目录这个 git 仓库里的一个提交：作者是 admin key 的名字，信息是 `<操作> <对象>` 加来源地址，`obs-cli admin audit` 列出（时间、admin、操作、对象、来源）。本机命令 `obs-srv admin-key gen/revoke` 同样提交，作者是 `local`。失败的尝试（认证失败、校验失败）只进服务日志和指标。key 明文、哈希、token 不进提交信息和日志 |
+| 配置有历史 | 配置目录是一个独立的 git 仓库（第一次管理写入时初始化，只按路径暂存配置文件），可以查看和回滚。仓库里已有的手工改动在下一次写入前先记一条 `snapshot`，作者是 `local` |
 | 不能删数据 | 管理接口只能停用 space。删除数据要在本机手工操作 |
-| 限流 | 管理接口上的认证失败按来源地址限流，1 分钟内 3 次失败封禁 5 分钟 |
+| 限流 | 管理接口上的认证失败按来源地址限流，1 分钟内 3 次失败封禁 5 分钟（封禁期间该地址的合法 key 也被拒） |
+| 指标 | `obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total` |
+
+`space remove` 只把 space 从配置里移除（数据不动）；还有 key 绑定它时拒绝，加 `force` 则先解绑。没有 `spaces` 段的旧配置（单个 `default`，目录就是 `OBS_VAULT_DIR`）不能用接口新增 space，要先把 space 列表写进配置文件。
 
 剩余风险：admin key 泄露，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
 

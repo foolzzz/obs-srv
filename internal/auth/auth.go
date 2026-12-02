@@ -4,8 +4,10 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"sort"
@@ -38,6 +40,21 @@ func FromContext(ctx context.Context) (Caller, bool) {
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// KeyPrefix starts every generated API key and admin key.
+const KeyPrefix = "obs_"
+
+// NewKey generates a key: KeyPrefix plus the base64url encoding of 32 random
+// bytes. It returns the key and its SHA-256 (the only thing stored). The key
+// is high entropy, so a fast hash is enough.
+func NewKey() (key, sha256hex string, err error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", "", err
+	}
+	key = KeyPrefix + base64.RawURLEncoding.EncodeToString(b[:])
+	return key, HashToken(key), nil
 }
 
 // Failure reasons, used as the obs_auth_failures_total label and in logs.

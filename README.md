@@ -32,7 +32,8 @@ make docker
 out=$(docker run --rm "${OBS_IMAGE:-obs-srv:local}" gen-token)
 OBS_API_KEY=$(printf '%s\n' "$out" | awk '/^token:/ {print $2}')
 SHA=$(printf '%s\n' "$out" | awk '/^sha256:/ {print $2}')
-cat > deploy/compose/config.yaml <<EOF
+mkdir -p deploy/compose/config
+cat > deploy/compose/config/config.yaml <<EOF
 callers:
   - name: agent
     token_sha256: "$SHA"
@@ -46,7 +47,7 @@ echo "$OBS_API_KEY"
 
 The last line prints your token (43 characters). Save it now: it cannot be recovered from the hash, and it is the API key that `OBS_API_KEY` means everywhere below. `obs-cli login` (step 4) asks for it and stores it for you.
 
-To add a caller later, run `gen-token` again, append another entry under `callers:` in `deploy/compose/config.yaml` (see [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including zones), and run `docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`.
+To add a caller later, run `gen-token` again, append another entry under `callers:` in `deploy/compose/config/config.yaml` (see [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including zones), and run `docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`.
 
 ### 2. Start the service: pick ONE of these
 
@@ -247,12 +248,42 @@ obs-cli history codex-mem/cooking/sourdough.md        # git log of the file
 
 Exit codes: `0` ok, `1` other error, `2` usage or missing configuration, `3` conflict (the file changed since you read it, or it already exists: re-read, redo the change, retry), `4` not found.
 
+## Administration
+
+Spaces, users and API keys are managed through the admin interface instead of by editing the config file. It is a second HTTP listener on `127.0.0.1:8081` inside the container (`OBS_ADMIN_LISTEN`; the binary defaults to `off`, and the compose file and the Kubernetes manifests turn it on; any address that is not loopback makes the server refuse to start). Docker and Kubernetes never publish it, so you reach it from inside: the commands below run `obs-cli admin` in the container or pod.
+
+An admin key opens only this interface; it cannot read a single note, and an API key cannot open this interface. Create the first admin key on the machine that holds the config (the admin interface itself cannot create or list admin keys). The key is high entropy and shown once: it expires in 90 days unless you choose another time (`EXPIRES=30d` or `EXPIRES=2027-03-01`, at most 365 days), and the config stores only its hash. This writes it straight into a private file:
+
+```bash
+mkdir -p ~/.config/obs-cli
+(umask 077; make -s admin-key NAME=me | awk '/^key:/ {printf "%s", $2}' > ~/.config/obs-cli/admin.key)
+export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.key
+```
+
+Run `make admin-key NAME=me` without the pipe to see the key on the terminal instead; losing it means creating another (the same `NAME` replaces the old one).
+
+The container accepts a new admin key within 5 seconds. Then:
+
+```bash
+make admin ARGS="user add bot"
+make admin ARGS="key add --user bot --name main --space default"     # prints the API key once
+make admin ARGS="key list"                                           # never shows keys or hashes
+make admin ARGS="key revoke --user bot --name main"                  # the key stops working at once
+make admin ARGS="audit"                                              # who changed what, when, from where
+```
+
+All commands: `make admin ARGS="help"`. They are `space add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list` and `audit` (see `obs-cli --help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. Removing a space stops serving it and leaves its data on disk. A config without a `spaces:` list serves one vault and cannot gain spaces until you list them in the file ([config keys](#configuration)). Legacy `callers` stay bound to the space named `default` only; a new space is never granted to them, and a config with `callers` needs a space named `default`.
+
+The config directory (`deploy/compose/config`) is a git repository the first admin change creates: one commit per change, authored by the admin key's name, with the operation, the target and the source address in the message, never a key or a hash. `make admin ARGS="audit"` reads it, and `git log -p` in that directory shows the diffs; restore an older file with `git checkout`. Failed attempts are only logged and counted (`obs_admin_requests_total`, `obs_admin_auth_failures_total`). Three failed admin logins from one address in a minute block that address for five minutes.
+
+On Kubernetes, the same commands run in the pod: `make k8s-admin-key NAME=me` and `make k8s-admin ARGS="key list"` (add `NS=<namespace>`). The key goes to the pod over stdin, not the command line. Without make: `kubectl exec obs-srv-0 -- obs-srv admin-key gen --name me`, and `kubectl port-forward pod/obs-srv-0 8081` makes the admin interface reachable at `http://127.0.0.1:8081` for `OBS_ADMIN_URL`, since a port-forward ends in the pod's own loopback.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
 | `error: unauthorized` / HTTP 401 | Wrong API key, or `OBS_API_KEY` holds the sha256 instead of the key, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block your address for a minute |
-| 403 `host not allowed` | The `Host` header is not in `allowed_hosts`. Add the host (with `:port` if it is not 80/443) to `deploy/compose/config.yaml` and restart |
+| 403 `host not allowed` | The `Host` header is not in `allowed_hosts`. Add the host (with `:port` if it is not 80/443) to `deploy/compose/config/config.yaml` and restart |
 | `address already in use` on `compose-up` | Port 8080 is taken. Use another port: `OBS_PORT=8090 make compose-up`, and `OBS_URL=http://127.0.0.1:8090` for the client |
 | `volume ... already has content; re-run with FORCE=1` | The volume already holds a vault (you started the service or imported before). `FORCE=1 make vault-import SRC=...` replaces its content; leave it off to keep what is there |
 | obs-cli exit 3 | Conflict. Re-read the file, redo the edit on the new content, retry. Never retry with the old sha |
@@ -276,7 +307,7 @@ kubectl kustomize deploy/k8s/base
 kubectl apply -k deploy/k8s/base
 ```
 
-The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file and mounted at `/etc/obs-srv`. Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
+The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file. The Secret is only the seed: an init container copies it to `/vault/.obs-srv/config.yaml` the first time, and the server runs on that copy, which the admin interface edits (a Secret mount is read-only). A later change of the Secret does not touch a volume that already has a config. The base config lists one explicit space, `default`, stored in `/vault/default`, so the config directory sits next to the spaces and never inside one; the server refuses a config file inside a space. See [Administration](#administration) and, for an install that keeps its notes at the claim root, [Deploying obs-srv](docs/deploy.md#upgrading-an-existing-cluster). Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
 
 The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or use the published image `ghcr.io/foolzzz/obs-srv:<version>` or push your own to a registry, and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
 
@@ -295,7 +326,7 @@ kubectl apply -k deploy/k8s/overlays/ingress
 
 Leave the overlay off to keep the Service inside the cluster.
 
-`make k8s-vault-import SRC=<dir>` imports a tree into the claim while the server is stopped (`FORCE=1` replaces an existing vault). `make k8s-vault-backup` and `make k8s-vault-archive` write a git bundle and a tar of the vault. All three take `NS=<namespace>`. `make k8s-e2e` deploys the base to a kind cluster and checks it. See [Deploying obs-srv](docs/deploy.md#kubernetes).
+`make k8s-vault-import SRC=<dir> SPACE=default` imports a tree into one space of the claim while the server is stopped (`FORCE=1` replaces an existing vault). `make k8s-vault-backup` and `make k8s-vault-archive` write a git bundle and a tar of that space. All three take `NS=<namespace>`. `make k8s-e2e` deploys the base to a kind cluster and checks it. See [Deploying obs-srv](docs/deploy.md#kubernetes).
 
 ## Configuration
 
@@ -305,7 +336,8 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 | --- | --- | --- |
 | `OBS_VAULT_DIR` | Vault directory | `/vault` |
 | `OBS_LISTEN` | Listen address | `0.0.0.0:8080` |
-| `OBS_CONFIG` | YAML config path | `/etc/obs-srv/config.yaml` |
+| `OBS_CONFIG` | YAML config path. It must be writable (the admin interface edits it) and must not lie inside a space | `/etc/obs-srv/config.yaml` |
+| `OBS_ADMIN_LISTEN` | Admin interface address: a loopback `host:port`, or `off`. Anything else is refused at startup. Compose and the StatefulSet set `127.0.0.1:8081` | `off` |
 | `OBS_READONLY` | Read-only: index and read APIs only. Writes return 403. Out-of-band edits are not committed | `false` |
 | `OBS_SCAN_INTERVAL` | How often the vault is scanned (`time.ParseDuration`, for example `2s`) | `2s` |
 | `OBS_EXTERNAL_QUIET` | How long out-of-band edits must stay unchanged before they are committed | `60s` |
@@ -313,6 +345,7 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 | YAML key | Meaning |
 | --- | --- |
 | `callers` | List of `{name, token_sha256}`. At least one caller. `token_sha256` is 64 hex characters, the SHA-256 of the bearer token |
+| `admins` | Admin keys, `{name, sha256, expires}`, `expires` required and at most 365 days ahead. Created only by `obs-srv admin-key gen`; never write them by hand |
 | `allowed_hosts` | `Host` header allow-list. Each entry is a host or `host:port`. Empty means localhost names only |
 | `allowed_origins` | `Origin` header allow-list. A request that sends any other `Origin` is rejected |
 | `zones` | Optional zone rules: path prefix, write policy, whether the zone is in the default search. Omit to use the built-in zones |
@@ -327,16 +360,16 @@ Compose interpolates these. Only `OBS_READONLY` is passed into the process. The 
 | --- | --- | --- |
 | `OBS_PORT` | Loopback port on the host | `8080` |
 | `OBS_READONLY` | Passed through to the process | `false` |
-| `OBS_CONFIG_FILE` | Host path of the config file, mounted read-only | `deploy/compose/config.yaml` |
+| `OBS_CONFIG_DIR` | Host directory that holds `config.yaml`, mounted read-write at `/etc/obs-srv` (the admin interface edits the file there; a single-file mount would not see an editor's save) | `deploy/compose/config` |
 | `OBS_IMAGE` | Image tag compose runs | `obs-srv:local` |
 
-`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `127.0.0.1:9464`, `off` disables it), not on the API port. `/readyz` answers 503 without naming the space that is not ready; the reason is in the log.
+`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `off`; compose sets `127.0.0.1:9464` inside the container, the StatefulSet `0.0.0.0:9464`), not on the API port. `/readyz` answers 503 without naming the space that is not ready; the reason is in the log.
 
 The image runs `git config --system --add safe.directory /vault` so git accepts `/vault` when its owner is not the process uid. The named volume is chowned to uid 10001, which is the process uid. If you change `OBS_VAULT_DIR`, mark the new path safe as well.
 
 ## Make
 
-From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `k8s-render`, `k8s-e2e`, `k8s-vault-import` (`SRC`, optional `FORCE=1`, `NS`), `k8s-vault-backup` and `k8s-vault-archive` (optional `OUT`, `NS`), `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`.
+From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `admin` (`ARGS`) and `admin-key` (`NAME`, optional `EXPIRES`), `k8s-admin` and `k8s-admin-key` (the same on Kubernetes, optional `NS`), `k8s-render`, `k8s-e2e`, `k8s-vault-import` (`SRC`, optional `SPACE`, `FORCE=1`, `NS`), `k8s-vault-backup` and `k8s-vault-archive` (optional `OUT`, `SPACE`, `NS`), `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`. All the `vault-*` and `k8s-vault-*` targets take `SPACE=<name>` to act on `/vault/<name>` instead of the volume root.
 
 ## Further reading
 

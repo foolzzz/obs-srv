@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,17 @@ type Space struct {
 	Dir         string      `yaml:"dir,omitempty"`   // default <OBS_VAULT_DIR>/<name>
 	Zones       []zone.Zone `yaml:"zones,omitempty"` // default: the top-level zones
 }
+
+// Admin is one admin key: it authenticates on the admin listener only and
+// has no access to any space. Only its SHA-256 is stored. Expires is required.
+type Admin struct {
+	Name    string `yaml:"name"`
+	SHA256  string `yaml:"sha256"`
+	Expires string `yaml:"expires"` // YYYY-MM-DD (midnight UTC) or RFC 3339; at most MaxAdminLifetime ahead
+}
+
+// MaxAdminLifetime is how far ahead an admin key may expire.
+const MaxAdminLifetime = 365 * 24 * time.Hour
 
 // Key is one API key of a user. Only its SHA-256 is stored.
 type Key struct {
@@ -69,12 +81,17 @@ type Config struct {
 	// (OBS_METRICS_LISTEN). Empty means not served.
 	MetricsListen string `yaml:"-"`
 
+	// AdminListen is the address of the admin listener (OBS_ADMIN_LISTEN):
+	// loopback only; "off" or empty disables it.
+	AdminListen string `yaml:"-"`
+
 	// ConfigHash is the SHA-256 (hex) of the config file this value was read from.
 	ConfigHash string `yaml:"-"`
 
 	Callers        []Caller    `yaml:"callers,omitempty"` // legacy: each is a user and key of the same name, bound to every space
 	Users          []User      `yaml:"users,omitempty"`
 	Spaces         []Space     `yaml:"spaces,omitempty"` // empty = one space "default" at OBS_VAULT_DIR
+	Admins         []Admin     `yaml:"admins,omitempty"` // admin keys; only the local `obs-srv admin-key` command changes them
 	AllowedHosts   []string    `yaml:"allowed_hosts"`    // Host header allow-list (host[:port] or host); empty = localhost names only
 	AllowedOrigins []string    `yaml:"allowed_origins"`  // Origin header allow-list; requests with other Origins are rejected
 	Zones          []zone.Zone `yaml:"zones"`            // empty = zone.Default()
@@ -87,8 +104,9 @@ type Config struct {
 const (
 	DefaultVaultDir      = "/vault"
 	DefaultListen        = "0.0.0.0:8080"
+	DefaultAdminListen   = "off" // listeners are opt in: a second instance or a busy port must not stop the server
 	DefaultConfigFile    = "/etc/obs-srv/config.yaml"
-	DefaultMetricsListen = "127.0.0.1:9464"
+	DefaultMetricsListen = "off"
 	DefaultScanInterval  = 2 * time.Second
 	DefaultExternalQuiet = 60 * time.Second
 	DefaultMaxReadBytes  = 256 << 10
@@ -96,11 +114,19 @@ const (
 
 // Load reads env vars (OBS_VAULT_DIR, OBS_LISTEN, OBS_CONFIG, OBS_READONLY,
 // OBS_SCAN_INTERVAL, OBS_EXTERNAL_QUIET) and the YAML file they point to.
-func Load() (*Config, error) {
+func Load() (*Config, error) { return LoadFile(env("OBS_CONFIG", DefaultConfigFile)) }
+
+// LoadFile is Load for the config file at path instead of OBS_CONFIG. It has
+// no side effects: nothing is created, written or listened on, so it can
+// validate a file before it is put in place (`obs-srv check-config`). Paths
+// are judged as given, so check a file where it will live: a config file
+// inside a space directory is refused.
+func LoadFile(path string) (*Config, error) {
 	c := &Config{
 		VaultDir:      env("OBS_VAULT_DIR", DefaultVaultDir),
 		Listen:        env("OBS_LISTEN", DefaultListen),
-		ConfigFile:    env("OBS_CONFIG", DefaultConfigFile),
+		AdminListen:   env("OBS_ADMIN_LISTEN", DefaultAdminListen),
+		ConfigFile:    path,
 		ScanInterval:  DefaultScanInterval,
 		ExternalQuiet: DefaultExternalQuiet,
 		MetricsListen: env("OBS_METRICS_LISTEN", DefaultMetricsListen),
@@ -120,11 +146,34 @@ func Load() (*Config, error) {
 	if c.ExternalQuiet, err = envDuration("OBS_EXTERNAL_QUIET", DefaultExternalQuiet); err != nil {
 		return nil, err
 	}
+	if err := ValidateAdminListen(c.AdminListen); err != nil {
+		return nil, err
+	}
 	raw, err := os.ReadFile(c.ConfigFile)
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", c.ConfigFile, err)
 	}
 	return c.parse(raw)
+}
+
+// ValidateAdminListen accepts "off", "" and host:port where host is a loopback
+// IP (127.0.0.0/8, ::1) or "localhost". The admin interface can change who
+// may read the vault, so it never listens on a routable address.
+func ValidateAdminListen(addr string) error {
+	if addr == "" || addr == "off" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return fmt.Errorf("OBS_ADMIN_LISTEN %q: want host:port or off", addr)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("OBS_ADMIN_LISTEN %q: the admin interface listens on loopback only (127.0.0.0/8, ::1, localhost)", addr)
 }
 
 // Reload re-reads base.ConfigFile and returns a fully validated Config that
@@ -141,7 +190,7 @@ func Reload(base *Config) (*Config, error) {
 // returns the result. c is not modified.
 func (c *Config) Parse(raw []byte) (*Config, error) {
 	n := &Config{
-		VaultDir: c.VaultDir, Listen: c.Listen, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
+		VaultDir: c.VaultDir, Listen: c.Listen, AdminListen: c.AdminListen, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
 		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet, MetricsListen: c.MetricsListen,
 	}
 	return n.parse(raw)
@@ -178,6 +227,9 @@ func (c *Config) finish() error {
 	if err := c.validateUsers(); err != nil {
 		return err
 	}
+	if err := c.validateAdmins(time.Now()); err != nil {
+		return err
+	}
 	if c.MaxReadBytes <= 0 {
 		c.MaxReadBytes = DefaultMaxReadBytes
 	}
@@ -211,6 +263,9 @@ func (c *Config) validateSpaces() error {
 		seen[sp.Name] = true
 		if _, err := zone.NewSet(sp.Zones); err != nil {
 			return fmt.Errorf("config: space %q zones: %w", sp.Name, err)
+		}
+		if c.ConfigFile != "" && DirsOverlap(sp.Dir, c.ConfigFile) {
+			return fmt.Errorf("config: the config file %s lies inside space %q (%s); it holds key hashes and would be committed with the notes. Keep it in its own directory", c.ConfigFile, sp.Name, sp.Dir)
 		}
 		for other, od := range dirs {
 			if DirsOverlap(sp.Dir, od) {
@@ -255,6 +310,46 @@ func DirsOverlap(a, b string) bool {
 	return within(a, b) || within(b, a)
 }
 
+// ValidName reports whether s is a well-formed user or key name.
+func ValidName(s string) bool { return nameRE.MatchString(s) }
+
+func (c *Config) validateAdmins(now time.Time) error {
+	userHashes := map[string]bool{}
+	for _, k := range c.KeySpecs() {
+		userHashes[k.SHA256] = true
+	}
+	names := map[string]bool{}
+	hashes := map[string]bool{}
+	for _, a := range c.Admins {
+		if !nameRE.MatchString(a.Name) {
+			return fmt.Errorf("config: invalid admin key name %q (want %s)", a.Name, nameRE)
+		}
+		if names[a.Name] {
+			return fmt.Errorf("config: duplicate admin key %q", a.Name)
+		}
+		names[a.Name] = true
+		if !hexRE.MatchString(a.SHA256) {
+			return fmt.Errorf("config: admin key %s needs a 64-hex sha256", a.Name)
+		}
+		h := strings.ToLower(a.SHA256)
+		if hashes[h] || userHashes[h] {
+			return fmt.Errorf("config: admin key %s has the same sha256 as another key", a.Name)
+		}
+		hashes[h] = true
+		exp, err := ParseExpires(a.Expires)
+		if err != nil {
+			return fmt.Errorf("config: admin key %s: %w", a.Name, err)
+		}
+		if exp == nil {
+			return fmt.Errorf("config: admin key %s needs an expires value", a.Name)
+		}
+		if exp.After(now.Add(MaxAdminLifetime)) {
+			return fmt.Errorf("config: admin key %s expires more than 365 days ahead", a.Name)
+		}
+	}
+	return nil
+}
+
 func (c *Config) validateUsers() error {
 	names := map[string]bool{}
 	hashes := map[string]string{}
@@ -272,6 +367,9 @@ func (c *Config) validateUsers() error {
 		}
 		hashes[h] = owner
 		return nil
+	}
+	if len(c.Callers) > 0 && !spaces[DefaultSpace] {
+		return fmt.Errorf("config: callers are bound to the space %q, which is not configured; add it to spaces or move the callers to users", DefaultSpace)
 	}
 	for _, cl := range c.Callers {
 		if cl.Name == "" { // legacy callers keep their historical, looser name rule
@@ -386,16 +484,12 @@ type KeySpec struct {
 }
 
 // KeySpecs returns every key: those of users, plus one per legacy caller
-// (user and key of the same name, bound to every space). Call it on a
+// (user and key of the same name, bound to the space "default" only). Call it on a
 // validated config.
 func (c *Config) KeySpecs() []KeySpec {
-	var all []string
-	for _, sp := range c.SpaceSpecs() {
-		all = append(all, sp.Name)
-	}
 	var out []KeySpec
 	for _, cl := range c.Callers {
-		out = append(out, KeySpec{User: cl.Name, Key: cl.Name, SHA256: strings.ToLower(cl.TokenSHA256), Spaces: all})
+		out = append(out, KeySpec{User: cl.Name, Key: cl.Name, SHA256: strings.ToLower(cl.TokenSHA256), Spaces: []string{DefaultSpace}})
 	}
 	for _, u := range c.Users {
 		for _, k := range u.Keys {

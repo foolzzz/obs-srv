@@ -5,8 +5,9 @@ resources:
   - statefulset.yaml
   - service.yaml
 
-# Key in the Secret is config.yaml, so the mount at /etc/obs-srv is
-# /etc/obs-srv/config.yaml (OBS_CONFIG's default).
+# Key in the Secret is config.yaml. The Secret is the seed of the config: an
+# init container copies it to /vault/.obs-srv/config.yaml on first start, and
+# the server uses that copy (OBS_CONFIG).
 secretGenerator:
   - name: obs-srv-config
     files:

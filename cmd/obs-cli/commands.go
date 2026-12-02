@@ -78,6 +78,8 @@ func topUsage() string {
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %s\n", c.usage)
 	}
+	b.WriteString("\nServer administration (spaces, users, API keys; needs an admin key, see obs-cli admin help):\n")
+	b.WriteString(adminUsageLines())
 	b.WriteString("\nConnection: --url/--api-key, else OBS_URL/OBS_API_KEY, else ~/.config/obs-cli/config.yaml (--vault picks an entry).\n")
 	b.WriteString("Space: --space, else OBS_SPACE, else the config entry's space. Needed when the key is bound to several spaces (see whoami).\n")
 	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage or space_required, 3 conflict (re-read and retry), 4 not found.\n")

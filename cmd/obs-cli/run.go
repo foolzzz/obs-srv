@@ -96,6 +96,9 @@ func run(ctx context.Context, e *env, args []string) int {
 		fmt.Fprint(e.stdout, topUsage())
 		return exitOK
 	}
+	if name == "admin" {
+		return runAdmin(ctx, e, g, rest[1:])
+	}
 	cmd := findCommand(name)
 	if cmd == nil {
 		return e.fail(usageErrorf("unknown command %q (run obs-cli help)", name))
