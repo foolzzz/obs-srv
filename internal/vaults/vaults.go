@@ -24,6 +24,7 @@ type Vault struct {
 	API         service.API
 	Ready       func() (bool, string)  // nil = ready
 	HasSpace    func(name string) bool // nil = every space name is accepted
+	Spaces      []api.SpaceInfo        // shown in whoami and the MCP instructions
 }
 
 // spacesFor narrows a requested space list to the spaces this vault has. ok is
@@ -172,7 +173,7 @@ func grants(st *State, p auth.Principal) []api.VaultGrant {
 	out := make([]api.VaultGrant, 0, len(p.Vaults))
 	for _, n := range p.Vaults { // sorted by the registry
 		if sp := st.Vaults[n]; sp != nil {
-			out = append(out, api.VaultGrant{Name: n, Description: sp.Description})
+			out = append(out, api.VaultGrant{Name: n, Description: sp.Description, Spaces: sp.Spaces})
 		}
 	}
 	return out

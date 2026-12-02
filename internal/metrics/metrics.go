@@ -25,7 +25,8 @@ type Metrics struct {
 	indexLag        *prometheus.GaugeVec
 	rebuildSeconds  *prometheus.GaugeVec
 	authFailures    *prometheus.CounterVec
-	configReloads   *prometheus.CounterVec
+	catalogChanges  *prometheus.CounterVec
+	catalogRefresh  *prometheus.CounterVec
 	adminRequests   *prometheus.CounterVec
 	adminAuthFails  prometheus.Counter
 	gitErrors       *prometheus.CounterVec
@@ -66,8 +67,11 @@ func New() *Metrics {
 	m.authFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_auth_failures_total", Help: "Rejected bearer tokens by real reason (unknown, expired, disabled); clients always see the same 401."},
 		[]string{"reason"})
-	m.configReloads = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "obs_config_reload_total", Help: "Config reload attempts by result (ok, error)."},
+	m.catalogChanges = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "obs_catalog_changes_total", Help: "Changes of the catalog (vaults, spaces, users, keys, admin credentials) by operation and result (ok, invalid, not_found, conflict, apply_error, error)."},
+		[]string{"op", "result"})
+	m.catalogRefresh = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "obs_catalog_refresh_total", Help: "Catalog changes made by another process (a local command) that the server picked up, by result (ok, error)."},
 		[]string{"result"})
 	m.adminRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_admin_requests_total", Help: "Admin interface requests by operation and result (ok, an error code, unauthorized, rate_limited)."},
@@ -82,7 +86,7 @@ func New() *Metrics {
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}},
 		[]string{"phase"})
 	m.reg.MustRegister(m.writePhase, m.requests, m.duration, m.denied, m.writes, m.externalCommits,
-		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors, m.authFailures, m.configReloads, m.adminRequests, m.adminAuthFails,
+		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors, m.authFailures, m.catalogChanges, m.catalogRefresh, m.adminRequests, m.adminAuthFails,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -177,12 +181,20 @@ func (m *Metrics) AuthFailure(reason string) {
 	m.authFailures.WithLabelValues(reason).Inc()
 }
 
-// ConfigReload counts one config reload attempt ("ok" or "error").
-func (m *Metrics) ConfigReload(result string) {
+// CatalogChange counts one change of the catalog.
+func (m *Metrics) CatalogChange(op, result string) {
 	if m == nil {
 		return
 	}
-	m.configReloads.WithLabelValues(result).Inc()
+	m.catalogChanges.WithLabelValues(op, result).Inc()
+}
+
+// CatalogRefresh counts one pick-up of another process's catalog change.
+func (m *Metrics) CatalogRefresh(result string) {
+	if m == nil {
+		return
+	}
+	m.catalogRefresh.WithLabelValues(result).Inc()
 }
 
 // AdminRequest counts one admin interface request.

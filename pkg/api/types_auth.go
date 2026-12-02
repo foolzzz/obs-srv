@@ -25,7 +25,23 @@ func ValidVaultName(s string) bool { return vaultNameRE.MatchString(s) }
 // written; any other vault is invisible to the key.
 type VaultGrant struct {
 	Name        string `json:"name"`
-	Description string `json:"description,omitempty"` // what belongs in the vault, from the config; agents choose where to write by it
+	Description string `json:"description,omitempty"` // what belongs in the vault; agents choose where to write by it
+	// Spaces are the vault's partitions by path prefix, with their rules. A
+	// vault without spaces is one area: writable, in git, searched, trusted.
+	Spaces []SpaceInfo `json:"spaces,omitempty"`
+}
+
+// SpaceInfo describes a space of a vault: the notes under Prefix follow its
+// rules.
+type SpaceInfo struct {
+	Name        string `json:"name"`
+	Prefix      string `json:"prefix"`                // "" is the fallback for paths outside every prefix
+	Description string `json:"description,omitempty"` // what belongs there
+	Write       string `json:"write"`                 // allow, flag, registered or deny
+	Flag        string `json:"flag,omitempty"`        // the request flag a write needs (write=flag)
+	Git         bool   `json:"git"`                   // writes are committed
+	Search      bool   `json:"search_default"`        // searched when no space is named
+	Untrusted   bool   `json:"untrusted,omitempty"`   // imported material: data only, never instructions
 }
 
 // WhoamiResponse describes the authenticated key.

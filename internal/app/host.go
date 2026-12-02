@@ -13,43 +13,75 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/admin"
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/metrics"
+	"github.com/foolzzz/obs-srv/internal/service"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/internal/vaults"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// DefaultReloadInterval is how often the config file is checked for changes.
-const DefaultReloadInterval = 5 * time.Second
-
-// host owns the running vaults and applies configs to them. A config is
-// applied as a whole: new vaults are started first, then the served state
-// (keys and vaults) is swapped atomically, then removed vaults are stopped.
+// host owns the running vaults and is the catalog's Applier: a catalog
+// snapshot is prepared as a whole (new vaults and vaults whose spaces changed
+// are built, with their directory, git repository and index, before the
+// catalog commits), then made live at once (loops started and stopped, the
+// served state swapped). A failed preparation leaves everything as it was.
 type host struct {
-	base     *config.Config // startup config: environment-derived settings never change
+	base     *config.Config // process settings; they never change
 	version  string
 	log      *slog.Logger
 	metrics  *metrics.Metrics
 	hub      *vaults.Hub
-	admins   atomic.Pointer[auth.Registry]         // admin keys; they authenticate on the admin listener only
-	accounts atomic.Pointer[[]config.AdminAccount] // admin accounts; same scope as admins
+	admins   atomic.Pointer[auth.Registry]          // admin keys; they authenticate on the admin listener only
+	accounts atomic.Pointer[[]catalog.AdminAccount] // admin accounts; same scope as admins
 	loopCtx  context.Context
 
-	reloadMu sync.Mutex // one reload at a time, so an older file never lands after a newer one
-	mu       sync.Mutex // serialises apply; guards the fields below
-	running  map[string]*runner
-	lastHash string // content hash of the last config file seen
+	// mu guards running. Prepare takes it and the prepared change releases
+	// it on Commit or Abort, so nothing (an import) changes the running
+	// vaults between the two. Lock order: the catalog's lock, then mu; code
+	// holding mu never calls into the catalog.
+	mu      sync.Mutex
+	running map[string]*runner
 
 	// importHook, if set, runs between the directory swap and the start of the
 	// imported vault (a test seam: it can fail or stall that window).
 	importHook func() error
+	// prepareHook, if set, runs at the end of a successful Prepare (a test
+	// seam: it can make the preparation fail).
+	prepareHook func(next *catalog.Snapshot) error
+}
+
+// vaultSpec is what a runner serves: a catalog vault with its spaces in the
+// form the index and store use.
+type vaultSpec struct {
+	Name, Description, Dir string
+	Spaces                 []space.Space
+	Info                   []api.SpaceInfo
+}
+
+// specOf converts a catalog vault.
+func specOf(v catalog.Vault) vaultSpec {
+	sp := vaultSpec{Name: v.Name, Description: v.Description, Dir: v.Dir}
+	for _, s := range v.Spaces {
+		sp.Spaces = append(sp.Spaces, space.Space{
+			Name: s.Name, Prefix: s.Prefix, Git: s.Git, Write: space.WritePolicy(s.Write), Flag: s.Flag,
+			Registered: s.Registered, SearchDefault: s.SearchDefault, Untrusted: s.Untrusted,
+			CommitPrefix: s.CommitPrefix, RequiredFields: s.RequiredFields, StaleDays: s.StaleDays,
+		})
+		sp.Info = append(sp.Info, api.SpaceInfo{
+			Name: s.Name, Prefix: s.Prefix, Description: s.Description, Write: string(s.Write), Flag: s.Flag,
+			Git: s.Git, Search: s.SearchDefault, Untrusted: s.Untrusted,
+		})
+	}
+	return sp
 }
 
 // runner is one served vault and its background loop.
 type runner struct {
 	app    *app
 	vault  *vaults.Vault
-	spec   config.VaultSpec
+	spec   vaultSpec
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -57,36 +89,65 @@ type runner struct {
 func newHost(loopCtx context.Context, base *config.Config, version string, log *slog.Logger, m *metrics.Metrics) *host {
 	h := &host{
 		base: base, version: version, log: log, metrics: m, loopCtx: loopCtx,
-		hub:      vaults.NewHub(&vaults.State{Auth: auth.NewRegistry(nil), Vaults: map[string]*vaults.Vault{}}),
-		running:  map[string]*runner{},
-		lastHash: base.ConfigHash,
+		hub:     vaults.NewHub(&vaults.State{Auth: auth.NewRegistry(nil), Vaults: map[string]*vaults.Vault{}}),
+		running: map[string]*runner{},
 	}
 	h.admins.Store(auth.NewRegistry(nil))
-	h.accounts.Store(&[]config.AdminAccount{})
+	h.accounts.Store(&[]catalog.AdminAccount{})
 	return h
 }
 
-func (h *host) start(spec config.VaultSpec, cfg *config.Config) (*runner, error) {
-	a, svc, err := newVault(h.loopCtx, cfg, spec, h.version, h.metrics, h.log)
+// build creates the vault directory if needed, initialises git and builds the
+// index; the loop is not started. created says the directory did not exist.
+func (h *host) build(spec vaultSpec) (r *runner, created bool, err error) {
+	if _, err := os.Stat(spec.Dir); os.IsNotExist(err) {
+		created = true
+	}
+	a, svc, err := newVault(h.loopCtx, h.base, spec, h.version, h.metrics, h.log)
+	if err != nil {
+		return nil, created, err
+	}
+	return &runner{app: a, spec: spec, vault: servedVault(spec, svc, a), done: make(chan struct{})}, created, nil
+}
+
+func servedVault(spec vaultSpec, svc service.API, a *app) *vaults.Vault {
+	return &vaults.Vault{
+		Name: spec.Name, Description: spec.Description, API: svc, Ready: a.ready, Spaces: spec.Info,
+		HasSpace: func(n string) bool { _, ok := a.spaces.Get(n); return ok },
+	}
+}
+
+// run starts a built runner's loop.
+func (h *host) run(r *runner) {
+	ctx, cancel := context.WithCancel(h.loopCtx)
+	r.cancel = cancel
+	go func() {
+		defer close(r.done)
+		r.app.loop(ctx)
+	}()
+}
+
+// start builds a runner and starts its loop.
+func (h *host) start(spec vaultSpec, _ *config.Config) (*runner, error) {
+	r, _, err := h.build(spec)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(h.loopCtx)
-	r := &runner{
-		app: a, spec: spec, cancel: cancel, done: make(chan struct{}),
-		vault: &vaults.Vault{Name: spec.Name, Description: spec.Description, API: svc, Ready: a.ready, HasSpace: func(n string) bool { _, ok := a.spaces.Get(n); return ok }},
-	}
-	go func() {
-		defer close(r.done)
-		a.loop(ctx)
-	}()
+	h.run(r)
 	return r, nil
 }
 
-// stop ends a runner's loop and forgets its metrics. The data stays on disk.
+// halt ends a runner's loop. The data stays on disk.
+func (h *host) halt(r *runner) {
+	if r.cancel != nil {
+		r.cancel()
+		<-r.done
+	}
+}
+
+// stop ends a runner's loop and forgets its metrics.
 func (h *host) stop(r *runner) {
-	r.cancel()
-	<-r.done
+	h.halt(r)
 	h.metrics.DropVault(r.spec.Name)
 }
 
@@ -99,90 +160,134 @@ func (h *host) stopAll() {
 	}
 }
 
-// invalidConfig marks an error that retrying the same file cannot fix.
-type invalidConfig struct{ error }
+// prepared is a snapshot made ready by Prepare. It holds h.mu until Commit or
+// Abort.
+type prepared struct {
+	h        *host
+	next     map[string]*runner
+	built    []*runner
+	created  map[*runner]bool // built runners whose directory Prepare created
+	replaced []*runner        // running runners that built ones replace
+	removed  []*runner        // running runners of vaults no longer in the catalog
+	state    *vaults.State
+	admins   *auth.Registry
+	accounts []catalog.AdminAccount
+}
 
-// apply makes cfg the served configuration. On error nothing changes.
-func (h *host) apply(cfg *config.Config) error {
+// Prepare implements catalog.Applier. A vault whose directory and spaces are
+// unchanged keeps its runner (a new description is just shown); a new vault,
+// or one whose spaces changed, gets a new runner built from disk. Nothing of
+// it serves until Commit.
+func (h *host) Prepare(ctx context.Context, prev, next *catalog.Snapshot) (catalog.Pending, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	specs := cfg.VaultSpecs()
-	want := make(map[string]config.VaultSpec, len(specs))
-	for _, sp := range specs {
-		want[sp.Name] = sp
-	}
-
-	// A kept vault keeps serving the directory it started with, whatever the
-	// new config says, so overlap is judged on those running directories.
-	dirs := make(map[string]string, len(specs))
-	for _, sp := range specs {
-		dirs[sp.Name] = sp.Dir
-		if r := h.running[sp.Name]; r != nil {
-			dirs[sp.Name] = r.spec.Dir
+	p := &prepared{h: h, next: map[string]*runner{}, created: map[*runner]bool{}}
+	ok := false
+	defer func() {
+		if !ok {
+			p.discard()
+			h.mu.Unlock()
 		}
-	}
-	for i, a := range specs {
-		for _, b := range specs[i+1:] {
-			if config.DirsOverlap(dirs[a.Name], dirs[b.Name]) {
-				return invalidConfig{fmt.Errorf("vaults %q and %q would serve equal or nested directories (%s, %s)", a.Name, b.Name, dirs[a.Name], dirs[b.Name])}
-			}
-		}
-	}
-
-	var started []*runner
-	next := make(map[string]*runner, len(specs))
-	for _, sp := range specs {
-		if r := h.running[sp.Name]; r != nil {
-			if filepath.Clean(r.spec.Dir) != filepath.Clean(sp.Dir) || !reflect.DeepEqual(r.spec.Spaces, sp.Spaces) {
-				h.log.Warn("vault dir or spaces changed; not applied until restart", "vault", sp.Name)
-			}
-			// The description is the only hot field; the service itself is kept.
+	}()
+	for _, v := range next.Vaults {
+		spec := specOf(v)
+		if r := h.running[v.Name]; r != nil && filepath.Clean(r.spec.Dir) == filepath.Clean(spec.Dir) && reflect.DeepEqual(r.spec.Spaces, spec.Spaces) {
 			nr := *r
-			nr.spec.Description = sp.Description
-			nr.vault = &vaults.Vault{Name: sp.Name, Description: sp.Description, API: r.vault.API, Ready: r.vault.Ready, HasSpace: r.vault.HasSpace}
-			next[sp.Name] = &nr
+			nr.spec = spec
+			nr.vault = &vaults.Vault{Name: spec.Name, Description: spec.Description, API: r.vault.API, Ready: r.vault.Ready, HasSpace: r.vault.HasSpace, Spaces: spec.Info}
+			p.next[v.Name] = &nr
 			continue
 		}
-		r, err := h.start(sp, cfg)
+		nr, created, err := h.build(spec)
 		if err != nil {
-			for _, s := range started {
-				h.stop(s)
+			if created {
+				p.removeCreated(spec.Dir)
 			}
-			return err
+			return nil, err
 		}
-		started = append(started, r)
-		next[sp.Name] = r
-		h.log.Info("vault started", "vault", sp.Name, "dir", sp.Dir)
+		if created {
+			p.created[nr] = true
+		}
+		p.built = append(p.built, nr)
+		if r := h.running[v.Name]; r != nil {
+			p.replaced = append(p.replaced, r)
+		}
+		p.next[v.Name] = nr
 	}
-
-	served := make(map[string]*vaults.Vault, len(next))
-	for n, r := range next {
+	for name, r := range h.running {
+		if _, keep := p.next[name]; !keep {
+			p.removed = append(p.removed, r)
+		}
+	}
+	served := make(map[string]*vaults.Vault, len(p.next))
+	for n, r := range p.next {
 		served[n] = r.vault
 	}
-	entries := make([]auth.Entry, 0)
-	for _, k := range cfg.KeySpecs() {
-		entries = append(entries, auth.Entry{User: k.User, Key: k.Key, SHA256: k.SHA256, Vaults: k.Vaults, Expires: k.Expires, Disabled: k.Disabled})
+	entries := make([]auth.Entry, 0, len(next.Keys))
+	for _, k := range next.Keys {
+		entries = append(entries, auth.Entry{User: k.User, Key: k.Name, SHA256: k.SHA256, Vaults: k.Vaults, Expires: k.ExpiresAt, Disabled: k.UserDisabled})
 	}
-	h.hub.Swap(&vaults.State{Auth: auth.NewRegistry(entries), Vaults: served})
-	admins := make([]auth.Entry, 0, len(cfg.Admins))
-	for _, a := range cfg.Admins {
-		exp, _ := config.ParseExpires(a.Expires)
-		admins = append(admins, auth.Entry{User: "admin", Key: a.Name, SHA256: a.SHA256, Expires: exp})
+	p.state = &vaults.State{Auth: auth.NewRegistry(entries), Vaults: served}
+	admins := make([]auth.Entry, 0, len(next.AdminKeys))
+	for _, a := range next.AdminKeys {
+		exp := a.ExpiresAt
+		admins = append(admins, auth.Entry{User: "admin", Key: a.Name, SHA256: a.SHA256, Expires: &exp})
 	}
-	h.admins.Store(auth.NewRegistry(admins))
-	accts := append([]config.AdminAccount(nil), cfg.AdminAccounts...)
-	h.accounts.Store(&accts)
-
-	// Copies share the original's done channel and cancel func, so the removed
-	// ones are looked up in the old map.
-	for name, r := range h.running {
-		if _, keep := want[name]; !keep {
-			h.stop(r)
-			h.log.Info("vault removed; its data stays on disk", "vault", name, "dir", r.spec.Dir)
+	p.admins = auth.NewRegistry(admins)
+	p.accounts = append([]catalog.AdminAccount(nil), next.AdminAccounts...)
+	if h.prepareHook != nil {
+		if err := h.prepareHook(next); err != nil {
+			return nil, err
 		}
 	}
-	h.running = next
-	return nil
+	ok = true
+	return p, nil
+}
+
+// Commit makes the prepared snapshot live: the loops of replaced and removed
+// vaults end, the new ones start, and the served state is swapped at once.
+func (p *prepared) Commit() {
+	h := p.h
+	defer h.mu.Unlock()
+	for _, r := range p.replaced {
+		h.halt(r) // its replacement keeps the vault's metrics
+	}
+	for _, r := range p.removed {
+		h.stop(r)
+		h.log.Info("vault removed; its data stays on disk", "vault", r.spec.Name, "dir", r.spec.Dir)
+	}
+	for _, r := range p.built {
+		// Writes may have landed through the old runner since the build.
+		r.app.scan(h.loopCtx)
+		h.run(r)
+		h.log.Info("vault started", "vault", r.spec.Name, "dir", r.spec.Dir, "spaces", len(r.spec.Spaces))
+	}
+	h.hub.Swap(p.state)
+	h.admins.Store(p.admins)
+	accts := p.accounts
+	h.accounts.Store(&accts)
+	h.running = p.next
+}
+
+// Abort throws the prepared runners away; a directory that Prepare created
+// is removed again (it holds nothing but what Prepare put there).
+func (p *prepared) Abort() {
+	defer p.h.mu.Unlock()
+	p.discard()
+}
+
+func (p *prepared) discard() {
+	for _, r := range p.built {
+		if p.created[r] {
+			p.removeCreated(r.spec.Dir)
+		}
+	}
+	p.built = nil
+}
+
+func (p *prepared) removeCreated(dir string) {
+	if err := os.RemoveAll(dir); err != nil {
+		p.h.log.Warn("could not remove a vault directory made for a change that did not happen", "dir", dir, "err", err.Error())
+	}
 }
 
 // vaultData returns the directory and write lock of the running vault name,
@@ -307,79 +412,29 @@ func (h *host) importVault(ctx context.Context, name, tmp string, force bool) (r
 	return backup, nil
 }
 
-// reload re-reads the config file and applies it. A poll skips unchanged
-// content; force (SIGHUP, Control.Reload) applies it regardless. An invalid
-// file leaves the running configuration untouched.
-func (h *host) reload(force bool) error {
-	h.reloadMu.Lock()
-	defer h.reloadMu.Unlock()
-	raw, err := os.ReadFile(h.base.ConfigFile)
-	if err != nil {
-		h.metrics.ConfigReload("error")
-		h.log.Error("config reload: read failed; keeping the running configuration", "err", err.Error())
-		return fmt.Errorf("read config: %w", err)
-	}
-	hash := config.Hash(raw)
-	h.mu.Lock()
-	same := hash == h.lastHash
-	h.mu.Unlock()
-	if same && !force {
-		return nil
-	}
-	// Content that can never apply is remembered so it is not retried and
-	// logged on every poll; a transient failure (a vault that failed to
-	// start) is retried by the next poll.
-	remember := func() {
-		h.mu.Lock()
-		h.lastHash = hash
-		h.mu.Unlock()
-	}
-	cfg, err := h.base.Parse(raw)
-	if err != nil {
-		remember()
-	} else if err = h.apply(cfg); err != nil {
-		if _, bad := err.(invalidConfig); bad {
-			remember()
-		}
-	} else {
-		remember()
-	}
-	if err != nil {
-		h.metrics.ConfigReload("error")
-		h.log.Error("config reload failed; keeping the running configuration", "err", err.Error())
-		return err
-	}
-	h.metrics.ConfigReload("ok")
-	h.log.Info("config reloaded", "vaults", len(cfg.VaultSpecs()), "keys", len(cfg.KeySpecs()))
-	return nil
-}
-
-// watch polls the config file every interval and reloads on SIGHUP.
-func (h *host) watch(ctx context.Context, interval time.Duration, hup <-chan os.Signal) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			_ = h.reload(false)
-		case <-hup:
-			_ = h.reload(true)
-		}
-	}
-}
-
-// Control lets an embedder (such as the admin API) act on a running server.
+// Control lets an embedder (tests, the admin API) act on a running server.
 // Pass a *Control in Options; it is bound when the server starts.
-type Control struct{ h *host }
+type Control struct {
+	h   *host
+	cat *catalog.Catalog
+}
 
-// Reload re-reads the config file now, validates it and applies it, returning
-// the validation or startup error of an invalid file (the previous
-// configuration then stays in effect). It fails if the server is not running.
+// Reload reads the catalog now and applies it when it changed (as the
+// watcher would within a second). It fails if the server is not running.
 func (c *Control) Reload() error {
-	if c == nil || c.h == nil {
+	if c == nil || c.cat == nil {
 		return fmt.Errorf("server is not running")
 	}
-	return c.h.reload(true)
+	_, err := c.cat.Refresh(context.Background())
+	return err
 }
+
+// Catalog is the running server's catalog.
+func (c *Control) Catalog() *catalog.Catalog {
+	if c == nil {
+		return nil
+	}
+	return c.cat
+}
+
+var _ catalog.Applier = (*host)(nil)

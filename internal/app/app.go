@@ -9,15 +9,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"os/signal"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/admin"
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
@@ -45,8 +43,8 @@ type Options struct {
 	AdminListener net.Listener
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
-	// ReloadInterval is how often the config file is polled for changes
-	// (default DefaultReloadInterval). Polling is off when cfg.ConfigFile is empty.
+	// ReloadInterval is how often the catalog is checked for changes made by
+	// other processes (default catalog.DefaultWatchInterval).
 	ReloadInterval time.Duration
 	// MetricsListener, if set, serves /metrics instead of listening on
 	// cfg.MetricsListen. The server takes ownership and closes it.
@@ -69,38 +67,41 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	}
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	defer stopLoop()
-	if err := config.ValidateAdminListen(cfg.AdminListen, cfg.AdminAllowPublished); err != nil {
-		if opts.Listener != nil {
-			_ = opts.Listener.Close()
+	closeListeners := func() {
+		for _, l := range []net.Listener{opts.Listener, opts.AdminListener, opts.MetricsListener} {
+			if l != nil {
+				_ = l.Close()
+			}
 		}
-		if opts.AdminListener != nil {
-			_ = opts.AdminListener.Close()
-		}
+	}
+	if err := cfg.Validate(); err != nil {
+		closeListeners()
 		return err
 	}
-	if cfg.ConfigFile != "" && (opts.AdminListener != nil || (cfg.AdminListen != "" && cfg.AdminListen != "off")) {
-		// A fresh config: start with the account admin and a random initial
-		// password (in a file next to the config), changed at the first login.
-		next, pwFile, err := admin.EnsureDefaultAccount(ctx, cfg, nil)
-		switch {
-		case err != nil:
-			log.Error("could not create the initial admin account; the admin interface has no login until you create an admin key or account", "err", err.Error())
-		case pwFile != "":
-			cfg = next
-			log.Info("created the admin account admin with a random initial password; read it from the file, log in with obs-cli admin login (it asks for a new password at once) and the file is deleted", "path", pwFile)
-		}
-	}
 	m := metrics.New()
+	cat, err := catalog.Open(ctx, catalog.Options{DataDir: cfg.DataDir, Logger: log, Hooks: catalog.Hooks{
+		Change:  func(op, result string, _ time.Duration) { m.CatalogChange(op, result) },
+		Refresh: m.CatalogRefresh,
+	}})
+	if err != nil {
+		closeListeners()
+		return err
+	}
+	defer cat.Close()
+	adminOn := opts.AdminListener != nil || cfg.AdminEnabled()
+	if err := Bootstrap(ctx, cfg, cat, log, adminOn); err != nil {
+		closeListeners()
+		return err
+	}
 	h := newHost(loopCtx, cfg, version, log, m)
-	if err := h.apply(cfg); err != nil {
-		if opts.Listener != nil {
-			_ = opts.Listener.Close()
-		}
+	cat.SetApplier(h)
+	if _, err := cat.Refresh(ctx); err != nil {
+		closeListeners()
 		h.stopAll()
 		return err
 	}
 	if opts.Control != nil {
-		opts.Control.h = h
+		opts.Control.h, opts.Control.cat = h, cat
 	}
 	ln := opts.Listener
 	if ln == nil {
@@ -171,9 +172,9 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	if adminLn != nil {
 		adminSrv = &http.Server{
 			Handler: admin.New(admin.Deps{
-				Config: cfg, Reload: func() error { return h.reload(true) },
+				Catalog:      cat,
 				Admins:       func() *auth.Registry { return h.admins.Load() },
-				Accounts:     func() []config.AdminAccount { return *h.accounts.Load() },
+				Accounts:     func() []catalog.AdminAccount { return *h.accounts.Load() },
 				Vault:        h.vaultData,
 				Import:       h.importVault,
 				ImportLimits: admin.Limits{MaxBytes: cfg.ImportMaxBytes, MaxFiles: cfg.ImportMaxFiles},
@@ -184,21 +185,16 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 			IdleTimeout:       120 * time.Second,
 		}
 	}
+	// Changes other processes make (the local obs-srv commands) are picked
+	// up within the interval.
 	var wg sync.WaitGroup
-	if cfg.ConfigFile != "" {
-		interval := opts.ReloadInterval
-		if interval <= 0 {
-			interval = DefaultReloadInterval
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := cat.Watch(loopCtx, opts.ReloadInterval); err != nil {
+			log.Error("catalog watch stopped; changes by local commands apply after a restart", "err", err.Error())
 		}
-		hup := make(chan os.Signal, 1)
-		signal.Notify(hup, syscall.SIGHUP)
-		defer signal.Stop(hup)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			h.watch(loopCtx, interval, hup)
-		}()
-	}
+	}()
 
 	// /metrics names vaults and users, so it has its own listener, off the
 	// API port (loopback by default).
@@ -283,7 +279,7 @@ type app struct {
 // newVault creates the vault directory if needed, initialises git, builds the
 // index and returns the vault with the service that fronts it. The vault is
 // ready to serve but its loop is not running yet.
-func newVault(ctx context.Context, cfg *config.Config, spec config.VaultSpec, version string, m *metrics.Metrics, log *slog.Logger) (*app, service.API, error) {
+func newVault(ctx context.Context, cfg *config.Config, spec vaultSpec, version string, m *metrics.Metrics, log *slog.Logger) (*app, service.API, error) {
 	log = log.With("vault", spec.Name)
 	spaces, err := space.NewSet(spec.Spaces)
 	if err != nil {

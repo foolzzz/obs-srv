@@ -1,13 +1,13 @@
 // Package admin is the admin interface: a small JSON API, served on its own
-// loopback listener, that edits the config file (vaults, users, API keys) and
-// applies the change to the running server before it returns.
+// loopback listener, that changes the catalog (vaults and their spaces,
+// users, API keys). Each change is one catalog transaction with its audit
+// row, applied to the running server before the call returns.
 //
-// Admin keys live in the config file's "admins" list, admin accounts (name and
-// bcrypt password hash) in "admin_accounts". Both authenticate here and
-// nowhere else; an account logs in for a session token. The edit API has no
-// way to read or change either: edits go through config.Config.Edit, which
-// rewrites only callers, users and vaults. Only the login and passwd
-// endpoints, and the local commands, touch credentials.
+// Admin keys and admin accounts (name and bcrypt password hash) live in the
+// catalog too. Both authenticate here and nowhere else; an account logs in for
+// a session token. The interface cannot create, list or change admin keys:
+// only the local obs-srv admin-key command does. Of the accounts it only
+// changes the password of the account a session belongs to.
 package admin
 
 import (
@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/metrics"
 	"github.com/foolzzz/obs-srv/pkg/api"
@@ -39,15 +40,12 @@ const (
 
 // Deps is what the admin interface needs from the running server.
 type Deps struct {
-	// Config is the startup configuration; its ConfigFile is the file edited.
-	Config *config.Config
-	// Reload applies the config file to the running server now and returns
-	// the validation or startup error of the new content.
-	Reload func() error
-	// Admins returns the current admin key registry (it changes on reload).
+	// Catalog is changed by every admin operation and holds the audit log.
+	Catalog *catalog.Catalog
+	// Admins returns the current admin key registry (it changes with the catalog).
 	Admins func() *auth.Registry
-	// Accounts returns the current admin accounts (they change on reload).
-	Accounts func() []config.AdminAccount
+	// Accounts returns the current admin accounts (they change with the catalog).
+	Accounts func() []catalog.AdminAccount
 	// Vault returns what a backup needs of the running vault name; nil or
 	// ok=false means no such vault.
 	Vault func(name string) (VaultData, bool)
@@ -57,18 +55,15 @@ type Deps struct {
 	Import func(ctx context.Context, vault, dir string, force bool) (replaced string, err error)
 	// ImportLimits caps one import; zero values mean the defaults.
 	ImportLimits Limits
-	// History records one commit per change; nil = NewHistory(Config.ConfigFile).
-	History *History
-	Metrics *metrics.Metrics
-	Logger  *slog.Logger
-	Now     func() time.Time // nil = time.Now
+	Metrics      *metrics.Metrics
+	Logger       *slog.Logger
+	Now          func() time.Time // nil = time.Now
 }
 
 type handler struct {
 	d       Deps
 	log     *slog.Logger
 	now     func() time.Time
-	hist    *History
 	snapMu  sync.Mutex
 	snaps   map[string]int // running backups and archives per vault
 	limiter *limiter
@@ -80,15 +75,12 @@ type handler struct {
 
 // New returns the admin handler.
 func New(d Deps) http.Handler {
-	h := &handler{d: d, log: d.Logger, now: d.Now, hist: d.History}
+	h := &handler{d: d, log: d.Logger, now: d.Now}
 	if h.log == nil {
 		h.log = slog.Default()
 	}
 	if h.now == nil {
 		h.now = time.Now
-	}
-	if h.hist == nil {
-		h.hist = NewHistory(d.Config.ConfigFile)
 	}
 	h.snaps = map[string]int{}
 	sweepSnapshots(h.log)
@@ -167,8 +159,13 @@ func clientIP(r *http.Request) string {
 
 func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminVaults, "vault.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.vaults(ctx) })
-	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users() })
-	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys() })
+	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users(ctx) })
+	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys(ctx) })
+	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, r *http.Request, _ call) (any, error) { return h.spaces(ctx, r) })
+	post(h, api.PathAdminSpaceAdd, "space.add", h.spaceAdd)
+	post(h, api.PathAdminSpaceUpdate, "space.update", h.spaceUpdate)
+	post(h, api.PathAdminSpaceRemove, "space.remove", h.spaceRemove)
+	h.route(http.MethodGet, api.PathAdminCatalogBackup, "catalog.backup", h.catalogBackup)
 	h.mux.Handle("POST "+api.PathAdminLogin, http.HandlerFunc(h.login))
 	h.mux.Handle(api.PathAdminLogin, h.methodNotAllowed("login", http.MethodPost))
 	post(h, api.PathAdminPasswd, "passwd", h.passwd)
@@ -339,16 +336,16 @@ func (h *handler) authenticate(tok, ip string) (call, string, bool) {
 	return call{admin: p.Key, source: ip}, "", true
 }
 
-func (h *handler) account(name string) (config.AdminAccount, bool) {
+func (h *handler) account(name string) (catalog.AdminAccount, bool) {
 	if h.d.Accounts == nil {
-		return config.AdminAccount{}, false
+		return catalog.AdminAccount{}, false
 	}
 	for _, a := range h.d.Accounts() {
 		if a.Name == name {
 			return a, true
 		}
 	}
-	return config.AdminAccount{}, false
+	return catalog.AdminAccount{}, false
 }
 
 func bearer(r *http.Request) (string, bool) {
