@@ -19,7 +19,9 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-const adminKeyFileName = "admin.key"
+// adminKeyFileName starts with a dot: a profile (vault) entry is named from a
+// letter or digit, so no entry can ever own this file.
+const adminKeyFileName = ".admin.key"
 
 // errAdminNotConfigured means neither the environment nor the config file
 // holds an admin key.
@@ -133,12 +135,16 @@ func (e *env) adminLogin(ctx context.Context, rawURL string, keyStdin bool) erro
 		}
 	}
 	if rawURL == "" {
-		fmt.Fprintf(e.stdout, "Admin URL [%s]: ", defaultAdminURL)
+		def := strings.TrimSpace(e.getenv("OBS_ADMIN_URL")) // what the user already points at
+		if def == "" {
+			def = defaultAdminURL
+		}
+		fmt.Fprintf(e.stdout, "Admin URL [%s]: ", def)
 		if rawURL, err = e.line(); err != nil {
 			return fmt.Errorf("read URL: %w", err)
 		}
 		if rawURL == "" {
-			rawURL = defaultAdminURL
+			rawURL = def
 		}
 	}
 	adminURL, err := cleanServerURL(rawURL)
@@ -192,6 +198,9 @@ func (e *env) adminLogin(ctx context.Context, rawURL string, keyStdin bool) erro
 	fmt.Fprintf(e.stdout, "Connected: admin key=%s, expires %s\n", who.Key, exp)
 
 	keyPath := filepath.Join(e.configDir(), adminKeyFileName)
+	if clash := e.profileUsingFile(keyPath); clash != "" {
+		return usageErrorf("the vault %q already uses %s as its key file; logging in would overwrite that key (nothing was saved)", clash, keyPath)
+	}
 	doc["admin"] = map[string]any{"url": adminURL, "api_key_file": keyPath}
 	cfgBytes, err := yaml.Marshal(doc)
 	if err != nil {
@@ -207,7 +216,7 @@ func (e *env) adminLogin(ctx context.Context, rawURL string, keyStdin bool) erro
 }
 
 // adminLogout forgets the saved admin key and address. The key file is only
-// removed when it is the admin.key inside the obs-cli config directory.
+// removed when it is the .admin.key inside the obs-cli config directory.
 func (e *env) adminLogout() error {
 	doc, err := e.loadConfigDoc()
 	if err != nil {
@@ -462,4 +471,29 @@ func writeTarGz(ctx context.Context, dir string, w io.Writer) error {
 		return err
 	}
 	return gz.Close()
+}
+
+// profileUsingFile names a vault entry whose key file is the same file as
+// path (compared with os.SameFile, so links and case-insensitive names count),
+// or "" if there is none.
+func (e *env) profileUsingFile(path string) string {
+	target, err := os.Stat(path)
+	if err != nil {
+		return "" // no such file yet: nothing can be the same file
+	}
+	cfg, err := e.loadConfig()
+	if err != nil {
+		return ""
+	}
+	for name, v := range cfg.Vaults {
+		for _, f := range []string{v.APIKeyFile, v.TokenFile} {
+			if f == "" {
+				continue
+			}
+			if st, err := os.Stat(e.expandHome(f)); err == nil && os.SameFile(st, target) {
+				return name
+			}
+		}
+	}
+	return ""
 }

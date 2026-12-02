@@ -40,7 +40,7 @@ type adminCommand struct {
 }
 
 var adminCommands = []adminCommand{
-	{name: "login", usage: "admin login [--url URL] [--api-key-stdin]", help: "Ask for the admin key (typed without echo, or from stdin), check it against the admin interface, and only then save it to the obs-cli config directory (admin.key, mode 0600) with the address.", setup: setupAdminLogin, local: true},
+	{name: "login", usage: "admin login [--url URL] [--api-key-stdin]", help: "Ask for the admin key (typed without echo, or from stdin), check it against the admin interface, and only then save it to the obs-cli config directory (.admin.key, mode 0600) with the address.", setup: setupAdminLogin, local: true},
 	{name: "logout", usage: "admin logout", help: "Forget the saved admin key and address.", setup: setupAdminLogout, local: true},
 	{name: "whoami", usage: "admin whoami", help: "Show the admin key in use and when it expires.", setup: setupAdminWhoami},
 	{name: "import", usage: "admin import --space S [--force] DIR", help: "Upload a vault directory (hidden entries and .git included) into a space that exists. The space must be empty unless --force, which keeps its old content in a directory next to it on the server and says where.", setup: setupAdminImport},

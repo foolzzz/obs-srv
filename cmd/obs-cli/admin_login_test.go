@@ -46,7 +46,7 @@ func TestAdminLoginInteractive(t *testing.T) {
 	if f.last.Header.Get("Authorization") != "Bearer obs_adminsecret" || f.last.URL.Path != api.PathAdminWhoami {
 		t.Errorf("verified with %s %q", f.last.URL.Path, f.last.Header.Get("Authorization"))
 	}
-	keyFile := filepath.Join(adminDir(xdg), "admin.key")
+	keyFile := filepath.Join(adminDir(xdg), ".admin.key")
 	if b, _ := os.ReadFile(keyFile); strings.TrimSpace(string(b)) != "obs_adminsecret" {
 		t.Errorf("key file = %q", b)
 	}
@@ -102,7 +102,7 @@ func TestAdminLoginStdinAndDefaults(t *testing.T) {
 	if r.code != exitOK || *asked {
 		t.Fatalf("exit %d asked=%v: %s", r.code, *asked, r.stderr)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "admin.key")); strings.TrimSpace(string(b)) != "obs_fromstdin" {
+	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", ".admin.key")); strings.TrimSpace(string(b)) != "obs_fromstdin" {
 		t.Errorf("key file = %q", b)
 	}
 	// Without --url, OBS_ADMIN_URL and then the default (port 6066) apply.
@@ -155,10 +155,10 @@ func TestAdminLoginOverwriteKeepsOtherEntriesAndVaultNameAdminIsReserved(t *test
 	if r.code != exitError || !strings.Contains(r.stdout, "Overwrite?") {
 		t.Fatalf("exit %d %q", r.code, r.stdout)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "admin.key")); strings.TrimSpace(string(b)) != "obs_one" {
+	if b, _ := os.ReadFile(filepath.Join(dir, ".admin.key")); strings.TrimSpace(string(b)) != "obs_one" {
 		t.Errorf("key file changed: %q", b)
 	}
-	// admin.key is the admin key's file, so no vault may be called admin.
+	// .admin.key is the admin key's file, so no vault may be called admin.
 	r, _ = runLogin(t, loginOpts{home: home, stdin: "obs_k\n"}, "login", "--vault", "admin", "--url", f.URL, "--api-key-stdin")
 	if r.code != exitUsage || !strings.Contains(r.stderr, "reserved") {
 		t.Errorf("vault named admin: exit %d %q", r.code, r.stderr)
@@ -176,8 +176,8 @@ func TestAdminLogout(t *testing.T) {
 	if r.code != exitOK {
 		t.Fatalf("exit %d %s", r.code, r.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "admin.key")); !os.IsNotExist(err) {
-		t.Error("admin.key still exists")
+	if _, err := os.Stat(filepath.Join(dir, ".admin.key")); !os.IsNotExist(err) {
+		t.Error(".admin.key still exists")
 	}
 	if cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml")); strings.Contains(string(cfg), "admin") {
 		t.Errorf("config still has the admin entry:\n%s", cfg)
@@ -204,8 +204,8 @@ func TestAdminPrecedenceEnvOverConfig(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".config", "obs-cli")
 	os.MkdirAll(dir, 0o700)
-	os.WriteFile(filepath.Join(dir, "admin.key"), []byte("obs_fromfile\n"), 0o600)
-	os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("admin: {url: \""+cfgSrv.URL+"\", api_key_file: "+filepath.Join(dir, "admin.key")+"}\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, ".admin.key"), []byte("obs_fromfile\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("admin: {url: \""+cfgSrv.URL+"\", api_key_file: "+filepath.Join(dir, ".admin.key")+"}\n"), 0o600)
 	keyFileEnv := filepath.Join(home, "env.key")
 	os.WriteFile(keyFileEnv, []byte("obs_fromenvfile\n"), 0o600)
 
