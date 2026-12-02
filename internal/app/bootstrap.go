@@ -13,37 +13,47 @@ import (
 	"github.com/foolzzz/obs-srv/internal/config"
 )
 
-// Bootstrap prepares an opened catalog for use. Into an empty catalog it
-// imports the seed file cfg.Seed, if it exists (with the audit trail of an
-// earlier version kept in the seed's directory); a seed that fails any check
-// makes Bootstrap fail, so the server never starts empty in its place. With
-// initialAdmin (the server, with its admin listener on) it then creates the
-// initial admin account when the catalog has no admin credential and never
-// had one.
+// Bootstrap prepares an opened catalog for use.
 //
-// The server and the local commands both run it, so whichever opens a new
-// catalog first seeds it; the local commands pass initialAdmin false.
-func Bootstrap(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, log *slog.Logger, initialAdmin bool) error {
+// The server (server true) imports the seed file cfg.Seed, if it exists, into
+// a new catalog (see catalog.Seedable), with the audit trail of an earlier
+// version kept in the seed's directory. Its applier is set already, so the
+// seeded vaults are prepared before the import commits; a seed that fails any
+// check, or whose vaults cannot be served, makes Bootstrap fail and leaves the
+// catalog new, so a corrected seed is taken at the next start. With
+// initialAdmin (the admin listener is on) it then creates the initial admin
+// account when the catalog has no admin credential and never had one.
+//
+// A local command (server false) does not import a seed: it refuses to run on
+// a new catalog while a seed file is waiting, so the seed is not passed over
+// and its vaults are checked by the server that imports them.
+func Bootstrap(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, log *slog.Logger, server, initialAdmin bool) error {
 	path, err := catalog.FindSeed([]string{cfg.Seed})
 	if err != nil {
 		return err
 	}
-	snap, err := cat.Load(ctx)
+	seedable, err := cat.Seedable(ctx)
 	if err != nil {
 		return err
 	}
 	switch {
-	case snap.Empty() && path != "":
+	case seedable && path != "" && !server:
+		return fmt.Errorf("the catalog %s is new and the seed %s has not been imported yet; start the server first (it imports the seed), then run this command", cat.Path(), path)
+	case seedable && path != "":
 		if err := importSeed(ctx, cat, path, log); err != nil {
 			return err
 		}
-	case snap.Empty():
-		log.Info("empty catalog and no seed file: starting with no vaults", "catalog", cat.Path(), "seed", cfg.Seed)
-	case path != "":
+	case seedable && server:
+		log.Info("new catalog and no seed file: starting with no vaults", "catalog", cat.Path(), "seed", cfg.Seed)
+	case path != "" && server:
 		noteSeedChange(ctx, cat, path, log)
 	}
 	if !initialAdmin {
 		return nil
+	}
+	// Hashing at cost 12 takes a moment: only for an account that is made.
+	if need, err := cat.InitialAdminNeeded(ctx); err != nil || !need {
+		return err
 	}
 	pw, err := config.NewInitialPassword()
 	if err != nil {
@@ -104,7 +114,7 @@ func noteSeedChange(ctx context.Context, cat *catalog.Catalog, path string, log 
 		return
 	}
 	if seeded == "" {
-		log.Info("a seed file exists but the catalog was not empty, so it was not imported; change the catalog with obs-cli admin", "seed", path)
+		log.Info("a seed file exists but the catalog was not new, so it was not imported; change the catalog with obs-cli admin", "seed", path)
 		return
 	}
 	log.Info("the seed file changed since it was imported; it is not read again, change the catalog with obs-cli admin", "seed", path)

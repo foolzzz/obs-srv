@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -248,22 +249,46 @@ const (
 	metaSeededAt   = "seeded_at"
 )
 
-// ErrNotEmpty means a seed was not imported because the catalog holds data.
+// ErrNotEmpty means a seed was not imported because the catalog is not new:
+// it holds data, or it was seeded or used before (its audit log is not
+// empty), even if everything was removed since.
 var ErrNotEmpty = errors.New("catalog: not empty")
 
+// Seedable reports whether the catalog is new: empty, never seeded and with
+// an empty audit log. Only a new catalog takes a seed; a catalog an operator
+// emptied (removed the vaults, revoked a leaked admin key) never gets the
+// seed's content back.
+func (c *Catalog) Seedable(ctx context.Context) (bool, error) {
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, fmt.Errorf("catalog: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // read only
+	return (&Tx{c: c, tx: tx, ctx: ctx}).seedable()
+}
+
+func (t *Tx) seedable() (bool, error) {
+	empty, err := t.Empty()
+	if err != nil || !empty {
+		return false, err
+	}
+	n, err := t.count(`SELECT (SELECT count(*) FROM audit) + (SELECT count(*) FROM meta WHERE key = ?)`, metaSeedSHA256)
+	return n == 0, err
+}
+
 // Import imports s into the catalog in one transaction, if the catalog is
-// empty; otherwise it returns ErrNotEmpty and changes nothing. history rows
+// new (see Seedable); otherwise it returns ErrNotEmpty and changes nothing. history rows
 // (the audit of an earlier version, oldest first) are written before the
 // "seed" row. Every object goes through the same checks as the admin
 // operations; if one fails, nothing is imported.
 func (c *Catalog) Import(ctx context.Context, s *Seed, history []AuditEntry) (SeedResult, error) {
 	res := SeedResult{Path: s.path, SHA256: s.SHA256()}
 	_, err := c.Change(ctx, Actor{Name: SeedActor, Source: LocalActor}, "seed", s.path, func(t *Tx) (any, error) {
-		empty, err := t.Empty()
+		ok, err := t.seedable()
 		if err != nil {
 			return nil, err
 		}
-		if !empty {
+		if !ok {
 			return nil, ErrNotEmpty
 		}
 		t.loose = true
@@ -457,7 +482,8 @@ func FindSeed(candidates []string) (string, error) {
 
 // CheckSeed validates the seed file at path without touching any catalog: it
 // imports the seed into a scratch catalog that is removed afterwards. Vault
-// directories are judged against dataDir as the server would.
+// directories are judged against dataDir as the server would, and each must be
+// creatable (or a writable directory) for the current user.
 func CheckSeed(ctx context.Context, path, dataDir string) (SeedResult, *Seed, error) {
 	s, err := ReadSeed(path)
 	if err != nil {
@@ -479,5 +505,18 @@ func CheckSeed(ctx context.Context, path, dataDir string) (SeedResult, *Seed, er
 	defer c.Close()
 	c.log = discardLogger
 	res, err := c.Import(ctx, s, nil)
-	return res, s, err
+	if err != nil {
+		return res, s, err
+	}
+	// The server would create each vault directory: make sure it can.
+	snap, err := c.Load(ctx)
+	if err != nil {
+		return res, s, err
+	}
+	for _, v := range snap.Vaults {
+		if err := checkCreatable(v.Dir); err != nil {
+			return res, s, fmt.Errorf("vault %q: %w", v.Name, err)
+		}
+	}
+	return res, s, nil
 }

@@ -93,10 +93,15 @@ func serve() error {
 
 const adminKeyUsage = "usage: obs-srv admin-key gen --name NAME [--expires 90d|YYYY-MM-DD] [--data-dir DIR]\n       obs-srv admin-key revoke --name NAME [--data-dir DIR]\n(DIR holds the catalog obs-srv.db; it defaults to OBS_DATA_DIR, then /data)"
 
+// localBusyTimeout is how long a local command waits for the catalog's write
+// lock.
+const localBusyTimeout = time.Minute
+
 // openCatalog opens the catalog of the data directory dir (default: from the
 // environment) for a local command. The command must run as the owner of the
-// data directory: files another user (root) leaves there would lock the
-// server out. An empty catalog is seeded first, as the server would.
+// catalog files: files another user (root) leaves there would lock the server
+// out. On a new catalog with a seed waiting it refuses (the server imports
+// seeds).
 func openCatalog(ctx context.Context, dir string) (*catalog.Catalog, error) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -109,11 +114,14 @@ func openCatalog(ctx context.Context, dir string) (*catalog.Catalog, error) {
 		return nil, err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	cat, err := catalog.Open(ctx, catalog.Options{DataDir: cfg.DataDir, Logger: log})
+	// A local command waits longer for the write lock than the server: it is
+	// the break-glass path (admin-key revoke) and must not give up while the
+	// server is busy.
+	cat, err := catalog.Open(ctx, catalog.Options{DataDir: cfg.DataDir, Logger: log, BusyTimeout: localBusyTimeout})
 	if err != nil {
 		return nil, err
 	}
-	if err := app.Bootstrap(ctx, cfg, cat, log, false); err != nil {
+	if err := app.Bootstrap(ctx, cfg, cat, log, false, false); err != nil {
 		cat.Close()
 		return nil, err
 	}

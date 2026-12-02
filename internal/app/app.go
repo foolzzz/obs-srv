@@ -88,13 +88,16 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		return err
 	}
 	defer cat.Close()
-	adminOn := opts.AdminListener != nil || cfg.AdminEnabled()
-	if err := Bootstrap(ctx, cfg, cat, log, adminOn); err != nil {
-		closeListeners()
-		return err
-	}
+	// The applier is set first, so a seed import prepares its vaults before
+	// it commits: a seed whose vaults cannot be served is never committed.
 	h := newHost(loopCtx, cfg, version, log, m)
 	cat.SetApplier(h)
+	adminOn := opts.AdminListener != nil || cfg.AdminEnabled()
+	if err := Bootstrap(ctx, cfg, cat, log, true, adminOn); err != nil {
+		closeListeners()
+		h.stopAll()
+		return err
+	}
 	if _, err := cat.Refresh(ctx); err != nil {
 		closeListeners()
 		h.stopAll()

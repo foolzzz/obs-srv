@@ -81,3 +81,34 @@ func lockFile(path string) (func(), error) {
 		f.Close()
 	}, nil
 }
+
+// checkCreatable reports why dir cannot be used as a vault directory by this
+// process: an existing dir must be a writable directory; for a missing one,
+// its nearest existing parent must be. Nothing is created.
+func checkCreatable(dir string) error {
+	p := dir
+	for {
+		st, err := os.Stat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			parent := filepath.Dir(p)
+			if parent == p {
+				return fmt.Errorf("%s: no existing parent directory", dir)
+			}
+			p = parent
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !st.IsDir() {
+			return fmt.Errorf("%s is not a directory", p)
+		}
+		if err := syscall.Access(p, 0x2|0x1); err != nil { // W_OK|X_OK
+			if p == dir {
+				return fmt.Errorf("%s is not writable by this user: %w", dir, err)
+			}
+			return fmt.Errorf("%s cannot be created: %s is not writable by this user: %w", dir, p, err)
+		}
+		return nil
+	}
+}

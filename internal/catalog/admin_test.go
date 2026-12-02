@@ -183,12 +183,23 @@ func TestBackupUnderLoad(t *testing.T) {
 func TestStaleBackupsRemovedOnOpen(t *testing.T) {
 	c, _ := newCatalog(t)
 	stale := filepath.Join(c.DataDir(), backupPrefix+"123")
-	if err := os.Mkdir(stale, 0o700); err != nil {
+	live := filepath.Join(c.DataDir(), backupPrefix+"456")
+	for _, d := range []string{stale, live} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * staleBackupAge)
+	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
 	openAt(t, c.DataDir(), newClock().Now)
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("stale backup directory not removed")
+	}
+	// A recent one may be another process's running backup.
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("a recent backup directory was removed: %v", err)
 	}
 }

@@ -300,6 +300,25 @@ func TestCheckSeedTouchesNothing(t *testing.T) {
 	}
 }
 
+// seed check also makes sure each vault directory can be created.
+func TestCheckSeedVaultDirectories(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not bind root")
+	}
+	blocked := t.TempDir()
+	if err := os.Chmod(blocked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(blocked, 0o700) })
+	p := writeSeed(t, "vaults:\n  - {name: notes, dir: "+filepath.Join(blocked, "notes")+"}\n")
+	if _, _, err := CheckSeed(context.Background(), p, filepath.Join(t.TempDir(), "data")); err == nil || !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(blocked, "notes")); !os.IsNotExist(err) {
+		t.Error("seed check created a directory")
+	}
+}
+
 func TestFindSeed(t *testing.T) {
 	dir := t.TempDir()
 	a, b := filepath.Join(dir, "a.yaml"), filepath.Join(dir, "b.yaml")

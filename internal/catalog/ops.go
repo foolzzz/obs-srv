@@ -1020,6 +1020,25 @@ func (t *Tx) setMeta(key, value string) error {
 	return err
 }
 
+// InitialAdminNeeded reports whether EnsureInitialAdmin would create an
+// account: no admin credential now and never one before. It lets the caller
+// skip hashing a password that would not be used.
+func (c *Catalog) InitialAdminNeeded(ctx context.Context) (bool, error) {
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, fmt.Errorf("catalog: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // read only
+	t := &Tx{c: c, tx: tx, ctx: ctx}
+	for _, k := range []string{metaInitialAdmin, metaHadAdminCredential} {
+		if v, err := t.meta(k); err != nil || v != "" {
+			return false, err
+		}
+	}
+	has, err := t.HasAdminCredential()
+	return !has, err
+}
+
 // InitialPasswordPath is where EnsureInitialAdmin writes the password.
 func (c *Catalog) InitialPasswordPath() string {
 	return filepath.Join(c.fileDir, InitialAdminPasswordFile)

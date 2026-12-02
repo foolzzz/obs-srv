@@ -296,7 +296,7 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 | `OBS_EXTERNAL_AUTHOR` | 外部改动提交的作者（原 `external_author`） | `external` |
 | `OBS_TZ` | 时区（原 `timezone`） | 进程本地时区 |
 
-种子：一个 YAML 文件（格式同旧配置：`vaults` 及各自的 `spaces`、顶层 `spaces`、`users`（key 绑定写在 `vaults:` 下）、`callers`、`admins`、`admin_accounts`），只在 catalog 为空的第一次启动时，在一个事务里导入一次（由服务导入，或由先运行的本机 `obs-srv` 命令导入）。之后不再读取；文件变了服务只打一条提示日志。
+种子：一个 YAML 文件（格式同旧配置：`vaults` 及各自的 `spaces`、顶层 `spaces`、`users`（key 绑定写在 `vaults:` 下）、`callers`、`admins`、`admin_accounts`），只在 catalog 是新的（为空、从没导入过种子、审计为空）时，由服务在第一次启动时在一个事务里导入一次；种子里的 vault 先准备再提交，建不出来就什么都不写，catalog 仍是新的。本机 `obs-srv` 命令遇到等着导入的种子时拒绝执行。导入过或用过的 catalog 即使后来被清空，也不会再导入种子。之后不再读取；文件变了服务只打一条提示日志。
 
 - 未知的键和旧名字（`zones:`、`spaces:` 下的 vault 列表、`spaces:` 下的 key 绑定）都拒绝；种子有任何错误，服务拒绝启动，不会以空 catalog 启动。`obs-srv seed check FILE` 用同样的规则校验（针对 `OBS_DATA_DIR`），不写任何东西（取代 `check-config`）。
 - 进程参数（`allowed_hosts`、`allowed_origins`、`max_read_bytes`、`external_author`、`timezone`）不导入：种子里设置了而环境变量没有时，每项打一条警告日志，`seed check` 也会列出。

@@ -91,6 +91,7 @@ type Catalog struct {
 	// mu serialises changes and refreshes in this process, so a snapshot is
 	// never applied out of order. Other processes are serialised by SQLite.
 	mu      sync.Mutex
+	wmu     sync.Mutex               // held while this process has a write transaction open; taken after mu
 	applier Applier                  // guarded by mu
 	cur     atomic.Pointer[Snapshot] // the applied snapshot; nil before the first Refresh
 }
@@ -236,6 +237,11 @@ func ensurePrivateFiles(path string) error {
 // backupPrefix names the scratch directories of Backup.
 const backupPrefix = ".backup-"
 
+// staleBackupAge is how old a backup scratch directory must be before Open
+// removes it: younger ones may belong to a backup running in another process
+// (the server, while a local command opens the catalog).
+const staleBackupAge = time.Hour
+
 // removeStaleBackups removes scratch directories a crashed Backup left.
 func (c *Catalog) removeStaleBackups() {
 	entries, err := os.ReadDir(c.fileDir)
@@ -243,7 +249,10 @@ func (c *Catalog) removeStaleBackups() {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), backupPrefix) {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), backupPrefix) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > staleBackupAge {
 			_ = os.RemoveAll(filepath.Join(c.fileDir, e.Name()))
 		}
 	}

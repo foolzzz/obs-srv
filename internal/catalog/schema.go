@@ -105,9 +105,19 @@ CREATE TABLE audit (
 func SchemaVersion() int { return len(migrations) }
 
 // migrate applies the missing migrations in one IMMEDIATE transaction, so two
-// processes opening a new catalog at once migrate it exactly once.
+// processes opening a new catalog at once migrate it exactly once (Open also
+// serialises them with a file lock).
 func (c *Catalog) migrate(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
+	// A catalog that is up to date needs no write lock: a local command
+	// opening it is not held up by the server's writes.
+	if v, err := schemaVersion(ctx, c.db); err != nil {
+		return err
+	} else if v == len(migrations) {
+		return nil
+	} else if v > len(migrations) {
+		return fmt.Errorf("catalog: %s has schema version %d, newer than this obs-srv knows (%d); it was written by a newer obs-srv", c.path, v, len(migrations))
+	}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("catalog: begin migration: %w", err)

@@ -15,16 +15,43 @@ const DefaultWatchInterval = time.Second
 
 var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
 
+// maxWatchBackoff caps the wait before Watch tries again to get a connection.
+const maxWatchBackoff = 30 * time.Second
+
 // Watch notices commits made by other connections (the local obs-srv
 // commands, another process) and refreshes: every interval it reads PRAGMA
 // data_version on a connection of its own, and when the value changed, or the
-// last refresh failed, it calls Refresh. A refresh whose content equals the
-// applied snapshot (this process's own commits) does nothing. Watch returns
-// when ctx ends.
+// last refresh failed, it calls Refresh. It also refreshes once right after
+// taking its first reading, so a commit that landed before it (between the
+// startup Refresh and that reading) is not missed. A refresh whose content
+// equals the applied snapshot (this process's own commits) does nothing.
+// Failures (no connection, a failed read, a failed refresh) are counted as
+// refresh errors and retried with backoff. Watch returns when ctx ends.
 func (c *Catalog) Watch(ctx context.Context, interval time.Duration) error {
 	if interval <= 0 {
 		interval = DefaultWatchInterval
 	}
+	backoff := interval
+	for ctx.Err() == nil {
+		err := c.watch(ctx, interval)
+		if ctx.Err() != nil {
+			return nil
+		}
+		c.refreshed("error")
+		c.log.Error("catalog watch failed; local changes are not picked up until it works again", "err", err.Error(), "retry_in", backoff.String())
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, maxWatchBackoff)
+	}
+	return nil
+}
+
+// watch runs one connection's worth of Watch. It returns on ctx's end (nil)
+// or when the connection fails.
+func (c *Catalog) watch(ctx context.Context, interval time.Duration) error {
 	conn, err := c.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("catalog: watch: %w", err)
@@ -34,7 +61,7 @@ func (c *Catalog) Watch(ctx context.Context, interval time.Duration) error {
 	if err != nil {
 		return err
 	}
-	retry := false
+	retry := !c.refreshNoted(ctx) // whatever landed before the baseline
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -45,31 +72,29 @@ func (c *Catalog) Watch(ctx context.Context, interval time.Duration) error {
 		}
 		v, err := dataVersion(ctx, conn)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			c.log.Error("catalog watch: read data_version failed", "err", err.Error())
-			continue
+			return err
 		}
 		if v == last && !retry {
 			continue
 		}
 		last = v
-		changed, err := c.Refresh(ctx)
-		switch {
-		case err != nil:
-			if ctx.Err() != nil {
-				return nil
-			}
-			retry = true
-			c.log.Error("catalog changed by another process but could not be applied; keeping the running configuration and retrying", "err", err.Error())
-		case changed:
-			retry = false
-			c.log.Info("catalog changed by another process; applied")
-		default:
-			retry = false
-		}
+		retry = !c.refreshNoted(ctx)
 	}
+}
+
+// refreshNoted refreshes and logs the outcome; it reports success.
+func (c *Catalog) refreshNoted(ctx context.Context) bool {
+	changed, err := c.Refresh(ctx)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			c.log.Error("catalog changed by another process but could not be applied; keeping the running configuration and retrying", "err", err.Error())
+		}
+		return false
+	case changed:
+		c.log.Info("catalog changed by another process; applied")
+	}
+	return true
 }
 
 func dataVersion(ctx context.Context, conn *sql.Conn) (int64, error) {

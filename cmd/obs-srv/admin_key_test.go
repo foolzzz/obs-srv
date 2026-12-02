@@ -168,23 +168,26 @@ func TestAdminExpires(t *testing.T) {
 	}
 }
 
-// The first local command on an empty catalog imports the seed, as the
-// server would; the admin key then lives next to the seeded content.
-func TestLocalCommandSeedsAnEmptyCatalog(t *testing.T) {
+// A local command does not import a seed: on a new catalog with a seed
+// waiting it refuses and leaves the import (and the check of its vaults) to
+// the server. Without a seed it runs.
+func TestLocalCommandLeavesTheSeedToTheServer(t *testing.T) {
 	dir := adminKeyEnv(t)
 	seed := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(seed, []byte("callers:\n  - name: agent\n    token_sha256: \""+auth.HashToken("tok")+"\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("OBS_SEED", seed)
+	var out bytes.Buffer
+	err := run("admin-key", nil, &out, "gen", "--name", "ops")
+	if err == nil || !strings.Contains(err.Error(), "start the server first") {
+		t.Fatalf("err = %v", err)
+	}
+	if s, audit := load(t, dir); !s.Empty() || len(audit) != 0 {
+		t.Fatalf("the refused command changed the catalog: %+v %v", s, audit)
+	}
+	t.Setenv("OBS_SEED", filepath.Join(t.TempDir(), "none.yaml"))
 	genKey(t, "--name", "ops")
-	s, audit := load(t, dir)
-	if _, ok := s.Vault("default"); !ok || len(s.Keys) != 1 || len(s.AdminKeys) != 1 {
-		t.Fatalf("catalog = %+v", s)
-	}
-	if audit[len(audit)-1].Op != "seed" {
-		t.Errorf("first audit row = %+v", audit[len(audit)-1])
-	}
 }
 
 func TestAdminKeyDataDirFlag(t *testing.T) {
