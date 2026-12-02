@@ -147,7 +147,7 @@ type hostSet struct {
 func newHostSet(allowed []string) hostSet {
 	hs := hostSet{hosts: map[string]bool{}}
 	if len(allowed) == 0 {
-		allowed = []string{"localhost", "127.0.0.1", "::1"}
+		hs.any = true // no allow-list configured: any Host is accepted
 	}
 	for _, h := range allowed {
 		if h == "*" {
@@ -213,11 +213,6 @@ func clientIP(r *http.Request) string {
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := clientIP(r)
-		if wait, blocked := s.limiter.blocked(ip); blocked {
-			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-			writeError(w, s.log, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
-			return
-		}
 		var p auth.Principal
 		var authErr error = &auth.Failure{Reason: auth.ReasonUnknown}
 		if tok, found := bearerToken(r); found && s.opts.Auth != nil {
@@ -227,6 +222,13 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			reason := auth.FailureReason(authErr)
 			s.metrics.AuthFailure(reason)
 			s.log.Warn("authentication failed", "reason", reason, "remote", ip)
+			// A valid key always passes, so a blocked address only affects
+			// requests that fail: a web page cannot lock out other local clients.
+			if wait, blocked := s.limiter.blocked(ip); blocked {
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+				writeError(w, s.log, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
+				return
+			}
 			if s.limiter.fail(ip) {
 				w.Header().Set("Retry-After", strconv.Itoa(int(authWindow.Seconds())))
 				writeError(w, s.log, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)

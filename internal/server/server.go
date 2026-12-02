@@ -38,8 +38,8 @@ type Whoamier interface {
 // Options configures the HTTP server.
 type Options struct {
 	Auth           Authenticator
-	AllowedHosts   []string              // empty = localhost, 127.0.0.1, ::1; "*" = any
-	AllowedOrigins []string              // an Origin header must match one of these; "*" = any
+	AllowedHosts   []string              // optional hardening; empty = any Host
+	AllowedOrigins []string              // optional hardening; empty = any Origin
 	MCP            http.Handler          // mounted at api.PathMCP behind auth; may be nil
 	Ready          func() (bool, string) // /readyz; nil = always ready
 	Version        string
@@ -76,6 +76,7 @@ func New(svc service.API, opts Options) http.Handler {
 	s.limiter = newLimiter(now)
 	s.hosts = newHostSet(opts.AllowedHosts)
 	s.origins = map[string]bool{}
+	s.anyOrig = len(opts.AllowedOrigins) == 0
 	for _, o := range opts.AllowedOrigins {
 		if o == "*" {
 			s.anyOrig = true
