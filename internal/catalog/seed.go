@@ -46,9 +46,9 @@ type seedDoc struct {
 		Name        string      `yaml:"name"`
 		Description string      `yaml:"description"`
 		Dir         string      `yaml:"dir"`
-		Spaces      []seedSpace `yaml:"spaces"`
+		Spaces      *[]seedSpace `yaml:"spaces"` // nil: the top-level spaces; empty: none
 	} `yaml:"vaults"`
-	Spaces []seedSpace `yaml:"spaces"` // of every vault that lists none
+	Spaces *[]seedSpace `yaml:"spaces"` // of every vault that lists none; nil: the legacy four; empty: none
 	Admins []struct {
 		Name    string `yaml:"name"`
 		SHA256  string `yaml:"sha256"`
@@ -306,12 +306,14 @@ func (r rawJSON) MarshalJSON() ([]byte, error) { return []byte(r), nil }
 
 func (s *Seed) importInto(t *Tx, res *SeedResult) error {
 	d := s.doc
-	top := make([]Space, 0, len(d.Spaces))
-	for _, z := range d.Spaces {
-		top = append(top, z.space())
-	}
-	if len(top) == 0 {
-		top = LegacyDefaultSpaces()
+	// No spaces key at all means what it meant in earlier versions: the
+	// four built-in spaces. An explicit empty list means none.
+	top := LegacyDefaultSpaces()
+	if d.Spaces != nil {
+		top = make([]Space, 0, len(*d.Spaces))
+		for _, z := range *d.Spaces {
+			top = append(top, z.space())
+		}
 	}
 	type vaultDef struct {
 		in     VaultInput
@@ -323,9 +325,9 @@ func (s *Seed) importInto(t *Tx, res *SeedResult) error {
 	}
 	for _, sp := range d.Vaults {
 		def := vaultDef{in: VaultInput{Name: sp.Name, Description: sp.Description, Dir: sp.Dir}, spaces: top}
-		if len(sp.Spaces) > 0 {
-			def.spaces = make([]Space, 0, len(sp.Spaces))
-			for _, z := range sp.Spaces {
+		if sp.Spaces != nil {
+			def.spaces = make([]Space, 0, len(*sp.Spaces))
+			for _, z := range *sp.Spaces {
 				def.spaces = append(def.spaces, z.space())
 			}
 		}
