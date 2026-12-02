@@ -159,8 +159,8 @@ func TestChangeFailuresLeaveNoTrace(t *testing.T) {
 				t.Error("the applied snapshot changed")
 			}
 			_, cm, ab := a.counts()
-			if ab != tt.wantAbort || cm != 0 {
-				t.Errorf("aborted %d (want %d), committed %d (want 0)", ab, tt.wantAbort, cm)
+			if ab != tt.wantAbort || cm != 1 { // the first refresh only
+				t.Errorf("aborted %d (want %d), committed %d (want 1)", ab, tt.wantAbort, cm)
 			}
 		})
 	}
