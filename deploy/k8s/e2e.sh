@@ -46,6 +46,11 @@ cleanup() {
 	rm -rf "$work"
 	exit "$rc"
 }
+diag_git() {
+	echo "--- DIAG git" >&2
+	kubectl -n "$NS" exec obs-srv-0 -- sh -c 'id; git -C /vault log --oneline; echo "log rc=$?"; git -C /vault rev-parse --show-toplevel HEAD; git -C /vault reflog | head -8; git -C /vault status --short | head; git -C /vault branch -a; ls -la /vault /vault/.git | head -40; git -C /vault log --all --oneline | head' >&2 2>&1 || true
+	kubectl -n "$NS" logs obs-srv-0 --tail=60 >&2 2>&1 || true
+}
 trap cleanup EXIT
 
 : "${KUBECONFIG:?set KUBECONFIG to the test cluster}"
@@ -118,7 +123,7 @@ cli="$work/obs-cli"
 printf 'k8s e2e marker zebra-quartz-42\n' | "$cli" write codex-mem/e2e-note.md --new -m "e2e write" >/dev/null
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "read-back did not return the note"
 "$cli" search zebra-quartz-42 | grep -q 'codex-mem/e2e-note.md' || fail "search did not find the note"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e write' || fail "no commit for the write in the pod"
+kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e write' || { diag_git; fail "no commit for the write in the pod"; }
 
 # --- 3. persistence ------------------------------------------------------
 log "3. persistence across pod restart"
@@ -135,7 +140,7 @@ for _ in $(seq 1 30); do
 	sleep 1
 done
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "note lost after restart"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e write' || fail "history lost after restart"
+kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e write' || { diag_git; fail "history lost after restart"; }
 
 # --- 4. import -----------------------------------------------------------
 log "4. clean import"
