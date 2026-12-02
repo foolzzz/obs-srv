@@ -238,8 +238,10 @@ obs-cli apply changes.json -m "新增笔记并更新索引"
 
 - 长文本通过文件或标准输入传入，不放在命令行参数里。
 - 输出默认是给人和 agent 读的纯文本，`--json` 输出结构化结果。
-- 服务地址和 key 从环境变量（`OBS_URL`、`OBS_TOKEN`）或配置文件读取。配置文件支持多个实例，用 `--vault <名字>` 切换；用 `--space`（或 `OBS_SPACE`）指明 space。
-- `obs-cli whoami` 查看当前 key 能用的 space；`obs-cli admin ...` 管理 space、user 和 key。
+- 首次使用运行 `obs-cli login`：输入服务地址和 API key（输入不回显），用 `whoami` 验证通过后保存。key 单独存成只有自己能读的文件，不出现在命令行参数和 shell 历史里。脚本用 `--api-key-stdin`。
+- 没有配置 API key 时：在终端里运行会询问是否现在配置；agent 或脚本运行（没有终端）时不提问，直接报错并提示运行 `obs-cli login`。
+- 服务地址和 API key 也可以从环境变量（`OBS_URL`、`OBS_API_KEY`）或配置文件（`api_key_file` 等）读取。旧名字 `OBS_TOKEN`、`token_file` 仍然有效。配置文件支持多个实例，用 `--vault <名字>` 切换；用 `--space`（或 `OBS_SPACE`）指明 space。
+- `obs-cli whoami` 查看当前 key 能用的 space；`obs-cli admin ...` 管理 space、user 和 key（`OBS_ADMIN_KEY`）。
 
 ### 10.2 skill
 
@@ -265,10 +267,12 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 |---|---|---|
 | `OBS_VAULT_DIR` | vault 目录 | `/vault` |
 | `OBS_LISTEN` | 监听地址 | `0.0.0.0:8080` |
-| `OBS_CONFIG` | 配置文件路径（token 列表、区的定义、允许的 Host） | `/etc/obs-srv/config.yaml` |
+| `OBS_CONFIG` | 配置文件路径（space、user、key、区的定义、允许的 Host） | `/etc/obs-srv/config.yaml` |
 | `OBS_READONLY` | 只读模式：只建索引和提供读接口，不提交外部改动，写接口返回 403 | `false` |
 | `OBS_SCAN_INTERVAL` | 扫描间隔 | `2s` |
 | `OBS_EXTERNAL_QUIET` | 外部改动静止多久后提交 | `60s` |
+| `OBS_METRICS_LISTEN` | 指标的监听地址，`off` 关闭 | `127.0.0.1:9464` |
+| `OBS_ADMIN_LISTEN` | 管理接口的监听地址，只允许回环地址，`off` 关闭 | `127.0.0.1:8081` |
 
 启动时的行为：
 
@@ -296,24 +300,41 @@ git 对“目录属主可疑”的检查由每条 git 命令带 `-c safe.directo
 
 默认只在集群内访问。要不要对外，由部署时选哪一层决定。
 
-vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`。导入、备份和在真实集群上的端到端验证见 `docs/deploy.md`。
+vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每个 space 一个子目录。导入、备份和在真实集群上的端到端验证见 `docs/deploy.md`。CI 每个 PR 都在 kind 集群上跑一遍端到端测试：部署、读写、重启后数据和历史仍在、导入、备份、集群内访问。
+
+管理接口不进 Service：在本机 Docker 里用 `make admin`（经 `docker exec` 在容器里运行 `obs-cli admin`），在 k8s 里用 `kubectl exec` 或 `kubectl port-forward`。
+
+### 11.3 发布
+
+在 main 上推一个 `vX.Y.Z` 的 tag，GitHub Actions 依次执行：测试、编译打包、冒烟测试、发布。手动触发时只编译和测试，不发布。
+
+| 产物 | 内容 |
+|---|---|
+| GitHub release | Linux 和 macOS 各 amd64、arm64 共 4 个压缩包，每个包含 `obs-srv`、`obs-cli`、`README.md`、`LICENSE`、`skills/`；附 `SHA256SUMS` |
+| 容器镜像 | `ghcr.io/foolzzz/obs-srv:<版本>`，amd64 和 arm64 两种架构；正式版同时更新 `latest` |
+
+- 冒烟测试在 GitHub 的 Linux 和 Apple 芯片 macOS 机器上各解压运行一次，检查版本号和 tag 一致。
+- 镜像和 release 都成功才算发布完成。
+- macOS 的程序没有做苹果公证；浏览器下载的文件需要解除隔离，`curl` 或 `gh` 下载的不需要。
+- 代码以 MIT 许可证发布。
 
 ## 12. 可观测
 
-指标（`/metrics`，Prometheus 格式）：
+指标（Prometheus 格式）在单独的端口上提供（`OBS_METRICS_LISTEN`，默认只在本机可访问），不在 API 端口上。原因是指标里有 space 和 user 的名字，而 key 没绑定的 space 连名字都不应该看到。
 
-- `obs_srv_requests_total{op,caller,code}`、`obs_srv_request_duration_seconds{op}`
-- `obs_srv_denied_total{caller,zone,op,reason}`：被分区规则或路径校验拒绝的请求
-- `obs_srv_write_total{caller,op,result}`：result 取 ok、conflict、error
+- `obs_srv_requests_total{op,user,space,code}`、`obs_srv_request_duration_seconds{op}`：跨 space 搜索的 `space` 记为 `*`
+- `obs_srv_denied_total{user,zone,op,reason}`：被分区规则或路径校验拒绝的请求
+- `obs_srv_write_total{user,op,result}`：result 取 ok、conflict、error
+- `obs_auth_failures_total{reason}`、`obs_config_reload_total{result}`、`obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total`：鉴权、配置热加载和管理接口
 - `obs_srv_external_commits_total`：外部改动的提交次数
-- `obs_srv_index_notes`、`obs_srv_index_unresolved_links{zone}`
+- `obs_srv_index_notes{space}`、`obs_srv_index_unresolved_links{space,zone}`
 - `obs_srv_index_lag_seconds`：距离上一次扫描完成的时间
 - `obs_srv_index_rebuild_seconds`
 - `obs_srv_git_errors_total{op}`
 
-日志：JSON 格式，每个请求一条，含请求 id、调用方、操作、路径、耗时、结果。不记录笔记正文和 token。
+日志：JSON 格式，每个请求一条，含请求 id、user、key 名、space、操作、路径、耗时、结果。不记录笔记正文、key 和它的哈希。
 
-健康检查：`/healthz` 表示进程存活；`/readyz` 表示索引已建完，并且最近一次扫描在 30 秒内。
+健康检查：`/healthz` 表示进程存活；`/readyz` 表示所有 space 的索引都已建完，并且最近一次扫描在 30 秒内。`/readyz` 对外只返回是否就绪，哪个 space 没就绪只写进日志。
 
 告警：
 
@@ -323,7 +344,9 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`。导�
 | git 操作连续失败 3 次 | P2 |
 | 出现 `external` 提交 | P3 |
 | 权威区的断链数比前一天增加 | P3 |
-| 同一调用方 10 分钟内被拒绝超过 20 次 | P3 |
+| 同一 user 10 分钟内被拒绝超过 20 次 | P3 |
+| 管理接口出现鉴权失败 | P2 |
+| 配置热加载失败 | P2 |
 
 ## 13. 和 Obsidian 的效果对比
 
@@ -373,15 +396,12 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`。导�
 
 - obs-srv：REST、MCP、索引、读写、分区规则、外部改动处理、指标。
 - 对标 Obsidian 的能力：属性、大纲、别名、待办、历史、字数、模板、日记、Bases、Obsidian 搜索语法。
-- obs-cli 和 skill。
-- Docker 镜像、`docker-compose.yaml`（命名卷）、k8s 清单，导入、导出、备份命令。
+- obs-cli 和 skill，`obs-cli login` 首次配置引导。
+- Docker 镜像、`docker-compose.yaml`（命名卷）、k8s 清单，导入、导出、备份命令；k8s 在 kind 集群上的端到端验证进了 CI。
+- 发布流程：GitHub release（Linux、macOS）和 ghcr.io 镜像；MIT 许可证。
+- 鉴权：user、api-key、space，配置热生效，管理接口。
 - 示例 vault、测试、对比工具、压测工具、工作流回放工具。
 - Looper 的 obs-srv 后端（在 Looper 仓库）。
-
-进行中：
-
-- 鉴权：user、api-key、space，配置热生效，管理接口。
-- k8s 在真实集群上的端到端验证。
 
 之后：
 
@@ -415,3 +435,4 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`。导�
 | git | 调命令行 |
 | 指标和日志 | Prometheus 客户端、`log/slog` |
 | 部署 | Docker 镜像、docker compose、kustomize |
+| 发布 | GitHub Actions、GitHub Releases、GitHub Container Registry |
