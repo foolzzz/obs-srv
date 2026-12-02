@@ -10,10 +10,10 @@ func TestRegistryVerify(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
 	r := NewRegistry([]Entry{
-		{User: "alice", Key: "laptop", SHA256: HashToken("s3cret"), Spaces: []string{"b", "a"}},
-		{User: "alice", Key: "old", SHA256: HashToken("old"), Spaces: []string{"a"}, Expires: &past},
-		{User: "alice", Key: "soon", SHA256: HashToken("soon"), Spaces: []string{"a"}, Expires: &future},
-		{User: "off", Key: "k", SHA256: HashToken("off"), Spaces: []string{"a"}, Disabled: true},
+		{User: "alice", Key: "laptop", SHA256: HashToken("s3cret"), Vaults: []string{"b", "a"}},
+		{User: "alice", Key: "old", SHA256: HashToken("old"), Vaults: []string{"a"}, Expires: &past},
+		{User: "alice", Key: "soon", SHA256: HashToken("soon"), Vaults: []string{"a"}, Expires: &future},
+		{User: "off", Key: "k", SHA256: HashToken("off"), Vaults: []string{"a"}, Disabled: true},
 	})
 	tests := []struct {
 		token  string
@@ -40,8 +40,8 @@ func TestRegistryVerify(t *testing.T) {
 		}
 	}
 	p, _ := r.Verify("s3cret", now)
-	if len(p.Spaces) != 2 || p.Spaces[0] != "a" || !p.Binds("b") || p.Binds("c") {
-		t.Errorf("spaces = %v", p.Spaces)
+	if len(p.Vaults) != 2 || p.Vaults[0] != "a" || !p.Binds("b") || p.Binds("c") {
+		t.Errorf("vaults = %v", p.Vaults)
 	}
 	if _, err := r.Lookup("alice", "laptop", now); err != nil {
 		t.Errorf("Lookup: %v", err)

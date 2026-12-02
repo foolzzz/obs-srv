@@ -67,14 +67,14 @@ func TestAdminWhoami(t *testing.T) {
 	wantCode(t, err, api.CodeUnauthorized)
 }
 
-func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
+func TestAdminBackupAndArchiveOfOneVault(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp) // the snapshots go here, so leftovers are this test's own
 	e := startAdmin(t)
 	ctx := context.Background()
 	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n\nalpha-only-words\n")
 	writeNote(t, e.client(tok("both"), "beta"), "codex-mem/topic/b.md", "# B\n\nbeta-only-words\n")
-	// A file in a zone git does not track (inbox) written straight to disk.
+	// A file in a space git does not track (inbox) written straight to disk.
 	if err := os.MkdirAll(filepath.Join(e.root, "alpha", "inbox"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -97,10 +97,10 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 	}
 	all := git(t, clone, "log", "-p", "--all", "--format=%s")
 	if !strings.Contains(all, "add codex-mem/topic/a.md") || !strings.Contains(all, "alpha-only-words") {
-		t.Errorf("the bundle lacks the space's own commit:\n%s", all)
+		t.Errorf("the bundle lacks the vault's own commit:\n%s", all)
 	}
 	if strings.Contains(all, "beta-only-words") || strings.Contains(all, "topic/b.md") {
-		t.Errorf("the bundle holds another space's content:\n%s", all)
+		t.Errorf("the bundle holds another vault's content:\n%s", all)
 	}
 	git(t, clone, "fsck")
 
@@ -113,18 +113,18 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 		t.Errorf("the archive lacks the tracked note: %v", keys(files))
 	}
 	if files["inbox/raw.md"] != "untracked-inbox-words" {
-		t.Errorf("the archive lacks the untracked zone file: %v", keys(files))
+		t.Errorf("the archive lacks the untracked space file: %v", keys(files))
 	}
 	if _, ok := files[".git/HEAD"]; !ok {
 		t.Errorf("the archive lacks .git: %v", keys(files))
 	}
 	for name, body := range files {
 		if strings.Contains(body, "beta-only-words") || strings.Contains(name, "topic/b.md") {
-			t.Errorf("the archive holds another space's content: %s", name)
+			t.Errorf("the archive holds another vault's content: %s", name)
 		}
 	}
 
-	// Unknown space, bad name, wrong credentials.
+	// Unknown vault, bad name, wrong credentials.
 	_, err = e.admin.Backup(ctx, "ghost", io.Discard)
 	wantCode(t, err, api.CodeNotFound)
 	_, err = e.admin.Archive(ctx, "ghost", io.Discard)
@@ -133,7 +133,7 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 	wantCode(t, err, api.CodeBadRequest)
 	_, err = (&api.AdminClient{BaseURL: e.adminBase, Token: tok("both")}).Backup(ctx, "alpha", io.Discard)
 	wantCode(t, err, api.CodeUnauthorized)
-	resp, err := http.Get(e.adminBase + api.PathAdminBackup + "?space=alpha")
+	resp, err := http.Get(e.adminBase + api.PathAdminBackup + "?vault=alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 		t.Errorf("log: %s", log)
 	}
 	// Every successful backup and archive is audited (an admin credential can
-	// read any space through them): one empty commit each, by the admin key,
+	// read any vault through them): one empty commit each, by the admin key,
 	// with the source address; the failed calls above left nothing.
 	audit, err := e.admin.Audit(ctx, 0)
 	if err != nil {
@@ -162,7 +162,7 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 	}
 	var reads []string
 	for _, en := range audit.Entries {
-		if strings.HasPrefix(en.Op, "space.backup") || strings.HasPrefix(en.Op, "space.archive") {
+		if strings.HasPrefix(en.Op, "vault.backup") || strings.HasPrefix(en.Op, "vault.archive") {
 			reads = append(reads, en.Op+" "+en.Target+" by "+en.Admin+" from "+en.Source)
 		}
 	}
@@ -174,7 +174,7 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 			t.Errorf("audit entry %q", r)
 		}
 	}
-	if h := git(t, e.cfgDir, "log", "--format=%an|%s"); !strings.Contains(h, "root|space.backup alpha") || !strings.Contains(h, "root|space.archive alpha") {
+	if h := git(t, e.cfgDir, "log", "--format=%an|%s"); !strings.Contains(h, "root|vault.backup alpha") || !strings.Contains(h, "root|vault.archive alpha") {
 		t.Errorf("history:\n%s", h)
 	}
 	// The handler removes the snapshot right after the last byte is sent,
@@ -194,7 +194,7 @@ func keys(m map[string]string) []string {
 	return out
 }
 
-// Backups are taken while the space is being written: every bundle clones and
+// Backups are taken while the vault is being written: every bundle clones and
 // verifies, every archive extracts, and the writers are not failed by it.
 func TestAdminBackupWhileWriting(t *testing.T) {
 	e := startAdmin(t)
@@ -246,14 +246,14 @@ func TestAdminBackupWhileWriting(t *testing.T) {
 // Host header arrives (there is no Host check) and a warning is logged.
 func TestAdminAllowPublishedListener(t *testing.T) {
 	e := startAdminWith(t, "0.0.0.0:0", true)
-	if _, err := e.admin.Spaces(context.Background()); err != nil {
+	if _, err := e.admin.Vaults(context.Background()); err != nil {
 		t.Fatalf("the admin listener on 0.0.0.0 does not serve: %v", err)
 	}
 	if log := e.logs.String(); !strings.Contains(log, "OBS_ADMIN_ALLOW_PUBLISHED") || !strings.Contains(log, `"level":"WARN"`) || !strings.Contains(log, "host loopback") {
 		t.Errorf("no startup warning:\n%s", log)
 	}
 	get := func(host string) int {
-		req, _ := http.NewRequest("GET", e.adminBase+api.PathAdminSpaces, nil)
+		req, _ := http.NewRequest("GET", e.adminBase+api.PathAdminVaults, nil)
 		req.Header.Set("Authorization", "Bearer "+adminTok)
 		req.Host = host
 		resp, err := http.DefaultClient.Do(req)
@@ -272,7 +272,7 @@ func TestAdminAllowPublishedListener(t *testing.T) {
 
 // Without the switch a non-loopback admin address is refused at startup.
 func TestAdminNonLoopbackRefusedWithoutTheSwitch(t *testing.T) {
-	cfg := &config.Config{VaultDir: t.TempDir(), AdminListen: "0.0.0.0:6066", ScanInterval: time.Second, ExternalQuiet: time.Second}
+	cfg := &config.Config{DataDir: t.TempDir(), AdminListen: "0.0.0.0:6066", ScanInterval: time.Second, ExternalQuiet: time.Second}
 	err := Run(context.Background(), cfg, "e2e")
 	if err == nil || !strings.Contains(err.Error(), "OBS_ADMIN_ALLOW_PUBLISHED") {
 		t.Fatalf("err = %v", err)
@@ -287,7 +287,7 @@ func TestAdminBackupFailsWhenTheAuditCannotBeWritten(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
 	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n")
-	if _, err := e.admin.SpaceUpdate(ctx, api.AdminSpaceRequest{Name: "alpha", Description: "Alpha notes"}); err != nil { // creates the history
+	if _, err := e.admin.VaultUpdate(ctx, api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"}); err != nil { // creates the history
 		t.Fatal(err)
 	}
 	headBefore := git(t, e.cfgDir, "rev-parse", "HEAD")
@@ -315,7 +315,7 @@ func TestAdminBackupFailsWhenTheAuditCannotBeWritten(t *testing.T) {
 	if _, err := e.admin.Backup(ctx, "alpha", io.Discard); err != nil {
 		t.Fatalf("backup after the lock is gone: %v", err)
 	}
-	if h := git(t, e.cfgDir, "log", "--format=%s", "-1"); !strings.HasPrefix(h, "space.backup alpha") {
+	if h := git(t, e.cfgDir, "log", "--format=%s", "-1"); !strings.HasPrefix(h, "vault.backup alpha") {
 		t.Errorf("last commit %q", h)
 	}
 }

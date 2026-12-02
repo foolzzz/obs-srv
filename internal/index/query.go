@@ -25,12 +25,12 @@ const (
 )
 
 // Query functions operate on a snapshot and are policy-free: the service
-// layer validates input, computes the zone filter and applies limits'
-// defaults before calling them. zones is a membership set of zone names;
-// a nil set means "all zones".
+// layer validates input, computes the space filter and applies limits'
+// defaults before calling them. spaces is a membership set of space names;
+// a nil set means "all spaces".
 
 // Search ranks notes by query terms (see the design doc, section "读接口").
-func (s *Snapshot) Search(req api.SearchRequest, zones map[string]bool) api.SearchResponse {
+func (s *Snapshot) Search(req api.SearchRequest, spaces map[string]bool) api.SearchResponse {
 	resp := api.SearchResponse{Hits: []api.SearchHit{}}
 	if s == nil {
 		return resp
@@ -54,7 +54,7 @@ func (s *Snapshot) Search(req api.SearchRequest, zones map[string]bool) api.Sear
 
 	var candidates []scored
 	for p, n := range s.Notes {
-		if n == nil || !inZones(n.Zone, zones) {
+		if n == nil || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		if len(reqTags) > 0 && !hasAllTags(n.Tags, reqTags) {
@@ -138,7 +138,7 @@ func (s *Snapshot) Search(req api.SearchRequest, zones map[string]bool) api.Sear
 }
 
 // Grep runs an RE2 pattern line by line over notes.
-func (s *Snapshot) Grep(req api.GrepRequest, zones map[string]bool) (api.GrepResponse, error) {
+func (s *Snapshot) Grep(req api.GrepRequest, spaces map[string]bool) (api.GrepResponse, error) {
 	pattern := req.Pattern
 	if req.IgnoreCase {
 		pattern = "(?i)" + pattern
@@ -172,7 +172,7 @@ func (s *Snapshot) Grep(req api.GrepRequest, zones map[string]bool) (api.GrepRes
 
 	paths := make([]string, 0, len(s.Notes))
 	for p, n := range s.Notes {
-		if n == nil || !inZones(n.Zone, zones) {
+		if n == nil || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		notePath := n.Path
@@ -230,7 +230,7 @@ func (s *Snapshot) Grep(req api.GrepRequest, zones map[string]bool) (api.GrepRes
 			}
 			resp.Matches = append(resp.Matches, api.GrepMatch{
 				Path:   notePath,
-				Zone:   n.Zone,
+				Space:  n.Space,
 				Line:   i + 1,
 				Text:   line,
 				Before: before,
@@ -242,7 +242,7 @@ func (s *Snapshot) Grep(req api.GrepRequest, zones map[string]bool) (api.GrepRes
 }
 
 // Ls lists files matching a doublestar glob.
-func (s *Snapshot) Ls(req api.LsRequest, zones map[string]bool) (api.LsResponse, error) {
+func (s *Snapshot) Ls(req api.LsRequest, spaces map[string]bool) (api.LsResponse, error) {
 	if req.Glob != "" && !doublestar.ValidatePattern(req.Glob) {
 		return api.LsResponse{}, api.Errorf(api.CodeBadRequest, "invalid glob %q", req.Glob)
 	}
@@ -254,7 +254,7 @@ func (s *Snapshot) Ls(req api.LsRequest, zones map[string]bool) (api.LsResponse,
 
 	paths := make([]string, 0, len(s.Files))
 	for p, f := range s.Files {
-		if f == nil || !inZones(f.Zone, zones) {
+		if f == nil || !inSpaces(f.Space, spaces) {
 			continue
 		}
 		filePath := f.Path
@@ -297,7 +297,7 @@ func (s *Snapshot) Ls(req api.LsRequest, zones map[string]bool) (api.LsResponse,
 }
 
 // Tags aggregates tags over notes.
-func (s *Snapshot) Tags(zones map[string]bool) api.TagsResponse {
+func (s *Snapshot) Tags(spaces map[string]bool) api.TagsResponse {
 	resp := api.TagsResponse{Tags: []api.TagCount{}}
 	if s == nil {
 		return resp
@@ -305,7 +305,7 @@ func (s *Snapshot) Tags(zones map[string]bool) api.TagsResponse {
 
 	paths := make([]string, 0, len(s.Notes))
 	for p, n := range s.Notes {
-		if n == nil || !inZones(n.Zone, zones) {
+		if n == nil || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		paths = append(paths, p)
@@ -362,18 +362,18 @@ func (s *Snapshot) Tags(zones map[string]bool) api.TagsResponse {
 	return resp
 }
 
-// LintInput carries zone rules the snapshot needs for lint.
+// LintInput carries space rules the snapshot needs for lint.
 type LintInput struct {
-	RequiredFields map[string][]string // zone name -> required frontmatter fields
-	StaleDays      map[string]int      // zone name -> stale threshold in days (uses frontmatter imported_at)
-	GeneratedZone  string              // zone whose first-level directories must be registered
-	Registered     []string            // registered directory prefixes in GeneratedZone
+	RequiredFields map[string][]string // space name -> required frontmatter fields
+	StaleDays      map[string]int      // space name -> stale threshold in days (uses frontmatter imported_at)
+	GeneratedSpace string              // space whose first-level directories must be registered
+	Registered     []string            // registered directory prefixes in GeneratedSpace
 }
 
 // Lint reports unresolved and ambiguous links, missing fields, stale inbox
 // items and unregistered generated directories. ExternalCommits is filled by
 // the service from git.
-func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.LintResponse {
+func (s *Snapshot) Lint(in LintInput, spaces map[string]bool, now time.Time) api.LintResponse {
 	resp := api.LintResponse{
 		Unresolved:            []api.Link{},
 		Ambiguous:             []api.Link{},
@@ -391,14 +391,14 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 	outSources := make([]string, 0, len(s.Out))
 	for src := range s.Out {
 		if n := s.Notes[src]; n != nil {
-			if !inZones(n.Zone, zones) {
+			if !inSpaces(n.Space, spaces) {
 				continue
 			}
 		} else if f := s.Files[src]; f != nil {
-			if !inZones(f.Zone, zones) {
+			if !inSpaces(f.Space, spaces) {
 				continue
 			}
-		} else if zones != nil {
+		} else if spaces != nil {
 			continue
 		}
 		outSources = append(outSources, src)
@@ -444,7 +444,7 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 	// MissingFields and StaleInbox over notes in sorted path order.
 	notePaths := make([]string, 0, len(s.Notes))
 	for p, n := range s.Notes {
-		if n == nil || !inZones(n.Zone, zones) {
+		if n == nil || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		notePaths = append(notePaths, p)
@@ -468,7 +468,7 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 			notePath = p
 		}
 
-		if reqFields := in.RequiredFields[n.Zone]; len(reqFields) > 0 {
+		if reqFields := in.RequiredFields[n.Space]; len(reqFields) > 0 {
 			var missing []string
 			for _, field := range reqFields {
 				if isFieldEmpty(n.Frontmatter, field) {
@@ -483,7 +483,7 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 			}
 		}
 
-		if staleDays := in.StaleDays[n.Zone]; staleDays > 0 {
+		if staleDays := in.StaleDays[n.Space]; staleDays > 0 {
 			var raw any
 			var hasField bool
 			if n.Frontmatter != nil {
@@ -517,10 +517,10 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 		}
 	}
 
-	resp.SuspiciousTags = s.suspiciousTags(zones)
+	resp.SuspiciousTags = s.suspiciousTags(spaces)
 
-	// UnregisteredGenerated over files in GeneratedZone.
-	if in.GeneratedZone != "" && inZones(in.GeneratedZone, zones) {
+	// UnregisteredGenerated over files in GeneratedSpace.
+	if in.GeneratedSpace != "" && inSpaces(in.GeneratedSpace, spaces) {
 		regPrefixes := make([]string, 0, len(in.Registered))
 		for _, r := range in.Registered {
 			trimmed := strings.TrimSuffix(r, "/")
@@ -532,7 +532,7 @@ func (s *Snapshot) Lint(in LintInput, zones map[string]bool, now time.Time) api.
 
 		filePaths := make([]string, 0, len(s.Files))
 		for p, f := range s.Files {
-			if f == nil || f.Zone != in.GeneratedZone {
+			if f == nil || f.Space != in.GeneratedSpace {
 				continue
 			}
 			filePath := f.Path
@@ -635,7 +635,7 @@ func metaFromFile(fallbackPath string, f *File, n *Note) api.NoteMeta {
 	}
 	m := api.NoteMeta{
 		Path:    p,
-		Zone:    f.Zone,
+		Space:   f.Space,
 		SHA256:  f.SHA256,
 		Size:    f.Size,
 		ModTime: f.ModTime,
@@ -657,8 +657,8 @@ func metaFromFile(fallbackPath string, f *File, n *Note) api.NoteMeta {
 	return m
 }
 
-func inZones(z string, zones map[string]bool) bool {
-	return zones == nil || zones[z]
+func inSpaces(z string, spaces map[string]bool) bool {
+	return spaces == nil || spaces[z]
 }
 
 func frontmatterString(fm map[string]any, key string) string {

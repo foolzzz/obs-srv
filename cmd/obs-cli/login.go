@@ -20,14 +20,14 @@ import (
 )
 
 const (
-	defaultServerURL = "http://127.0.0.1:8080"
-	defaultVaultName = "default"
-	loginTimeout     = 15 * time.Second
-	maxKeyBytes      = 4096
+	defaultServerURL   = "http://127.0.0.1:8080"
+	defaultProfileName = "default"
+	loginTimeout       = 15 * time.Second
+	maxKeyBytes        = 4096
 )
 
-// vaultNameRE keeps a config entry name usable as a file name.
-var vaultNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+// profileNameRE keeps a config entry name usable as a file name.
+var profileNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // exitErr is an error that prints msg (when set) and exits with code.
 type exitErr struct {
@@ -95,15 +95,15 @@ func setupLogout(fs *flag.FlagSet) runFunc {
 // login asks for (or takes) the URL and API key, checks them with whoami and
 // only then writes the key file and the config entry.
 func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
-	vault := g.vault
-	if vault == "" {
-		vault = defaultVaultName
+	profile := g.profile
+	if profile == "" {
+		profile = defaultProfileName
 	}
-	if !vaultNameRE.MatchString(vault) {
-		return usageErrorf("invalid vault name %q (letters, digits, '.', '_' and '-')", vault)
+	if !profileNameRE.MatchString(profile) {
+		return usageErrorf("invalid profile name %q (letters, digits, '.', '_' and '-')", profile)
 	}
-	if strings.EqualFold(vault, "admin") { // keep the name free for the admin key, also on case-insensitive file systems
-		return usageErrorf("the vault name \"admin\" is reserved for the admin key; pick another name")
+	if strings.EqualFold(profile, "admin") { // keep the name free for the admin key, also on case-insensitive file systems
+		return usageErrorf("the profile name \"admin\" is reserved for the admin key; pick another name")
 	}
 	prompts := !keyStdin
 	if prompts && !e.tty() {
@@ -114,9 +114,9 @@ func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
 	if err != nil {
 		return err
 	}
-	vaults := docVaults(doc)
-	if _, exists := vaults[vault]; exists && prompts {
-		fmt.Fprintf(e.stdout, "Vault %q is already configured. Overwrite? [y/N] ", vault)
+	profiles := docProfiles(doc)
+	if _, exists := profiles[profile]; exists && prompts {
+		fmt.Fprintf(e.stdout, "Profile %q is already configured. Overwrite? [y/N] ", profile)
 		ans, _ := e.line()
 		if a := strings.ToLower(ans); a != "y" && a != "yes" {
 			return &exitErr{exitError, "aborted, nothing changed"}
@@ -182,22 +182,22 @@ func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
 	}
 
 	fmt.Fprintf(e.stdout, "Connected: user=%s, key=%s\n", who.User, who.Key)
-	if len(who.Spaces) > 0 {
-		fmt.Fprintln(e.stdout, "Spaces:")
+	if len(who.Vaults) > 0 {
+		fmt.Fprintln(e.stdout, "Vaults:")
 		w := 0
-		for _, s := range who.Spaces {
+		for _, s := range who.Vaults {
 			w = max(w, len(s.Name))
 		}
-		for _, s := range who.Spaces {
+		for _, s := range who.Vaults {
 			fmt.Fprintf(e.stdout, "  %-*s  %s\n", w, s.Name, s.Description)
 		}
 	}
 
-	keyPath := filepath.Join(e.configDir(), vault+".key")
-	vaults[vault] = map[string]any{"url": serverURL, "api_key_file": keyPath}
-	doc["vaults"] = vaults
+	keyPath := filepath.Join(e.configDir(), profile+".key")
+	profiles[profile] = map[string]any{"url": serverURL, "api_key_file": keyPath}
+	doc["profiles"] = profiles
 	if d, _ := doc["default"].(string); d == "" {
-		doc["default"] = vault
+		doc["default"] = profile
 	}
 	cfgBytes, err := yaml.Marshal(doc)
 	if err != nil {
@@ -219,18 +219,18 @@ func (e *env) logout(g *globalFlags) error {
 	if err != nil {
 		return err
 	}
-	vaults := docVaults(doc)
-	vault := g.vault
-	if vault == "" {
-		vault, _ = doc["default"].(string)
+	profiles := docProfiles(doc)
+	profile := g.profile
+	if profile == "" {
+		profile, _ = doc["default"].(string)
 	}
-	if vault == "" {
-		vault = defaultVaultName
+	if profile == "" {
+		profile = defaultProfileName
 	}
-	entry, ok := vaults[vault].(map[string]any)
+	entry, ok := profiles[profile].(map[string]any)
 	if !ok {
-		if _, exists := vaults[vault]; !exists {
-			return &exitErr{exitNotFound, fmt.Sprintf("vault %q not found in %s", vault, e.configPath())}
+		if _, exists := profiles[profile]; !exists {
+			return &exitErr{exitNotFound, fmt.Sprintf("profile %q not found in %s", profile, e.configPath())}
 		}
 	}
 	var keyFile string
@@ -240,9 +240,9 @@ func (e *env) logout(g *globalFlags) error {
 			break
 		}
 	}
-	delete(vaults, vault)
-	doc["vaults"] = vaults
-	if d, _ := doc["default"].(string); d == vault {
+	delete(profiles, profile)
+	doc["profiles"] = profiles
+	if d, _ := doc["default"].(string); d == profile {
 		delete(doc, "default")
 	}
 	cfgBytes, err := yaml.Marshal(doc)
@@ -252,7 +252,7 @@ func (e *env) logout(g *globalFlags) error {
 	if err := writeFilesAtomic(e.configDir(), fileWrite{e.configPath(), cfgBytes}); err != nil {
 		return fmt.Errorf("save: %w", err)
 	}
-	fmt.Fprintf(e.stdout, "Removed vault %q from %s\n", vault, e.configPath())
+	fmt.Fprintf(e.stdout, "Removed profile %q from %s\n", profile, e.configPath())
 	if keyFile != "" && e.ownsKeyFile(keyFile) {
 		if err := os.Remove(keyFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove key file: %w", err)
@@ -300,8 +300,8 @@ func (e *env) loadConfigDoc() (map[string]any, error) {
 	return doc, nil
 }
 
-func docVaults(doc map[string]any) map[string]any {
-	if v, ok := doc["vaults"].(map[string]any); ok {
+func docProfiles(doc map[string]any) map[string]any {
+	if v, ok := doc["profiles"].(map[string]any); ok {
 		return v
 	}
 	return map[string]any{}

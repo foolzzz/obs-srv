@@ -209,21 +209,21 @@ func TestAdminPasswdCommand(t *testing.T) {
 // the command then runs; elsewhere the command fails with a hint (exit 2).
 func TestAdminExpiredSession(t *testing.T) {
 	exp := time.Now().UTC().Add(12 * time.Hour)
-	var spaceCalls []string
+	var vaultCalls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case api.PathAdminLogin:
 			fmt.Fprintf(w, `{"token":"obsadm_fresh","expires_at":%q,"must_change_password":false}`, exp.Format(time.RFC3339))
 		case api.PathAdminWhoami:
 			fmt.Fprintf(w, `{"key":"","account":"admin","expires":%q}`, exp.Format(time.RFC3339))
-		case api.PathAdminSpaces:
-			spaceCalls = append(spaceCalls, r.Header.Get("Authorization"))
+		case api.PathAdminVaults:
+			vaultCalls = append(vaultCalls, r.Header.Get("Authorization"))
 			if r.Header.Get("Authorization") != "Bearer obsadm_fresh" {
 				w.WriteHeader(401)
 				fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"missing or invalid bearer token"}}`)
 				return
 			}
-			fmt.Fprint(w, `{"spaces":[{"name":"notes","dir":"/vault/notes"}]}`)
+			fmt.Fprint(w, `{"vaults":[{"name":"notes","dir":"/vault/notes"}]}`)
 		}
 	}))
 	defer srv.Close()
@@ -236,25 +236,25 @@ func TestAdminExpiredSession(t *testing.T) {
 		return home
 	}
 	home := setup()
-	r, _ := runLogin(t, loginOpts{home: home}, "admin", "space", "list")
+	r, _ := runLogin(t, loginOpts{home: home}, "admin", "vault", "list")
 	if r.code != exitUsage || !strings.Contains(r.stderr, `run "obs-cli admin login"`) {
 		t.Fatalf("non-TTY: exit %d %q", r.code, r.stderr)
 	}
 	home = setup()
-	spaceCalls = nil
-	r, _ = runLogin(t, loginOpts{home: home, tty: true, stdin: "\n\n", secret: "some-password-12"}, "admin", "space", "list")
+	vaultCalls = nil
+	r, _ = runLogin(t, loginOpts{home: home, tty: true, stdin: "\n\n", secret: "some-password-12"}, "admin", "vault", "list")
 	if r.code != exitOK || !strings.Contains(r.stdout, "The admin session has expired") || !strings.Contains(r.stdout, "notes") {
 		t.Fatalf("TTY: exit %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	if len(spaceCalls) != 2 || spaceCalls[0] != "Bearer obsadm_stale" || spaceCalls[1] != "Bearer obsadm_fresh" {
-		t.Errorf("space calls: %v", spaceCalls)
+	if len(vaultCalls) != 2 || vaultCalls[0] != "Bearer obsadm_stale" || vaultCalls[1] != "Bearer obsadm_fresh" {
+		t.Errorf("vault calls: %v", vaultCalls)
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", ".admin.key")); strings.TrimSpace(string(b)) != "obsadm_fresh" {
 		t.Errorf("saved token = %q", b)
 	}
 	// Declining leaves the saved token alone.
 	home = setup()
-	r, _ = runLogin(t, loginOpts{home: home, tty: true, stdin: "n\n"}, "admin", "space", "list")
+	r, _ = runLogin(t, loginOpts{home: home, tty: true, stdin: "n\n"}, "admin", "vault", "list")
 	if r.code != exitUsage {
 		t.Errorf("declined: exit %d", r.code)
 	}
@@ -324,14 +324,14 @@ func TestAdminLoginRefusesPlainHTTPToANetworkHost(t *testing.T) {
 	}
 }
 
-func TestAdminLoginOverwriteKeepsOtherEntriesAndVaultNameAdminIsReserved(t *testing.T) {
+func TestAdminLoginOverwriteKeepsOtherEntriesAndProfileNameAdminIsReserved(t *testing.T) {
 	f := adminWhoamiServer(t)
 	home := t.TempDir()
 	dir := filepath.Join(home, ".config", "obs-cli")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("default: main\nvaults:\n  main: {url: \"http://x\", api_key_file: /k}\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("default: main\nprofiles:\n  main: {url: \"http://x\", api_key_file: /k}\n"), 0o600)
 	r, _ := runLogin(t, loginOpts{home: home, stdin: "obs_one\n"}, "admin", "login", "--url", f.URL, "--api-key-stdin")
 	if r.code != exitOK {
 		t.Fatal(r.stderr)
@@ -348,10 +348,10 @@ func TestAdminLoginOverwriteKeepsOtherEntriesAndVaultNameAdminIsReserved(t *test
 	if b, _ := os.ReadFile(filepath.Join(dir, ".admin.key")); strings.TrimSpace(string(b)) != "obs_one" {
 		t.Errorf("key file changed: %q", b)
 	}
-	// .admin.key is the admin key's file, so no vault may be called admin.
-	r, _ = runLogin(t, loginOpts{home: home, stdin: "obs_k\n"}, "login", "--vault", "admin", "--url", f.URL, "--api-key-stdin")
+	// .admin.key is the admin key's file, so no profile may be called admin.
+	r, _ = runLogin(t, loginOpts{home: home, stdin: "obs_k\n"}, "login", "--profile", "admin", "--url", f.URL, "--api-key-stdin")
 	if r.code != exitUsage || !strings.Contains(r.stderr, "reserved") {
-		t.Errorf("vault named admin: exit %d %q", r.code, r.stderr)
+		t.Errorf("profile named admin: exit %d %q", r.code, r.stderr)
 	}
 }
 
@@ -428,18 +428,18 @@ func TestAdminPrecedenceEnvOverConfig(t *testing.T) {
 }
 
 func TestAdminNoKeyConfigured(t *testing.T) {
-	r, asked := runLogin(t, loginOpts{home: t.TempDir(), stdin: "y\n"}, "admin", "space", "list")
+	r, asked := runLogin(t, loginOpts{home: t.TempDir(), stdin: "y\n"}, "admin", "vault", "list")
 	if r.code != exitUsage || !strings.Contains(r.stderr, `run "obs-cli admin login"`) || r.stdout != "" || *asked {
 		t.Fatalf("non-TTY: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 	// On a terminal the login is offered, and the original command then runs.
 	f := adminLoginServer(t, false)
-	f.responses[api.PathAdminSpaces] = api.AdminSpacesResponse{Spaces: []api.AdminSpace{{Name: "notes", Dir: "/vault/notes"}}}
-	r, _ = runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "\n" + f.URL + "\n\n", secret: "obs_first"}, "admin", "space", "list")
+	f.responses[api.PathAdminVaults] = api.AdminVaultsResponse{Vaults: []api.AdminVault{{Name: "notes", Dir: "/vault/notes"}}}
+	r, _ = runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "\n" + f.URL + "\n\n", secret: "obs_first"}, "admin", "vault", "list")
 	if r.code != exitOK || !strings.Contains(r.stdout, "Not logged in to the admin interface.") || !strings.Contains(r.stdout, "notes") {
 		t.Fatalf("TTY: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
-	r, _ = runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "n\n"}, "admin", "space", "list")
+	r, _ = runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "n\n"}, "admin", "vault", "list")
 	if r.code != exitUsage {
 		t.Errorf("declined: exit %d", r.code)
 	}
@@ -461,9 +461,9 @@ func bundleServer(t *testing.T, body string) *httptest.Server {
 			fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"no"}}`)
 			return
 		}
-		if r.URL.Query().Get("space") == "ghost" {
+		if r.URL.Query().Get("vault") == "ghost" {
 			w.WriteHeader(404)
-			fmt.Fprint(w, `{"error":{"code":"not_found","message":"no space"}}`)
+			fmt.Fprint(w, `{"error":{"code":"not_found","message":"no vault"}}`)
 			return
 		}
 		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
@@ -481,15 +481,15 @@ func TestAdminBackupAndArchiveCommands(t *testing.T) {
 	t.Chdir(work)
 	today := time.Now().Format("2006-01-02")
 
-	r := runCLI(t, home, environ, "", "admin", "backup", "--space", "notes")
+	r := runCLI(t, home, environ, "", "admin", "backup", "--vault", "notes")
 	want := "obs-srv-notes-" + today + ".bundle"
 	if b, err := os.ReadFile(want); err != nil || string(b) != "BUNDLE-BYTES" {
 		t.Fatalf("default bundle file: %q %v\n%s%s", b, err, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "restore: git clone "+want) || !strings.Contains(r.stdout, "obs-cli admin import --space notes --force") {
+	if !strings.Contains(r.stdout, "restore: git clone "+want) || !strings.Contains(r.stdout, "obs-cli admin import --vault notes --force") {
 		t.Errorf("no restore hint:\n%s", r.stdout)
 	}
-	r = runCLI(t, home, environ, "", "admin", "archive", "--space", "notes")
+	r = runCLI(t, home, environ, "", "admin", "archive", "--vault", "notes")
 	if _, err := os.Stat("obs-srv-notes-" + today + ".tar.gz"); err != nil {
 		t.Fatalf("default archive file: %v\n%s%s", err, r.stdout, r.stderr)
 	}
@@ -498,7 +498,7 @@ func TestAdminBackupAndArchiveCommands(t *testing.T) {
 	}
 	out := filepath.Join(work, "x", "mine.bundle")
 	os.MkdirAll(filepath.Dir(out), 0o755)
-	if r = runCLI(t, home, environ, "", "admin", "backup", "--space", "notes", "-o", out); r.code != exitOK {
+	if r = runCLI(t, home, environ, "", "admin", "backup", "--vault", "notes", "-o", out); r.code != exitOK {
 		t.Fatal(r.stderr)
 	}
 	if b, _ := os.ReadFile(out); string(b) != "BUNDLE-BYTES" {
@@ -507,47 +507,47 @@ func TestAdminBackupAndArchiveCommands(t *testing.T) {
 	if m := mode(t, out); m != 0o600 {
 		t.Errorf("backup file mode %o", m)
 	}
-	if r = runCLI(t, home, environ, "", "admin", "backup", "--space", "notes", "-o", "-"); !strings.HasPrefix(r.stdout, "BUNDLE-BYTES") {
+	if r = runCLI(t, home, environ, "", "admin", "backup", "--vault", "notes", "-o", "-"); !strings.HasPrefix(r.stdout, "BUNDLE-BYTES") {
 		t.Errorf("-o - stdout = %q", r.stdout)
 	}
 
 	// Failures leave no file behind (not even a temp file).
 	before, _ := os.ReadDir(work)
-	if r = runCLI(t, home, environ, "", "admin", "backup", "--space", "ghost", "-o", filepath.Join(work, "ghost.bundle")); r.code != exitNotFound {
-		t.Errorf("unknown space: exit %d %q", r.code, r.stderr)
+	if r = runCLI(t, home, environ, "", "admin", "backup", "--vault", "ghost", "-o", filepath.Join(work, "ghost.bundle")); r.code != exitNotFound {
+		t.Errorf("unknown vault: exit %d %q", r.code, r.stderr)
 	}
-	if r = runCLI(t, home, map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": "obs_wrong"}, "", "admin", "backup", "--space", "notes", "-o", filepath.Join(work, "w.bundle")); r.code != exitError {
+	if r = runCLI(t, home, map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": "obs_wrong"}, "", "admin", "backup", "--vault", "notes", "-o", filepath.Join(work, "w.bundle")); r.code != exitError {
 		t.Errorf("wrong key: exit %d", r.code)
 	}
 	if after, _ := os.ReadDir(work); len(after) != len(before) {
 		t.Errorf("a failed download left files: %v", after)
 	}
 	if r = runCLI(t, home, environ, "", "admin", "backup"); r.code != exitUsage {
-		t.Errorf("no --space: exit %d", r.code)
+		t.Errorf("no --vault: exit %d", r.code)
 	}
-	if r = runCLI(t, home, environ, "", "admin", "backup", "--space", "Bad_Name"); r.code != exitUsage {
-		t.Errorf("bad --space: exit %d", r.code)
+	if r = runCLI(t, home, environ, "", "admin", "backup", "--vault", "Bad_Name"); r.code != exitUsage {
+		t.Errorf("bad --vault: exit %d", r.code)
 	}
 }
 
-func TestAdminSpaceListShowsStatus(t *testing.T) {
+func TestAdminVaultListShowsStatus(t *testing.T) {
 	f := adminWhoamiServer(t)
 	head := time.Date(2026, 11, 30, 10, 20, 0, 0, time.UTC)
-	f.responses[api.PathAdminSpaces] = api.AdminSpacesResponse{Spaces: []api.AdminSpace{
-		{Name: "notes", Dir: "/vault/notes", Description: "Notes", Status: &api.AdminSpaceStatus{Ready: true, SizeBytes: 3 << 20, Notes: 42, HeadCommit: "0123456789abcdef", HeadTime: &head}},
-		{Name: "idle", Dir: "/vault/idle", Status: &api.AdminSpaceStatus{Ready: false, NotReady: "index not built"}},
+	f.responses[api.PathAdminVaults] = api.AdminVaultsResponse{Vaults: []api.AdminVault{
+		{Name: "notes", Dir: "/vault/notes", Description: "Notes", Status: &api.AdminVaultStatus{Ready: true, SizeBytes: 3 << 20, Notes: 42, HeadCommit: "0123456789abcdef", HeadTime: &head}},
+		{Name: "idle", Dir: "/vault/idle", Status: &api.AdminVaultStatus{Ready: false, NotReady: "index not built"}},
 		{Name: "old", Dir: "/vault/old"},
 	}}
-	r := runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obs_k"}, "", "admin", "space", "list")
+	r := runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obs_k"}, "", "admin", "vault", "list")
 	if r.code != exitOK {
 		t.Fatal(r.stderr)
 	}
 	for _, want := range []string{"STATUS", "NOTES", "SIZE", "HEAD", "ready", "42", "3.0 MiB", "01234567 2026-11-30 10:20Z", "not ready (index not built)"} {
 		if !strings.Contains(r.stdout, want) {
-			t.Errorf("space list lacks %q:\n%s", want, r.stdout)
+			t.Errorf("vault list lacks %q:\n%s", want, r.stdout)
 		}
 	}
-	r = runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obs_k"}, "", "admin", "space", "list", "--json")
+	r = runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obs_k"}, "", "admin", "vault", "list", "--json")
 	if !strings.Contains(r.stdout, `"head_commit"`) || !strings.Contains(r.stdout, `"size_bytes"`) {
 		t.Errorf("--json lacks the status:\n%s", r.stdout)
 	}
@@ -564,10 +564,10 @@ func TestAdminImportCommand(t *testing.T) {
 		gotBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(status)
 		if status != 200 {
-			fmt.Fprint(w, `{"error":{"code":"conflict","message":"space is not empty; import with force"}}`)
+			fmt.Fprint(w, `{"error":{"code":"conflict","message":"vault is not empty; import with force"}}`)
 			return
 		}
-		fmt.Fprint(w, `{"space":"notes","files":3,"bytes":2048,"replaced":"/vault/.notes.replaced-20261201T000000Z"}`)
+		fmt.Fprint(w, `{"vault":"notes","files":3,"bytes":2048,"replaced":"/vault/.notes.replaced-20261201T000000Z"}`)
 	}))
 	defer srv.Close()
 	environ := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": "obs_k"}
@@ -579,11 +579,11 @@ func TestAdminImportCommand(t *testing.T) {
 	os.WriteFile(filepath.Join(src, ".obsidian", "app.json"), []byte("{}"), 0o644)
 	os.WriteFile(filepath.Join(src, "sub", "a.md"), []byte("# a\n"), 0o644)
 
-	r := runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", "--force", src)
+	r := runCLI(t, t.TempDir(), environ, "", "admin", "import", "--vault", "notes", "--force", src)
 	if r.code != exitOK {
 		t.Fatalf("exit %d %s", r.code, r.stderr)
 	}
-	if gotPath != api.PathAdminImport || gotQuery != "space=notes&force=1" || gotAuth != "Bearer obs_k" || gotType != "application/gzip" {
+	if gotPath != api.PathAdminImport || gotQuery != "vault=notes&force=1" || gotAuth != "Bearer obs_k" || gotType != "application/gzip" {
 		t.Errorf("request: %s ?%s %q %q", gotPath, gotQuery, gotAuth, gotType)
 	}
 	// The body is a tar.gz with root-relative names, hidden entries and .git included.
@@ -626,19 +626,19 @@ func TestAdminImportCommand(t *testing.T) {
 
 	// Without --force no query flag; a refusal is exit 3 with the server's words.
 	status = 409
-	r = runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", src)
-	if r.code != exitConflict || !strings.Contains(r.stderr, "force") || gotQuery != "space=notes" {
+	r = runCLI(t, t.TempDir(), environ, "", "admin", "import", "--vault", "notes", src)
+	if r.code != exitConflict || !strings.Contains(r.stderr, "force") || gotQuery != "vault=notes" {
 		t.Errorf("exit %d stderr %q query %q", r.code, r.stderr, gotQuery)
 	}
 
 	// A symbolic link is refused before anything is sent.
 	gotPath = ""
 	os.Symlink("/etc/passwd", filepath.Join(src, "link"))
-	r = runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", src)
+	r = runCLI(t, t.TempDir(), environ, "", "admin", "import", "--vault", "notes", src)
 	if r.code != exitUsage || !strings.Contains(r.stderr, "link") || gotPath != "" {
 		t.Errorf("symlink: exit %d stderr %q (request sent: %v)", r.code, r.stderr, gotPath != "")
 	}
-	for _, args := range [][]string{{"admin", "import", src}, {"admin", "import", "--space", "notes"}, {"admin", "import", "--space", "notes", filepath.Join(src, "nope")}, {"admin", "import", "--space", "Bad_Name", src}} {
+	for _, args := range [][]string{{"admin", "import", src}, {"admin", "import", "--vault", "notes"}, {"admin", "import", "--vault", "notes", filepath.Join(src, "nope")}, {"admin", "import", "--vault", "Bad_Name", src}} {
 		if r = runCLI(t, t.TempDir(), environ, "", args...); r.code != exitUsage {
 			t.Errorf("%v: exit %d", args, r.code)
 		}

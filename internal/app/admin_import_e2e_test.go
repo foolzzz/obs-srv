@@ -66,23 +66,23 @@ func makeTarGz(t *testing.T, files ...tarFile) []byte {
 
 const noteBody = "---\nkind: topic\nsummary: imported note.\n---\n# Imported\n\nxylophone-import-words\n"
 
-func (e *adminEnv) importTar(t *testing.T, space string, force bool, raw []byte) (api.AdminImportResponse, error) {
+func (e *adminEnv) importTar(t *testing.T, vault string, force bool, raw []byte) (api.AdminImportResponse, error) {
 	t.Helper()
-	return e.admin.Import(context.Background(), space, force, bytes.NewReader(raw))
+	return e.admin.Import(context.Background(), vault, force, bytes.NewReader(raw))
 }
 
-// freshSpace adds an empty space and a key bound to it.
-func (e *adminEnv) freshSpace(t *testing.T, name string) (token string) {
+// freshVault adds an empty vault and a key bound to it.
+func (e *adminEnv) freshVault(t *testing.T, name string) (token string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := e.admin.SpaceAdd(ctx, api.AdminSpaceRequest{Name: name, Description: name + " notes"}); err != nil {
+	if _, err := e.admin.VaultAdd(ctx, api.AdminVaultRequest{Name: name, Description: name + " notes"}); err != nil {
 		t.Fatal(err)
 	}
 	user := "u-" + name
 	if _, err := e.admin.UserAdd(ctx, api.AdminUserRequest{Name: user}); err != nil {
 		t.Fatal(err)
 	}
-	k, err := e.admin.KeyAdd(ctx, api.AdminKeyAddRequest{User: user, Name: "k", Spaces: []string{name}})
+	k, err := e.admin.KeyAdd(ctx, api.AdminKeyAddRequest{User: user, Name: "k", Vaults: []string{name}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,31 +101,31 @@ func stagingLeftovers(t *testing.T, root string) []string {
 	return out
 }
 
-func spaceStatus(t *testing.T, e *adminEnv, name string) api.AdminSpaceStatus {
+func vaultStatus(t *testing.T, e *adminEnv, name string) api.AdminVaultStatus {
 	t.Helper()
-	resp, err := e.admin.Spaces(context.Background())
+	resp, err := e.admin.Vaults(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range resp.Spaces {
+	for _, s := range resp.Vaults {
 		if s.Name == name {
 			if s.Status == nil {
-				t.Fatalf("space %s has no status", name)
+				t.Fatalf("vault %s has no status", name)
 			}
 			return *s.Status
 		}
 	}
-	t.Fatalf("no space %s", name)
-	return api.AdminSpaceStatus{}
+	t.Fatalf("no vault %s", name)
+	return api.AdminVaultStatus{}
 }
 
 func TestAdminImportHappyPath(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
-	before := spaceStatus(t, e, "fresh")
+	token := e.freshVault(t, "fresh")
+	before := vaultStatus(t, e, "fresh")
 	if before.Notes != 0 || !before.Ready {
-		t.Fatalf("a new space: %+v", before)
+		t.Fatalf("a new vault: %+v", before)
 	}
 
 	// A tree without .git: the server initialises git and commits it.
@@ -141,7 +141,7 @@ func TestAdminImportHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Space != "fresh" || resp.Files != 3 || resp.Replaced != "" {
+	if resp.Vault != "fresh" || resp.Files != 3 || resp.Replaced != "" {
 		t.Fatalf("response = %+v", resp)
 	}
 	dir := filepath.Join(e.root, "fresh")
@@ -153,12 +153,12 @@ func TestAdminImportHappyPath(t *testing.T) {
 	if log := git(t, dir, "log", "--oneline"); strings.TrimSpace(log) == "" {
 		t.Error("the imported tree was not committed")
 	}
-	// Served at once, searchable with a key bound to the space.
+	// Served at once, searchable with a key bound to the vault.
 	r, err := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"})
 	if err != nil || len(r.Hits) != 1 {
-		t.Fatalf("search in the imported space: %+v %v", r, err)
+		t.Fatalf("search in the imported vault: %+v %v", r, err)
 	}
-	st := spaceStatus(t, e, "fresh")
+	st := vaultStatus(t, e, "fresh")
 	if !st.Ready || st.Notes != 2 || st.SizeBytes == 0 || st.HeadCommit == "" || st.HeadTime == nil {
 		t.Errorf("status after the import: %+v", st)
 	}
@@ -166,7 +166,7 @@ func TestAdminImportHappyPath(t *testing.T) {
 		t.Errorf("staging directories left behind: %v", left)
 	}
 	if ents, _ := filepath.Glob(filepath.Join(e.root, ".fresh.replaced-*")); len(ents) > 0 {
-		t.Errorf("an empty space must not leave a replaced directory: %v", ents)
+		t.Errorf("an empty vault must not leave a replaced directory: %v", ents)
 	}
 
 	// Writes after the import work and are committed in the imported repository.
@@ -188,7 +188,7 @@ func TestAdminImportHappyPath(t *testing.T) {
 // A tree that brings its own repository: history and objects arrive as they are.
 func TestAdminImportKeepsAnExistingRepository(t *testing.T) {
 	e := startAdmin(t)
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	src := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(src, "codex-mem", "topic"), 0o755); err != nil {
 		t.Fatal(err)
@@ -268,7 +268,7 @@ func writeTarGzForTest(dir string, w io.Writer) error {
 func TestAdminImportForceAndNoForce(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	first := makeTarGz(t, tarFile{name: "codex-mem/topic/one.md", body: strings.ReplaceAll(noteBody, "xylophone-import-words", "first-generation")})
 	if _, err := e.importTar(t, "fresh", false, first); err != nil {
 		t.Fatal(err)
@@ -282,13 +282,13 @@ func TestAdminImportForceAndNoForce(t *testing.T) {
 		t.Errorf("the refusal does not mention force: %v", err)
 	}
 	if _, serr := os.Stat(filepath.Join(e.root, "fresh", "codex-mem", "topic", "one.md")); serr != nil {
-		t.Errorf("a refused import changed the space: %v", serr)
+		t.Errorf("a refused import changed the vault: %v", serr)
 	}
 	if r, serr := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "first-generation"}); serr != nil || len(r.Hits) != 1 {
-		t.Fatalf("the space stopped serving its old content: %+v %v", r, serr)
+		t.Fatalf("the vault stopped serving its old content: %+v %v", r, serr)
 	}
 
-	// With force: replaced, and the old content is kept next to the space.
+	// With force: replaced, and the old content is kept next to the vault.
 	resp, err := e.importTar(t, "fresh", true, second)
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func TestAdminImportForceAndNoForce(t *testing.T) {
 		t.Errorf("the replaced content was not kept: %v", serr)
 	}
 	if _, serr := os.Stat(filepath.Join(e.root, "fresh", "codex-mem", "topic", "one.md")); !os.IsNotExist(serr) {
-		t.Errorf("old content is still in the space: %v", serr)
+		t.Errorf("old content is still in the vault: %v", serr)
 	}
 	cl := e.client(token, "fresh")
 	if r, serr := cl.Search(ctx, api.SearchRequest{Query: "second-generation"}); serr != nil || len(r.Hits) != 1 {
@@ -309,16 +309,16 @@ func TestAdminImportForceAndNoForce(t *testing.T) {
 	if r, _ := cl.Search(ctx, api.SearchRequest{Query: "first-generation"}); len(r.Hits) != 0 {
 		t.Errorf("old content is still served: %+v", r.Hits)
 	}
-	// The kept directory is not served or listed as a space.
-	if resp, _ := e.admin.Spaces(ctx); len(resp.Spaces) != 4 {
-		t.Errorf("spaces: %+v", resp.Spaces)
+	// The kept directory is not served or listed as a vault.
+	if resp, _ := e.admin.Vaults(ctx); len(resp.Vaults) != 4 {
+		t.Errorf("vaults: %+v", resp.Vaults)
 	}
 }
 
 func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	if _, err := e.importTar(t, "fresh", false, makeTarGz(t, tarFile{name: "codex-mem/topic/keep.md", body: noteBody})); err != nil {
 		t.Fatal(err)
 	}
@@ -362,18 +362,18 @@ func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 			if tc.code != api.CodeInternal { // that case only has to fail
 				wantCode(t, err, tc.code)
 			}
-			// The space is exactly as it was, still serving, nothing leaked out.
+			// The vault is exactly as it was, still serving, nothing leaked out.
 			if b, rerr := os.ReadFile(filepath.Join(dir, "codex-mem", "topic", "keep.md")); rerr != nil || string(b) != noteBody {
-				t.Fatalf("the space changed: %v", rerr)
+				t.Fatalf("the vault changed: %v", rerr)
 			}
 			if _, serr := os.Stat(outside); !os.IsNotExist(serr) {
-				t.Fatalf("a file was written outside the space")
+				t.Fatalf("a file was written outside the vault")
 			}
 			if _, serr := os.Lstat(filepath.Join(dir, "link")); serr == nil {
 				t.Fatal("a link was created")
 			}
 			if r, serr := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); serr != nil || len(r.Hits) != 1 {
-				t.Fatalf("the space stopped serving: %+v %v", r, serr)
+				t.Fatalf("the vault stopped serving: %+v %v", r, serr)
 			}
 			if left := stagingLeftovers(t, e.root); len(left) > 0 {
 				t.Fatalf("staging directories left behind: %v", left)
@@ -389,7 +389,7 @@ func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 // hooks, filters). Those parts are dropped; history and objects stay.
 func TestAdminImportNeutralisesAHostileGitDirectory(t *testing.T) {
 	e := startAdmin(t)
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	marker := filepath.Join(t.TempDir(), "pwned")
 	src := t.TempDir()
 	os.WriteFile(filepath.Join(src, "note.md"), []byte(noteBody), 0o644)
@@ -438,7 +438,7 @@ func TestAdminImportRefusals(t *testing.T) {
 	wantCode(t, err, api.CodeBadRequest)
 	_, err = (&api.AdminClient{BaseURL: e.adminBase, Token: tok("both")}).Import(ctx, "alpha", true, bytes.NewReader(raw))
 	wantCode(t, err, api.CodeUnauthorized)
-	// A non-empty space without force is refused before the upload is read,
+	// A non-empty vault without force is refused before the upload is read,
 	// even when the upload is large: the client gets the answer, not a
 	// broken pipe.
 	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n")
@@ -463,12 +463,12 @@ func TestAdminImportRefusals(t *testing.T) {
 	wantCode(t, err, api.CodeConflict)
 }
 
-// Failure after the swap puts the old content back and the old space serves
+// Failure after the swap puts the old content back and the old vault serves
 // again, with its data and history.
-func TestAdminImportFailureKeepsTheOldSpace(t *testing.T) {
+func TestAdminImportFailureKeepsTheOldVault(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	if _, err := e.importTar(t, "fresh", false, makeTarGz(t, tarFile{name: "codex-mem/topic/keep.md", body: noteBody})); err != nil {
 		t.Fatal(err)
 	}
@@ -481,13 +481,13 @@ func TestAdminImportFailureKeepsTheOldSpace(t *testing.T) {
 	}
 	dir := filepath.Join(e.root, "fresh")
 	if _, serr := os.Stat(filepath.Join(dir, "codex-mem", "topic", "new.md")); !os.IsNotExist(serr) {
-		t.Error("the failed import's content is in the space")
+		t.Error("the failed import's content is in the vault")
 	}
 	if got := git(t, dir, "rev-parse", "HEAD"); got != headBefore {
 		t.Errorf("history changed: %s -> %s", headBefore, got)
 	}
 	if r, serr := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); serr != nil || len(r.Hits) != 1 {
-		t.Fatalf("the old space does not serve: %+v %v", r, serr)
+		t.Fatalf("the old vault does not serve: %+v %v", r, serr)
 	}
 	writeNote(t, e.client(token, "fresh"), "codex-mem/topic/still-writable.md", "# W\n")
 	for _, pat := range []string{".fresh.import-*", ".fresh.replaced-*", ".fresh.import-failed-*"} {
@@ -495,7 +495,7 @@ func TestAdminImportFailureKeepsTheOldSpace(t *testing.T) {
 			t.Errorf("%s left behind: %v", pat, m)
 		}
 	}
-	if st := spaceStatus(t, e, "fresh"); !st.Ready {
+	if st := vaultStatus(t, e, "fresh"); !st.Ready {
 		t.Errorf("status: %+v", st)
 	}
 	// And an import still works afterwards.
@@ -504,11 +504,11 @@ func TestAdminImportFailureKeepsTheOldSpace(t *testing.T) {
 	}
 }
 
-// While one space is being swapped, the others keep serving every request.
-func TestAdminImportDoesNotDisturbOtherSpaces(t *testing.T) {
+// While one vault is being swapped, the others keep serving every request.
+func TestAdminImportDoesNotDisturbOtherVaults(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	alpha := e.client(tok("both"), "alpha")
 	writeNote(t, alpha, "codex-mem/topic/a.md", "# A\n\nalpha-steady-words\n")
 
@@ -543,24 +543,24 @@ func TestAdminImportDoesNotDisturbOtherSpaces(t *testing.T) {
 	stop.Store(true)
 	wg.Wait()
 	if errs.Load() > 0 || ok.Load() < 10 {
-		t.Errorf("other space: %d errors, %d good reads while a space was being swapped", errs.Load(), ok.Load())
+		t.Errorf("other vault: %d errors, %d good reads while a vault was being swapped", errs.Load(), ok.Load())
 	}
 	if freshDuringSwap.Load() == 0 {
-		t.Error("the swapped space kept answering during the swap window (the test did not hit the window)")
+		t.Error("the swapped vault kept answering during the swap window (the test did not hit the window)")
 	}
 	if r, err := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); err != nil || len(r.Hits) != 1 {
-		t.Fatalf("the imported space does not serve afterwards: %+v %v", r, err)
+		t.Fatalf("the imported vault does not serve afterwards: %+v %v", r, err)
 	}
 }
 
-// A config without a spaces: list serves the vault directory itself as its
-// only space; swapping that directory is not possible and says why.
-func TestAdminImportRefusesTheLegacyVaultDirectorySpace(t *testing.T) {
+// A config without a vaults: list serves the data directory itself as its
+// only vault; swapping that directory is not possible and says why.
+func TestAdminImportRefusesTheLegacyVaultDirectoryVault(t *testing.T) {
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	e := startAdminConfig(t, "127.0.0.1:0", false, "callers:\n  - {name: a, token_sha256: "+auth.HashToken("tok")+"}\nadmins:\n  - {name: root, sha256: "+auth.HashToken(adminTok)+", expires: "+exp+"}\n")
 	_, err := e.importTar(t, "default", true, makeTarGz(t, tarFile{name: "a.md", body: "x"}))
 	wantCode(t, err, api.CodeBadRequest)
-	if !strings.Contains(err.Error(), "spaces") {
+	if !strings.Contains(err.Error(), "vaults") {
 		t.Errorf("the refusal does not explain: %v", err)
 	}
 }

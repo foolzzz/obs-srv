@@ -95,8 +95,8 @@ func (f *fakeSrv) Search(_ context.Context, req api.SearchRequest) (api.SearchRe
 	return resp, nil
 }
 
-func note(path, zone string, mod func(*api.NoteMeta)) (api.NoteMeta, api.ReadResult) {
-	m := api.NoteMeta{Path: path, Zone: zone, Title: strings.TrimSuffix(filepath.Base(path), ".md"), IsNote: true}
+func note(path, space string, mod func(*api.NoteMeta)) (api.NoteMeta, api.ReadResult) {
+	m := api.NoteMeta{Path: path, Space: space, Title: strings.TrimSuffix(filepath.Base(path), ".md"), IsNote: true}
 	if mod != nil {
 		mod(&m)
 	}
@@ -106,8 +106,8 @@ func note(path, zone string, mod func(*api.NoteMeta)) (api.NoteMeta, api.ReadRes
 // fixtureSrv mirrors testdata/obsidian_export.json with deliberate differences.
 func fixtureSrv() *fakeSrv {
 	f := &fakeSrv{notes: map[string]api.ReadResult{}, hits: map[string][]string{}}
-	add := func(path, zone string, mod func(*api.NoteMeta), links []api.Link) {
-		m, r := note(path, zone, mod)
+	add := func(path, space string, mod func(*api.NoteMeta), links []api.Link) {
+		m, r := note(path, space, mod)
 		r.Outlinks = links
 		f.entries = append(f.entries, m)
 		f.notes[path] = r
@@ -148,7 +148,7 @@ func fixtureSrv() *fakeSrv {
 	setFM(tc, map[string]any{"tags": []any{"garden", "veg"}, "aliases": []any{"Tomatoes"}})
 	setFM("codex-mem/Compost.md", map[string]any{"tags": "organic", "aliases": []any{"Humus"}})
 	setFM("mine/Kyoto.md", map[string]any{"tag": "travel"})
-	f.entries = append(f.entries, api.NoteMeta{Path: "codex-mem/diagram.png", Zone: "codex-mem"})
+	f.entries = append(f.entries, api.NoteMeta{Path: "codex-mem/diagram.png", Space: "codex-mem"})
 	f.tags = []api.TagCount{
 		{Tag: "garden", Count: 1, Notes: []string{tc}},
 		{Tag: "veg", Count: 1, Notes: []string{tc}},
@@ -410,7 +410,7 @@ func TestRunWritesReportAndSummary(t *testing.T) {
 	}}
 	out := filepath.Join(dir, "out")
 	var stdout strings.Builder
-	cfg := config{Vault: "demo", Bin: "obsidian", Queries: qfile, Zones: []string{"codex-mem", "mine"}, Out: out}
+	cfg := config{Vault: "demo", Bin: "obsidian", Queries: qfile, Spaces: []string{"codex-mem", "mine"}, Out: out}
 	if err := run(context.Background(), cfg, r, fixtureSrv(), nil, &stdout); err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func TestRunWritesReportAndSummary(t *testing.T) {
 		t.Fatalf("search results: %+v", res.Search)
 	}
 	q := res.Search[0]
-	// inbox/clip.md is outside the compared zones, so Obsidian's list has 4.
+	// inbox/clip.md is outside the compared spaces, so Obsidian's list has 4.
 	if q.ObsidianCount != 4 || q.Both != 3 || q.Coverage != 0.75 || len(q.Misses) != 1 || q.Misses[0] != "codex-mem/guides/Pruning.md" {
 		t.Errorf("query result: %+v", q)
 	}
@@ -448,14 +448,14 @@ func TestRunWritesReportAndSummary(t *testing.T) {
 }
 
 func TestRunReportsOperationalErrors(t *testing.T) {
-	cfg := config{Vault: "demo", Bin: "obsidian", Zones: []string{"mine"}, Out: t.TempDir()}
+	cfg := config{Vault: "demo", Bin: "obsidian", Spaces: []string{"mine"}, Out: t.TempDir()}
 	if err := run(context.Background(), cfg, &fakeRunner{err: errors.New("no app")}, fixtureSrv(), nil, &strings.Builder{}); err == nil {
 		t.Fatal("expected error when Obsidian cannot be run")
 	}
 }
 
 func TestReportCapsItemsPerCategory(t *testing.T) {
-	res := &Result{Zones: []string{"mine"}, LintCounts: map[string]int{}}
+	res := &Result{Spaces: []string{"mine"}, LintCounts: map[string]int{}}
 	for i := 0; i < maxItemsPerCategory+25; i++ {
 		res.Items = append(res.Items, Item{Category: CatLinks, Scope: scopeMain, Class: ClassOnlySrv, Path: fmt.Sprintf("mine/n%03d.md", i)})
 	}
@@ -467,15 +467,15 @@ func TestReportCapsItemsPerCategory(t *testing.T) {
 }
 
 func TestValidateConfig(t *testing.T) {
-	ok := config{ObsURL: "http://x", TokenFile: "t", Vault: "v", Zones: []string{"mine"}}
+	ok := config{ObsURL: "http://x", TokenFile: "t", Vault: "v", Spaces: []string{"mine"}}
 	if err := validate(ok); err != nil {
 		t.Fatal(err)
 	}
 	for name, mod := range map[string]func(*config){
-		"url":   func(c *config) { c.ObsURL = "" },
-		"token": func(c *config) { c.TokenFile = "" },
-		"vault": func(c *config) { c.Vault = "" },
-		"zones": func(c *config) { c.Zones = nil },
+		"url":    func(c *config) { c.ObsURL = "" },
+		"token":  func(c *config) { c.TokenFile = "" },
+		"vault":  func(c *config) { c.Vault = "" },
+		"spaces": func(c *config) { c.Spaces = nil },
 	} {
 		c := ok
 		mod(&c)

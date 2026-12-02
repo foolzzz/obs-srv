@@ -20,9 +20,9 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// At most two backups or archives run per space; a third is refused with 429
+// At most two backups or archives run per vault; a third is refused with 429
 // at once, and the slot is free again when one finishes.
-func TestSnapshotsPerSpaceAreLimited(t *testing.T) {
+func TestSnapshotsPerVaultAreLimited(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.md"), []byte("x"), 0o644)
 	release := make(chan struct{})
@@ -31,17 +31,17 @@ func TestSnapshotsPerSpaceAreLimited(t *testing.T) {
 	var calls atomic.Int32
 	h := New(Deps{
 		Config: &config.Config{},
-		Space: func(name string) (SpaceData, bool) {
-			return SpaceData{Dir: dir, WithLock: func(ctx context.Context, fn func() error) error {
+		Vault: func(name string) (VaultData, bool) {
+			return VaultData{Dir: dir, WithLock: func(ctx context.Context, fn func() error) error {
 				if calls.Add(1) <= 2 {
 					started.Done()
 				}
-				<-release // the space's write lock is busy
+				<-release // the vault's write lock is busy
 				return fn()
 			}}, name == "alpha"
 		},
 	}).(*handler)
-	req := func() *http.Request { return httptestRequest("/admin/v1/archive?space=alpha") }
+	req := func() *http.Request { return httptestRequest("/admin/v1/archive?vault=alpha") }
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for i := 0; i < 2; i++ {
@@ -60,9 +60,9 @@ func TestSnapshotsPerSpaceAreLimited(t *testing.T) {
 	if !api.IsCode(err, api.CodeRateLimited) {
 		t.Fatalf("a third concurrent archive: err = %v, want rate_limited", err)
 	}
-	// Another space is not affected by it.
+	// Another vault is not affected by it.
 	if _, ok := h.acquire("beta"); !ok {
-		t.Error("the limit is not per space")
+		t.Error("the limit is not per vault")
 	}
 	close(release)
 	wg.Wait()
@@ -100,11 +100,11 @@ func TestStalledReaderIsDropped(t *testing.T) {
 	exp := time.Now().Add(time.Hour)
 	reg := auth.NewRegistry([]auth.Entry{{User: "admin", Key: "root", SHA256: auth.HashToken("obs_root"), Expires: &exp}})
 	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
-	os.WriteFile(cfgFile, []byte("spaces: []\n"), 0o600)
+	os.WriteFile(cfgFile, []byte("vaults: []\n"), 0o600)
 	h := New(Deps{
 		Config: &config.Config{ConfigFile: cfgFile},
 		Admins: func() *auth.Registry { return reg },
-		Space:  func(name string) (SpaceData, bool) { return SpaceData{Dir: dir}, name == "alpha" },
+		Vault:  func(name string) (VaultData, bool) { return VaultData{Dir: dir}, name == "alpha" },
 	}).(*handler)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -114,7 +114,7 @@ func TestStalledReaderIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	fmt.Fprintf(conn, "GET /admin/v1/archive?space=alpha HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer obs_root\r\n\r\n")
+	fmt.Fprintf(conn, "GET /admin/v1/archive?vault=alpha HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer obs_root\r\n\r\n")
 	br := bufio.NewReader(conn)
 	line, err := br.ReadString('\n') // the status line: the download has started
 	if err != nil || line[:12] != "HTTP/1.1 200" {

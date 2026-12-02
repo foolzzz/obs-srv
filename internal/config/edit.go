@@ -15,7 +15,7 @@ import (
 type Doc struct {
 	Callers []Caller `yaml:"callers,omitempty"`
 	Users   []User   `yaml:"users,omitempty"`
-	Spaces  []Space  `yaml:"spaces,omitempty"`
+	Vaults  []Vault  `yaml:"vaults,omitempty"`
 }
 
 // InvalidError means an edit produced a configuration that fails validation.
@@ -40,11 +40,11 @@ var editMu sync.Mutex
 // validated new Config. If fn or validation fails, the file is not touched;
 // a validation failure is an *InvalidError.
 //
-// Only the callers, users and spaces entries are rewritten (their comments are
+// Only the callers, users and vaults entries are rewritten (their comments are
 // lost); all other keys and comments, the admin keys included, are preserved
 // as written. The running server picks the change up on its next poll, or at
-// once via app.Control.Reload. Edit does not apply Dir/Zones changes of
-// existing spaces; the server only logs those until restart.
+// once via app.Control.Reload. Edit does not apply Dir/Spaces changes of
+// existing vaults; the server only logs those until restart.
 func (c *Config) Edit(fn func(*Doc) error) (*Config, error) {
 	ch, err := c.EditChange(fn)
 	if err != nil {
@@ -105,7 +105,7 @@ func (c *Config) Transact(fn func(*Doc) error, st Steps) (Change, error) {
 		return replaceSections(raw, []section{
 			{"callers", doc.Callers, len(doc.Callers) > 0},
 			{"users", doc.Users, len(doc.Users) > 0},
-			{"spaces", doc.Spaces, len(doc.Spaces) > 0},
+			{"vaults", doc.Vaults, len(doc.Vaults) > 0},
 		})
 	}, st)
 }

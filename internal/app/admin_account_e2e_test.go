@@ -262,7 +262,7 @@ func TestAdminLoginRateLimitAndValidCredentialsPass(t *testing.T) {
 
 func (e *adminEnv) cfg(t *testing.T) *config.Config {
 	t.Helper()
-	base := &config.Config{VaultDir: e.root, ConfigFile: e.cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	base := &config.Config{DataDir: e.root, ConfigFile: e.cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
 	c, err := config.Reload(base)
 	if err != nil {
 		t.Fatal(err)
@@ -284,17 +284,17 @@ func TestAdminMustChangePasswordGating(t *testing.T) {
 		t.Errorf("session expires in %v, want 12h", d)
 	}
 	gated := map[string]func() error{
-		"spaces": func() error { _, err := c.Spaces(ctx); return err },
+		"vaults": func() error { _, err := c.Vaults(ctx); return err },
 		"users":  func() error { _, err := c.Users(ctx); return err },
 		"keys":   func() error { _, err := c.Keys(ctx); return err },
 		"audit":  func() error { _, err := c.Audit(ctx, 0); return err },
 		"backup": func() error { _, err := c.Backup(ctx, "alpha", io.Discard); return err },
-		"space add": func() error {
-			_, err := c.SpaceAdd(ctx, api.AdminSpaceRequest{Name: "gamma"})
+		"vault add": func() error {
+			_, err := c.VaultAdd(ctx, api.AdminVaultRequest{Name: "gamma"})
 			return err
 		},
 		"key add": func() error {
-			_, err := c.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Spaces: []string{"alpha"}})
+			_, err := c.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Vaults: []string{"alpha"}})
 			return err
 		},
 	}
@@ -305,7 +305,7 @@ func TestAdminMustChangePasswordGating(t *testing.T) {
 	if _, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: ini, New: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Spaces(ctx); err != nil {
+	if _, err := c.Vaults(ctx); err != nil {
 		t.Errorf("after the change the session is a full admin: %v", err)
 	}
 	if w, _ := c.Whoami(ctx); w.MustChangePassword {
@@ -477,7 +477,7 @@ func TestAdminAccountsAreInvisibleToTheEditAPI(t *testing.T) {
 	}
 	before := section()
 	var all strings.Builder
-	for _, path := range []string{api.PathAdminSpaces, api.PathAdminUsers, api.PathAdminKeys, api.PathAdminAudit} {
+	for _, path := range []string{api.PathAdminVaults, api.PathAdminUsers, api.PathAdminKeys, api.PathAdminAudit} {
 		req, _ := http.NewRequest("GET", e.adminBase+path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := http.DefaultClient.Do(req)
@@ -491,7 +491,7 @@ func TestAdminAccountsAreInvisibleToTheEditAPI(t *testing.T) {
 	if strings.Contains(all.String(), "$2") || strings.Contains(all.String(), "password_bcrypt") {
 		t.Errorf("a listing leaks account hashes: %s", all.String())
 	}
-	if _, err := e.as(token).SpaceAdd(ctx, api.AdminSpaceRequest{Name: "delta"}); err != nil {
+	if _, err := e.as(token).VaultAdd(ctx, api.AdminVaultRequest{Name: "delta"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.as(token).UserAdd(ctx, api.AdminUserRequest{Name: "admin"}); err != nil {
@@ -524,7 +524,7 @@ func TestAdminAccountSecretsStayOutOfLogsAuditAndCommitMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2 := e.login(t, "admin", goodPassword)
-	if _, err := e.as(s2.Token).SpaceAdd(ctx, api.AdminSpaceRequest{Name: "delta"}); err != nil {
+	if _, err := e.as(s2.Token).VaultAdd(ctx, api.AdminVaultRequest{Name: "delta"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := e.as(s2.Token).Audit(ctx, 0)

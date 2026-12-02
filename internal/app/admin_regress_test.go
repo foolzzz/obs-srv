@@ -11,27 +11,27 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// A legacy caller (callers:) is bound to the space "default" only. Adding a
-// space through the admin interface must not silently grant it access, and the
+// A legacy caller (callers:) is bound to the vault "default" only. Adding a
+// vault through the admin interface must not silently grant it access, and the
 // admin interface cannot unbind a legacy caller.
-func TestSpaceAddDoesNotGrantLegacyCallers(t *testing.T) {
+func TestVaultAddDoesNotGrantLegacyCallers(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	if _, err := e.admin.SpaceAdd(ctx, api.AdminSpaceRequest{Name: "private", Description: "only for bob"}); err != nil {
+	if _, err := e.admin.VaultAdd(ctx, api.AdminVaultRequest{Name: "private", Description: "only for bob"}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.client(tok("legacy"), "private").Status(ctx)
 	wantCode(t, err, api.CodeForbidden)
 	if _, err := e.client(tok("legacy"), "default").Status(ctx); err != nil {
-		t.Errorf("a legacy caller must keep its default space: %v", err)
+		t.Errorf("a legacy caller must keep its default vault: %v", err)
 	}
 	keys, err := e.admin.Keys(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, k := range keys.Keys {
-		if k.Legacy && len(k.Spaces) != 1 {
-			t.Errorf("legacy key %s is bound to %v", k.Name, k.Spaces)
+		if k.Legacy && len(k.Vaults) != 1 {
+			t.Errorf("legacy key %s is bound to %v", k.Name, k.Vaults)
 		}
 	}
 }
@@ -42,7 +42,7 @@ func TestSpaceAddDoesNotGrantLegacyCallers(t *testing.T) {
 func TestRequestsWithoutCredentialDoNotLockOutAdmin(t *testing.T) {
 	e := startAdmin(t)
 	for i := 0; i < 10; i++ {
-		resp, err := http.Get(e.adminBase + api.PathAdminSpaces)
+		resp, err := http.Get(e.adminBase + api.PathAdminVaults)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,18 +51,18 @@ func TestRequestsWithoutCredentialDoNotLockOutAdmin(t *testing.T) {
 			t.Fatalf("status %d, want 401", resp.StatusCode)
 		}
 	}
-	if _, err := e.admin.Spaces(context.Background()); err != nil {
+	if _, err := e.admin.Vaults(context.Background()); err != nil {
 		t.Fatalf("the admin was locked out by credential-less requests: %v", err)
 	}
 	// A wrong key still counts, and is the only thing that gets 429; the real
 	// admin key keeps working while the address is blocked.
 	bad := &api.AdminClient{BaseURL: e.adminBase, Token: "obs_wrong"}
 	for i := 0; i < 3; i++ {
-		_, _ = bad.Spaces(context.Background())
+		_, _ = bad.Vaults(context.Background())
 	}
-	_, err := bad.Spaces(context.Background())
+	_, err := bad.Vaults(context.Background())
 	wantCode(t, err, api.CodeRateLimited)
-	if _, err := e.admin.Spaces(context.Background()); err != nil {
+	if _, err := e.admin.Vaults(context.Background()); err != nil {
 		t.Fatalf("the admin key was refused from a blocked address: %v", err)
 	}
 }
@@ -74,7 +74,7 @@ func TestAdminListenerMustBeBoundToLoopback(t *testing.T) {
 	if err != nil {
 		t.Skipf("cannot listen on all interfaces: %v", err)
 	}
-	cfg := &config.Config{VaultDir: t.TempDir(), ScanInterval: time.Second, ExternalQuiet: time.Second}
+	cfg := &config.Config{DataDir: t.TempDir(), ScanInterval: time.Second, ExternalQuiet: time.Second}
 	raw := []byte("callers:\n  - {name: a, token_sha256: " + hashA + "}\n")
 	cfg, err = cfg.Parse(raw)
 	if err != nil {

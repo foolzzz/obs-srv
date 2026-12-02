@@ -12,7 +12,7 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// Exit codes. 2 also covers space_required (pass --space). 3 tells agents to re-read the file and retry.
+// Exit codes. 2 also covers vault_required (pass --vault). 3 tells agents to re-read the file and retry.
 const (
 	exitOK       = 0
 	exitError    = 1
@@ -32,20 +32,20 @@ func usageErrorf(format string, args ...any) error {
 
 // globalFlags are accepted before and after the subcommand name.
 type globalFlags struct {
-	vault  string
-	json   bool
-	url    string
-	apiKey string
-	space  string
+	profile string
+	json    bool
+	url     string
+	apiKey  string
+	vault   string
 }
 
 func (g *globalFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&g.vault, "vault", g.vault, "vault name from the config file")
+	fs.StringVar(&g.profile, "profile", g.profile, "profile name from the config file")
 	fs.BoolVar(&g.json, "json", g.json, "print the raw JSON response")
 	fs.StringVar(&g.url, "url", g.url, "server URL (overrides OBS_URL)")
 	fs.StringVar(&g.apiKey, "api-key", g.apiKey, "API key (discouraged: visible in process lists; prefer OBS_API_KEY or the config file)")
 	fs.StringVar(&g.apiKey, "token", g.apiKey, "") // hidden alias of --api-key
-	fs.StringVar(&g.space, "space", g.space, "space to work on (overrides OBS_SPACE)")
+	fs.StringVar(&g.vault, "vault", g.vault, "vault to work on (overrides OBS_VAULT)")
 }
 
 // stringList is a repeatable string flag.
@@ -126,7 +126,7 @@ func run(ctx context.Context, e *env, args []string) int {
 		if err != nil {
 			return e.fail(err)
 		}
-		rc.client = &api.Client{BaseURL: conn.URL, Token: conn.APIKey, Space: conn.Space}
+		rc.client = &api.Client{BaseURL: conn.URL, Token: conn.APIKey, Vault: conn.Vault}
 	}
 	if err := do(ctx, rc, pos); err != nil {
 		var ue *usageError
@@ -187,14 +187,14 @@ func (e *env) fail(err error) int {
 	var ae *api.Error
 	if errors.As(err, &ae) {
 		fmt.Fprintf(e.stderr, "error: %s: %s\n", ae.Code, ae.Message)
-		if ae.Details != nil && ae.Code != api.CodeSpaceRequired {
+		if ae.Details != nil && ae.Code != api.CodeVaultRequired {
 			if b, merr := json.Marshal(ae.Details); merr == nil {
 				fmt.Fprintf(e.stderr, "details: %s\n", b)
 			}
 		}
 		switch ae.Code {
-		case api.CodeSpaceRequired:
-			printSpaceHint(e.stderr, ae)
+		case api.CodeVaultRequired:
+			printVaultHint(e.stderr, ae)
 			return exitUsage
 		case api.CodeConflict:
 			return exitConflict

@@ -19,7 +19,7 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// adminKeyFileName starts with a dot: a profile (vault) entry is named from a
+// adminKeyFileName starts with a dot: a profile entry is named from a
 // letter or digit, so no entry can ever own this file.
 const adminKeyFileName = ".admin.key"
 
@@ -210,7 +210,7 @@ func (e *env) adminLogin(ctx context.Context, o adminLoginOpts) error {
 
 	keyPath := filepath.Join(e.configDir(), adminKeyFileName)
 	if clash := e.profileUsingFile(keyPath); clash != "" {
-		return usageErrorf("the vault %q already uses %s as its key file; logging in would overwrite that key (nothing was saved)", clash, keyPath)
+		return usageErrorf("the profile %q already uses %s as its key file; logging in would overwrite that key (nothing was saved)", clash, keyPath)
 	}
 	doc["admin"] = map[string]any{"url": adminURL, "api_key_file": keyPath}
 	cfgBytes, err := yaml.Marshal(doc)
@@ -484,17 +484,17 @@ func setupAdminWhoami(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 // download is complete, so an interrupted run leaves no half file.
 func setupAdminBackup(archive bool) func(*flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 	return func(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
-		space := fs.String("space", "", "space to back up")
-		out := fs.String("o", "", "output file (default obs-srv-<space>-YYYY-MM-DD.bundle or .tar.gz in the current directory; - for stdout)")
+		vault := fs.String("vault", "", "vault to back up")
+		out := fs.String("o", "", "output file (default obs-srv-<vault>-YYYY-MM-DD.bundle or .tar.gz in the current directory; - for stdout)")
 		fs.StringVar(out, "output", "", "same as -o")
 		return func(ctx context.Context, c *adminCtx, args []string) error {
 			if err := needArgs(args, 0, 0, "no positional arguments"); err != nil {
 				return err
 			}
-			if *space == "" {
-				return usageErrorf("--space is required")
+			if *vault == "" {
+				return usageErrorf("--vault is required")
 			}
-			if err := checkSpace(*space, "--space"); err != nil {
+			if err := checkVault(*vault, "--vault"); err != nil {
 				return err
 			}
 			ext, what := ".bundle", "git bundle"
@@ -503,7 +503,7 @@ func setupAdminBackup(archive bool) func(*flag.FlagSet) func(context.Context, *a
 			}
 			dst := *out
 			if dst == "" {
-				dst = fmt.Sprintf("obs-srv-%s-%s%s", *space, time.Now().Format(time.DateOnly), ext)
+				dst = fmt.Sprintf("obs-srv-%s-%s%s", *vault, time.Now().Format(time.DateOnly), ext)
 			}
 			fetch := c.client.Backup
 			if archive {
@@ -512,7 +512,7 @@ func setupAdminBackup(archive bool) func(*flag.FlagSet) func(context.Context, *a
 			var n int64
 			if dst == "-" {
 				var err error
-				if n, err = fetch(ctx, *space, c.out); err != nil {
+				if n, err = fetch(ctx, *vault, c.out); err != nil {
 					return err
 				}
 			} else {
@@ -521,7 +521,7 @@ func setupAdminBackup(archive bool) func(*flag.FlagSet) func(context.Context, *a
 					return fmt.Errorf("create %s: %w", dst, err)
 				}
 				defer os.Remove(tmp.Name())
-				n, err = fetch(ctx, *space, tmp)
+				n, err = fetch(ctx, *vault, tmp)
 				if cerr := tmp.Close(); err == nil {
 					err = cerr
 				}
@@ -535,15 +535,15 @@ func setupAdminBackup(archive bool) func(*flag.FlagSet) func(context.Context, *a
 					return fmt.Errorf("write %s: %w", dst, err)
 				}
 			}
-			hint := fmt.Sprintf("restore: git clone %s <dir> && obs-cli admin import --space %s --force <dir>", dst, *space)
+			hint := fmt.Sprintf("restore: git clone %s <dir> && obs-cli admin import --vault %s --force <dir>", dst, *vault)
 			if archive {
-				hint = fmt.Sprintf("restore: mkdir <dir> && tar -C <dir> -xzf %s && obs-cli admin import --space %s --force <dir>", dst, *space)
+				hint = fmt.Sprintf("restore: mkdir <dir> && tar -C <dir> -xzf %s && obs-cli admin import --vault %s --force <dir>", dst, *vault)
 			}
 			log := c.out
 			if dst == "-" {
 				log = c.env.stderr
 			}
-			fmt.Fprintf(log, "wrote %s (%s of space %s, %d bytes)\n%s\n", dst, what, *space, n, hint)
+			fmt.Fprintf(log, "wrote %s (%s of vault %s, %d bytes)\n%s\n", dst, what, *vault, n, hint)
 			return nil
 		}
 	}
@@ -567,16 +567,16 @@ func humanBytes(n int64) string {
 // upload fails early on anything the server would refuse (links, special
 // files), so nothing is sent for a directory that cannot be imported.
 func setupAdminImport(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
-	space := fs.String("space", "", "space to import into (it must exist)")
-	force := fs.Bool("force", false, "replace a space that has content; the old content is kept next to it on the server")
+	vault := fs.String("vault", "", "vault to import into (it must exist)")
+	force := fs.Bool("force", false, "replace a vault that has content; the old content is kept next to it on the server")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
 		if err := needArgs(args, 1, 1, "a directory"); err != nil {
 			return err
 		}
-		if *space == "" {
-			return usageErrorf("--space is required")
+		if *vault == "" {
+			return usageErrorf("--vault is required")
 		}
-		if err := checkSpace(*space, "--space"); err != nil {
+		if err := checkVault(*vault, "--vault"); err != nil {
 			return err
 		}
 		dir := args[0]
@@ -587,10 +587,10 @@ func setupAdminImport(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(c.env.stderr, "uploading %d files (%s) from %s to space %s\n", files, humanBytes(size), dir, *space)
+		fmt.Fprintf(c.env.stderr, "uploading %d files (%s) from %s to vault %s\n", files, humanBytes(size), dir, *vault)
 		pr, pw := io.Pipe()
 		go func() { pw.CloseWithError(writeTarGz(ctx, dir, pw)) }()
-		resp, err := c.client.Import(ctx, *space, *force, pr)
+		resp, err := c.client.Import(ctx, *vault, *force, pr)
 		pr.CloseWithError(errors.New("upload finished"))
 		if err != nil {
 			return err
@@ -598,9 +598,9 @@ func setupAdminImport(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 		if c.json {
 			return printJSON(c.out, resp)
 		}
-		fmt.Fprintf(c.out, "imported %d files (%s) into space %s\n", resp.Files, humanBytes(resp.Bytes), resp.Space)
+		fmt.Fprintf(c.out, "imported %d files (%s) into vault %s\n", resp.Files, humanBytes(resp.Bytes), resp.Vault)
 		if resp.Replaced != "" {
-			fmt.Fprintf(c.out, "the previous content of the space was kept on the server in %s; delete it when you no longer need it\n", resp.Replaced)
+			fmt.Fprintf(c.out, "the previous content of the vault was kept on the server in %s; delete it when you no longer need it\n", resp.Replaced)
 		}
 		return nil
 	}
@@ -685,7 +685,7 @@ func writeTarGz(ctx context.Context, dir string, w io.Writer) error {
 	return gz.Close()
 }
 
-// profileUsingFile names a vault entry whose key file is the same file as
+// profileUsingFile names a profile entry whose key file is the same file as
 // path (compared with os.SameFile, so links and case-insensitive names count),
 // or "" if there is none.
 func (e *env) profileUsingFile(path string) string {
@@ -697,7 +697,7 @@ func (e *env) profileUsingFile(path string) string {
 	if err != nil {
 		return ""
 	}
-	for name, v := range cfg.Vaults {
+	for name, v := range cfg.Profiles {
 		for _, f := range []string{v.APIKeyFile, v.TokenFile} {
 			if f == "" {
 				continue

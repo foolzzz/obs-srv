@@ -3,9 +3,9 @@
 // writes files atomically, commits git-tracked changes with the caller as
 // author, and commits out-of-band ("external") edits after a quiet period.
 //
-// Zone write policies are enforced by the service layer before Apply is
-// called; the store only uses zones to decide git tracking, commit prefixes
-// and to never touch WriteDeny zones when rewriting links.
+// Space write policies are enforced by the service layer before Apply is
+// called; the store only uses spaces to decide git tracking, commit prefixes
+// and to never touch WriteDeny spaces when rewriting links.
 package store
 
 import (
@@ -25,7 +25,7 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 )
 
 const defaultMaxFileBytes = 4 << 20
@@ -42,11 +42,11 @@ type Options struct {
 // Store applies writes. It is safe for concurrent use: writes are serialized
 // by an in-process mutex plus an flock on <root>/.git/obs-srv.lock.
 type Store struct {
-	root  string
-	zones *zone.Set
-	git   *gitx.Git
-	snap  func() *index.Snapshot
-	opts  Options
+	root   string
+	spaces *space.Set
+	git    *gitx.Git
+	snap   func() *index.Snapshot
+	opts   Options
 
 	mu   sync.Mutex
 	seen map[string]time.Time // dirty path -> first time CommitExternal saw it
@@ -61,14 +61,14 @@ type Store struct {
 
 // New creates a store. snap returns the current index snapshot (used for
 // backlinks when moving files and for case-insensitive path lookup).
-func New(root string, zones *zone.Set, git *gitx.Git, snap func() *index.Snapshot, opts Options) *Store {
+func New(root string, spaces *space.Set, git *gitx.Git, snap func() *index.Snapshot, opts Options) *Store {
 	if opts.MaxFileBytes <= 0 {
 		opts.MaxFileBytes = defaultMaxFileBytes
 	}
 	if opts.ExternalAuthor == "" {
 		opts.ExternalAuthor = "external"
 	}
-	return &Store{root: root, zones: zones, git: git, snap: snap, opts: opts, seen: map[string]time.Time{}, clean: map[string]fileStat{}}
+	return &Store{root: root, spaces: spaces, git: git, snap: snap, opts: opts, seen: map[string]time.Time{}, clean: map[string]fileStat{}}
 }
 
 func (s *Store) snapshot() *index.Snapshot {
@@ -83,13 +83,13 @@ func (s *Store) snapshot() *index.Snapshot {
 func (s *Store) abs(rel string) string { return filepath.Join(s.root, filepath.FromSlash(rel)) }
 
 // Init prepares root: creates it if missing; `git init` if it is not a repo
-// (committing any existing tracked-zone files as "obs-srv: initial import");
+// (committing any existing tracked-space files as "obs-srv: initial import");
 // never rewrites an existing repo.
 func (s *Store) Init(ctx context.Context) error {
 	if err := os.MkdirAll(s.root, 0o755); err != nil {
 		return fmt.Errorf("create vault root: %w", err)
 	}
-	// A directory inside another repository (a space under a legacy vault) is
+	// A directory inside another repository (a vault inside a legacy single-vault repo) is
 	// not a repo of its own: git would put every write in the outer one.
 	ok, err := s.git.IsRoot(ctx)
 	if err != nil {
@@ -102,11 +102,11 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.git.Run(ctx, "init", "-q", "-b", "main"); err != nil {
 		return err
 	}
-	// A fresh repository gets a .gitignore for untracked zones and editor or
+	// A fresh repository gets a .gitignore for untracked spaces and editor or
 	// OS state, unless the directory already has one.
 	if _, err := os.Lstat(s.abs(".gitignore")); errors.Is(err, fs.ErrNotExist) {
 		ignore := []string{".DS_Store", ".trash/", ".obsidian/workspace*.json"}
-		for _, z := range s.zones.All() {
+		for _, z := range s.spaces.All() {
 			if !z.Git && z.Prefix != "" {
 				ignore = append(ignore, "/"+z.Prefix)
 			}
@@ -119,7 +119,7 @@ func (s *Store) Init(ctx context.Context) error {
 	}
 	// Import exactly what git would report as untracked (it honours
 	// .gitignore and includes hidden directories such as .obsidian/), limited
-	// to git-tracked zones. This is the same view CommitExternal uses, so the
+	// to git-tracked spaces. This is the same view CommitExternal uses, so the
 	// first scan does not find leftovers to commit as external changes.
 	entries, err := s.git.StatusLocked(ctx, nil)
 	if err != nil {
@@ -127,7 +127,7 @@ func (s *Store) Init(ctx context.Context) error {
 	}
 	var paths []string
 	for _, e := range entries {
-		if s.zones.Of(e.Path).Git {
+		if s.spaces.Of(e.Path).Git {
 			paths = append(paths, e.Path)
 		}
 	}
@@ -196,7 +196,7 @@ func (s *Store) lock(ctx context.Context) (func(), error) {
 	}, nil
 }
 
-// dirtyTracked returns the git-tracked-zone paths that are dirty in the work
+// dirtyTracked returns the git-tracked-space paths that are dirty in the work
 // tree (renames contribute both names). With a non-nil paths only those paths
 // are examined. The caller holds the write lock, so git may refresh the index.
 func (s *Store) dirtyTracked(ctx context.Context, paths []string) ([]string, error) {
@@ -207,7 +207,7 @@ func (s *Store) dirtyTracked(ctx context.Context, paths []string) ([]string, err
 	seen := map[string]bool{}
 	var out []string
 	add := func(p string) {
-		if p != "" && !seen[p] && s.zones.Of(p).Git {
+		if p != "" && !seen[p] && s.spaces.Of(p).Git {
 			seen[p] = true
 			out = append(out, p)
 		}

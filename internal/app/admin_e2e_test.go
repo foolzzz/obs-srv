@@ -92,7 +92,7 @@ func startAdminConfig(t *testing.T, listenAddr string, allowPublished bool, conf
 	}
 	e.metricsBase = "http://" + mln.Addr().String()
 	base := &config.Config{
-		VaultDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), AdminAllowPublished: allowPublished, ConfigFile: e.cfgPath,
+		DataDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), AdminAllowPublished: allowPublished, ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
 		ImportMaxBytes: 1 << 20, ImportMaxFiles: 50,
 	}
@@ -134,8 +134,8 @@ func startAdminConfig(t *testing.T, listenAddr string, allowPublished bool, conf
 	return e
 }
 
-func (e *adminEnv) client(token, space string) *api.Client {
-	return &api.Client{BaseURL: e.base, Token: token, Space: space}
+func (e *adminEnv) client(token, vault string) *api.Client {
+	return &api.Client{BaseURL: e.base, Token: token, Vault: vault}
 }
 
 func (e *adminEnv) file(t *testing.T) []byte {
@@ -168,7 +168,7 @@ func wantCode(t *testing.T, err error, code api.ErrorCode) {
 func TestAdminListenMustBeLoopback(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:8081", ":8081", "10.1.2.3:8081", "[::]:8081", "example.com:8081", "8081"} {
 		t.Run(addr, func(t *testing.T) {
-			cfg := &config.Config{VaultDir: t.TempDir(), AdminListen: addr, ScanInterval: time.Second, ExternalQuiet: time.Second}
+			cfg := &config.Config{DataDir: t.TempDir(), AdminListen: addr, ScanInterval: time.Second, ExternalQuiet: time.Second}
 			err := Run(context.Background(), cfg, "e2e")
 			if err == nil || !strings.Contains(err.Error(), "OBS_ADMIN_LISTEN") {
 				t.Fatalf("Run err = %v, want a refusal naming OBS_ADMIN_LISTEN", err)
@@ -181,10 +181,10 @@ func TestAdminCredentialsAreSeparate(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
 
-	// Normal keys are refused on the admin listener, whatever their spaces.
+	// Normal keys are refused on the admin listener, whatever their vaults.
 	// (Two failures only: a third within a minute would trip the rate limit.)
 	for _, k := range []string{"both", "legacy"} {
-		_, err := (&api.AdminClient{BaseURL: e.adminBase, Token: tok(k)}).Spaces(ctx)
+		_, err := (&api.AdminClient{BaseURL: e.adminBase, Token: tok(k)}).Vaults(ctx)
 		wantCode(t, err, api.CodeUnauthorized)
 	}
 	// An admin key is an unknown key on the main listener.
@@ -199,11 +199,11 @@ func TestAdminCredentialsAreSeparate(t *testing.T) {
 		}
 	}
 	// The admin key works on the admin listener.
-	if _, err := e.admin.Spaces(ctx); err != nil {
+	if _, err := e.admin.Vaults(ctx); err != nil {
 		t.Fatalf("admin key refused: %v", err)
 	}
 	// The admin API has no way to read the main API's endpoints and vice versa.
-	resp, err := http.Get(e.base + api.PathAdminSpaces)
+	resp, err := http.Get(e.base + api.PathAdminVaults)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAdminKeyExpiry(t *testing.T) {
 	if err := reloadNow(t, e); err != nil {
 		t.Fatal(err)
 	}
-	_, err := (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_stale"}).Spaces(context.Background())
+	_, err := (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_stale"}).Vaults(context.Background())
 	wantCode(t, err, api.CodeUnauthorized)
 }
 
@@ -232,7 +232,7 @@ func TestAdminKeyExpiry(t *testing.T) {
 func reloadNow(t *testing.T, e *adminEnv) error {
 	t.Helper()
 	// A description update to the same value reloads the file as a side effect.
-	_, err := e.admin.SpaceUpdate(context.Background(), api.AdminSpaceRequest{Name: "alpha", Description: "Alpha notes"})
+	_, err := e.admin.VaultUpdate(context.Background(), api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"})
 	return err
 }
 
@@ -242,7 +242,7 @@ func reloadNow(t *testing.T, e *adminEnv) error {
 func TestAdminDoesNotCheckHostOrOrigin(t *testing.T) {
 	e := startAdmin(t)
 	get := func(host, origin, key string) int {
-		req, _ := http.NewRequest("GET", e.adminBase+api.PathAdminSpaces, nil)
+		req, _ := http.NewRequest("GET", e.adminBase+api.PathAdminVaults, nil)
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
@@ -277,23 +277,23 @@ func TestAdminAuthRateLimit(t *testing.T) {
 	ctx := context.Background()
 	bad := &api.AdminClient{BaseURL: e.adminBase, Token: "obs_wrong"}
 	for i := 1; i <= 2; i++ {
-		_, err := bad.Spaces(ctx)
+		_, err := bad.Vaults(ctx)
 		wantCode(t, err, api.CodeUnauthorized)
 	}
-	_, err := bad.Spaces(ctx) // third failure within a minute: blocked
+	_, err := bad.Vaults(ctx) // third failure within a minute: blocked
 	wantCode(t, err, api.CodeRateLimited)
 	// While the address is blocked, wrong keys get 429 ...
-	_, err = bad.Spaces(ctx)
+	_, err = bad.Vaults(ctx)
 	wantCode(t, err, api.CodeRateLimited)
 	// ... a valid admin key always gets in ...
-	if _, err := e.admin.Spaces(ctx); err != nil {
+	if _, err := e.admin.Vaults(ctx); err != nil {
 		t.Fatalf("a valid admin key was refused from a blocked address: %v", err)
 	}
 	if _, err := e.admin.Whoami(ctx); err != nil {
 		t.Fatalf("whoami from a blocked address: %v", err)
 	}
 	// ... and a request without any credential is a plain 401, not 429.
-	resp, err := http.Get(e.adminBase + api.PathAdminSpaces)
+	resp, err := http.Get(e.adminBase + api.PathAdminVaults)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestAdminAuthRateLimit(t *testing.T) {
 	if !strings.Contains(m, "obs_admin_auth_failures_total 5") {
 		t.Errorf("metrics lack 5 admin auth failures:\n%s", grepLines(m, "obs_admin"))
 	}
-	if !strings.Contains(m, `obs_admin_requests_total{op="space.list",result="rate_limited"}`) {
+	if !strings.Contains(m, `obs_admin_requests_total{op="vault.list",result="rate_limited"}`) {
 		t.Errorf("metrics lack rate_limited requests:\n%s", grepLines(m, "obs_admin"))
 	}
 }
@@ -326,11 +326,11 @@ func TestAdminChangesAreLive(t *testing.T) {
 	ctx := context.Background()
 	a := e.admin
 
-	// user add -> key add: usable at once, only on its spaces.
+	// user add -> key add: usable at once, only on its vaults.
 	if _, err := a.UserAdd(ctx, api.AdminUserRequest{Name: "carol"}); err != nil {
 		t.Fatal(err)
 	}
-	k, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "carol", Name: "k1", Spaces: []string{"alpha"}})
+	k, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "carol", Name: "k1", Vaults: []string{"alpha"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestAdminChangesAreLive(t *testing.T) {
 		t.Fatalf("token %q has the wrong shape", k.Token)
 	}
 	who, err := e.client(k.Token, "").Whoami(ctx)
-	if err != nil || who.User != "carol" || who.Key != "k1" || len(who.Spaces) != 1 || who.Spaces[0].Name != "alpha" {
+	if err != nil || who.User != "carol" || who.Key != "k1" || len(who.Vaults) != 1 || who.Vaults[0].Name != "alpha" {
 		t.Fatalf("whoami = %+v err=%v", who, err)
 	}
 	writeNote(t, e.client(k.Token, ""), "codex-mem/topic/carol.md", "# Carol\n\nnarwhal\n")
@@ -346,22 +346,22 @@ func TestAdminChangesAreLive(t *testing.T) {
 	wantCode(t, err, api.CodeForbidden)
 
 	// bind / unbind.
-	if _, err := a.KeyBind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Space: "beta"}); err != nil {
+	if _, err := a.KeyBind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Vault: "beta"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.client(k.Token, "beta").Status(ctx); err != nil {
 		t.Fatalf("after bind: %v", err)
 	}
-	_, err = a.KeyBind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Space: "beta"})
+	_, err = a.KeyBind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Vault: "beta"})
 	wantCode(t, err, api.CodeConflict)
-	if _, err := a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Space: "beta"}); err != nil {
+	if _, err := a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Vault: "beta"}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = e.client(k.Token, "beta").Status(ctx)
 	wantCode(t, err, api.CodeForbidden)
-	_, err = a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Space: "alpha"})
-	wantCode(t, err, api.CodeBadRequest) // would leave the key with no space
-	_, err = a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Space: "beta"})
+	_, err = a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Vault: "alpha"})
+	wantCode(t, err, api.CodeBadRequest) // would leave the key with no vault
+	_, err = a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "carol", Name: "k1", Vault: "beta"})
 	wantCode(t, err, api.CodeNotFound)
 
 	// user disable -> its keys 401; enable -> back.
@@ -397,18 +397,18 @@ func TestAdminChangesAreLive(t *testing.T) {
 	_, err = a.KeyRevoke(ctx, api.AdminKeyRevokeRequest{User: "carol", Name: "k1"})
 	wantCode(t, err, api.CodeNotFound)
 
-	// space add -> readable and writable by a bound key; update shows in whoami.
-	sp, err := a.SpaceAdd(ctx, api.AdminSpaceRequest{Name: "gamma", Description: "Gamma notes"})
+	// vault add -> readable and writable by a bound key; update shows in whoami.
+	sp, err := a.VaultAdd(ctx, api.AdminVaultRequest{Name: "gamma", Description: "Gamma notes"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sp.Dir != filepath.Join(e.root, "gamma") {
-		t.Errorf("space dir = %s", sp.Dir)
+		t.Errorf("vault dir = %s", sp.Dir)
 	}
 	if st, err := os.Stat(sp.Dir); err != nil || !st.IsDir() {
-		t.Fatalf("space dir not created: %v", err)
+		t.Fatalf("vault dir not created: %v", err)
 	}
-	k2, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "carol", Name: "k2", Spaces: []string{"gamma", "alpha"}, Expires: time.Now().UTC().AddDate(1, 0, 0).Format("2006-01-02")})
+	k2, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "carol", Name: "k2", Vaults: []string{"gamma", "alpha"}, Expires: time.Now().UTC().AddDate(1, 0, 0).Format("2006-01-02")})
 	if err != nil || k2.Expires == nil {
 		t.Fatalf("key add: %+v %v", k2, err)
 	}
@@ -416,16 +416,16 @@ func TestAdminChangesAreLive(t *testing.T) {
 	if r, err := e.client(k2.Token, "gamma").Search(context.Background(), api.SearchRequest{Query: "okapi"}); err != nil || len(r.Hits) != 1 {
 		t.Fatalf("search in gamma: %+v %v", r, err)
 	}
-	if _, err := a.SpaceUpdate(ctx, api.AdminSpaceRequest{Name: "gamma", Description: "Gamma, renamed"}); err != nil {
+	if _, err := a.VaultUpdate(ctx, api.AdminVaultRequest{Name: "gamma", Description: "Gamma, renamed"}); err != nil {
 		t.Fatal(err)
 	}
 	who, _ = e.client(k2.Token, "").Whoami(ctx)
-	if len(who.Spaces) != 2 || who.Spaces[0].Name != "alpha" || who.Spaces[1].Description != "Gamma, renamed" {
+	if len(who.Vaults) != 2 || who.Vaults[0].Name != "alpha" || who.Vaults[1].Description != "Gamma, renamed" {
 		t.Errorf("whoami = %+v", who)
 	}
 
-	// space remove: refused while a key is bound, unless force.
-	_, err = a.SpaceRemove(ctx, api.AdminSpaceRemoveRequest{Name: "gamma"})
+	// vault remove: refused while a key is bound, unless force.
+	_, err = a.VaultRemove(ctx, api.AdminVaultRemoveRequest{Name: "gamma"})
 	wantCode(t, err, api.CodeConflict)
 	if !strings.Contains(err.Error(), "carol/k2") {
 		t.Errorf("error does not name the bound key: %v", err)
@@ -433,26 +433,26 @@ func TestAdminChangesAreLive(t *testing.T) {
 	if _, err := e.client(k2.Token, "gamma").Status(ctx); err != nil {
 		t.Fatalf("a refused remove must change nothing: %v", err)
 	}
-	rm, err := a.SpaceRemove(ctx, api.AdminSpaceRemoveRequest{Name: "gamma", Force: true})
+	rm, err := a.VaultRemove(ctx, api.AdminVaultRemoveRequest{Name: "gamma", Force: true})
 	if err != nil || len(rm.Unbound) != 1 || rm.Unbound[0] != "carol/k2" {
 		t.Fatalf("force remove = %+v %v", rm, err)
 	}
 	_, err = e.client(k2.Token, "gamma").Status(ctx)
 	wantCode(t, err, api.CodeForbidden)
 	if _, err := os.Stat(filepath.Join(e.root, "gamma", "codex-mem", "topic", "g.md")); err != nil {
-		t.Errorf("data of a removed space must stay on disk: %v", err)
+		t.Errorf("data of a removed vault must stay on disk: %v", err)
 	}
 	if _, err := e.client(k2.Token, "alpha").Status(ctx); err != nil {
-		t.Errorf("force unbind must keep the key's other spaces: %v", err)
+		t.Errorf("force unbind must keep the key's other vaults: %v", err)
 	}
-	// The last space cannot be removed; unknown ones are not found.
-	_, err = a.SpaceRemove(ctx, api.AdminSpaceRemoveRequest{Name: "nope"})
+	// The last vault cannot be removed; unknown ones are not found.
+	_, err = a.VaultRemove(ctx, api.AdminVaultRemoveRequest{Name: "nope"})
 	wantCode(t, err, api.CodeNotFound)
 
 	// Listings.
-	spaces, _ := a.Spaces(ctx)
-	if got := len(spaces.Spaces); got != 3 {
-		t.Errorf("spaces = %+v", spaces)
+	vaults, _ := a.Vaults(ctx)
+	if got := len(vaults.Vaults); got != 3 {
+		t.Errorf("vaults = %+v", vaults)
 	}
 	users, _ := a.Users(ctx)
 	var legacy bool
@@ -466,7 +466,7 @@ func TestAdminChangesAreLive(t *testing.T) {
 	wantCode(t, err, api.CodeBadRequest)
 	_, err = a.UserDisable(ctx, api.AdminUserRequest{Name: "ghost"})
 	wantCode(t, err, api.CodeNotFound)
-	_, err = a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "ghost", Name: "x", Spaces: []string{"alpha"}})
+	_, err = a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "ghost", Name: "x", Vaults: []string{"alpha"}})
 	wantCode(t, err, api.CodeNotFound)
 }
 
@@ -486,7 +486,7 @@ func TestAdminCannotSeeOrChangeAdmins(t *testing.T) {
 
 	// No endpoint lists or names admin keys or their hashes.
 	var all strings.Builder
-	for _, path := range []string{api.PathAdminSpaces, api.PathAdminUsers, api.PathAdminKeys, api.PathAdminAudit} {
+	for _, path := range []string{api.PathAdminVaults, api.PathAdminUsers, api.PathAdminKeys, api.PathAdminAudit} {
 		req, _ := http.NewRequest("GET", e.adminBase+path, nil)
 		req.Header.Set("Authorization", "Bearer "+adminTok)
 		resp, err := http.DefaultClient.Do(req)
@@ -505,13 +505,13 @@ func TestAdminCannotSeeOrChangeAdmins(t *testing.T) {
 	if _, err := e.admin.UserAdd(ctx, api.AdminUserRequest{Name: "root"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.admin.KeyAdd(ctx, api.AdminKeyAddRequest{User: "root", Name: "root", Spaces: []string{"alpha"}}); err != nil {
+	if _, err := e.admin.KeyAdd(ctx, api.AdminKeyAddRequest{User: "root", Name: "root", Vaults: []string{"alpha"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.admin.KeyRevoke(ctx, api.AdminKeyRevokeRequest{User: "root", Name: "root"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.admin.SpaceAdd(ctx, api.AdminSpaceRequest{Name: "delta"}); err != nil {
+	if _, err := e.admin.VaultAdd(ctx, api.AdminVaultRequest{Name: "delta"}); err != nil {
 		t.Fatal(err)
 	}
 	if after := adminsSection(); after != before {
@@ -540,7 +540,7 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
 	a := e.admin
-	if _, err := a.SpaceUpdate(ctx, api.AdminSpaceRequest{Name: "alpha", Description: "Alpha notes"}); err != nil { // creates the history
+	if _, err := a.VaultUpdate(ctx, api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"}); err != nil { // creates the history
 		t.Fatal(err)
 	}
 	before := e.file(t)
@@ -551,20 +551,20 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 		call func() error
 		code api.ErrorCode
 	}{
-		{"key on unknown space", func() error {
-			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Spaces: []string{"nope"}})
+		{"key on unknown vault", func() error {
+			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Vaults: []string{"nope"}})
 			return err
 		}, api.CodeBadRequest},
 		{"duplicate key name", func() error {
-			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "both", Spaces: []string{"alpha"}})
+			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "both", Vaults: []string{"alpha"}})
 			return err
 		}, api.CodeConflict},
-		{"duplicate space", func() error {
-			_, err := a.SpaceAdd(ctx, api.AdminSpaceRequest{Name: "alpha"})
+		{"duplicate vault", func() error {
+			_, err := a.VaultAdd(ctx, api.AdminVaultRequest{Name: "alpha"})
 			return err
 		}, api.CodeConflict},
-		{"bad space name", func() error {
-			_, err := a.SpaceAdd(ctx, api.AdminSpaceRequest{Name: "Bad_Name"})
+		{"bad vault name", func() error {
+			_, err := a.VaultAdd(ctx, api.AdminVaultRequest{Name: "Bad_Name"})
 			return err
 		}, api.CodeBadRequest},
 		{"bad user name", func() error {
@@ -576,20 +576,20 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 			return err
 		}, api.CodeConflict},
 		{"expiry in the past", func() error {
-			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Spaces: []string{"alpha"}, Expires: "2020-01-01"})
+			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Vaults: []string{"alpha"}, Expires: "2020-01-01"})
 			return err
 		}, api.CodeBadRequest},
 		{"unparsable expiry", func() error {
-			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Spaces: []string{"alpha"}, Expires: "soon"})
+			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Vaults: []string{"alpha"}, Expires: "soon"})
 			return err
 		}, api.CodeBadRequest},
-		{"no spaces", func() error {
+		{"no vaults", func() error {
 			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x"})
 			return err
 		}, api.CodeBadRequest},
 		{"force remove would strand a key", func() error {
 			// onlyalpha is bound to alpha only.
-			_, err := a.SpaceRemove(ctx, api.AdminSpaceRemoveRequest{Name: "alpha", Force: true})
+			_, err := a.VaultRemove(ctx, api.AdminVaultRemoveRequest{Name: "alpha", Force: true})
 			return err
 		}, api.CodeBadRequest},
 	}
@@ -618,7 +618,7 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 		}
 	}
 	// Wrong method.
-	resp, err := http.Post(e.adminBase+api.PathAdminSpaces, "application/json", strings.NewReader("{}"))
+	resp, err := http.Post(e.adminBase+api.PathAdminVaults, "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,19 +637,19 @@ func TestAdminReloadFailureRestoresTheFile(t *testing.T) {
 	}
 	e := startAdmin(t)
 	ctx := context.Background()
-	if _, err := e.admin.SpaceUpdate(ctx, api.AdminSpaceRequest{Name: "alpha", Description: "Alpha notes"}); err != nil {
+	if _, err := e.admin.VaultUpdate(ctx, api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"}); err != nil {
 		t.Fatal(err)
 	}
 	before := e.file(t)
 	head := e.gitIn(t, "rev-parse", "HEAD")
-	// The server cannot create the new space's directory.
+	// The server cannot create the new vault's directory.
 	if err := os.Chmod(e.root, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(e.root, 0o755) })
-	_, err := e.admin.SpaceAdd(ctx, api.AdminSpaceRequest{Name: "epsilon", Description: "never"})
+	_, err := e.admin.VaultAdd(ctx, api.AdminVaultRequest{Name: "epsilon", Description: "never"})
 	if err == nil {
-		t.Fatal("space add succeeded although the directory cannot be created")
+		t.Fatal("vault add succeeded although the directory cannot be created")
 	}
 	wantCode(t, err, api.CodeInternal)
 	if !bytes.Equal(e.file(t), before) {
@@ -662,9 +662,9 @@ func TestAdminReloadFailureRestoresTheFile(t *testing.T) {
 	if _, err := e.client(tok("both"), "alpha").Status(ctx); err != nil {
 		t.Errorf("old config no longer served: %v", err)
 	}
-	spaces, _ := e.admin.Spaces(ctx)
-	if len(spaces.Spaces) != 3 {
-		t.Errorf("spaces = %+v", spaces)
+	vaults, _ := e.admin.Vaults(ctx)
+	if len(vaults.Vaults) != 3 {
+		t.Errorf("vaults = %+v", vaults)
 	}
 }
 
@@ -675,18 +675,18 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 	if _, err := a.UserAdd(ctx, api.AdminUserRequest{Name: "dave"}); err != nil {
 		t.Fatal(err)
 	}
-	k, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "dave", Name: "laptop", Spaces: []string{"alpha", "beta"}})
+	k, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "dave", Name: "laptop", Vaults: []string{"alpha", "beta"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "dave", Name: "laptop", Space: "beta"}); err != nil {
+	if _, err := a.KeyUnbind(ctx, api.AdminKeyBindRequest{User: "dave", Name: "laptop", Vault: "beta"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.KeyRevoke(ctx, api.AdminKeyRevokeRequest{User: "dave", Name: "laptop"}); err != nil {
 		t.Fatal(err)
 	}
 	// Failed attempts are not audited in history; they are only logged and counted.
-	_, _ = a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "dave", Name: "x", Spaces: []string{"nope"}})
+	_, _ = a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "dave", Name: "x", Vaults: []string{"nope"}})
 	_, _ = (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_wrong-token"}).Keys(ctx)
 
 	got, err := a.Audit(ctx, 0)
@@ -765,7 +765,7 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 func TestAdminKeyAddedLocallyIsLive(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	cfg, err := (&config.Config{VaultDir: e.root, ConfigFile: e.cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}).Parse(e.file(t))
+	cfg, err := (&config.Config{DataDir: e.root, ConfigFile: e.cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}).Parse(e.file(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,13 +777,13 @@ func TestAdminKeyAddedLocallyIsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Written behind the server's back: the poll (here: any reload) picks it up.
-	if _, err := (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_second"}).Spaces(ctx); err == nil {
+	if _, err := (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_second"}).Vaults(ctx); err == nil {
 		t.Fatal("key worked before the server saw the file")
 	}
 	if err := reloadNow(t, e); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_second"}).Spaces(ctx); err != nil {
+	if _, err := (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_second"}).Vaults(ctx); err != nil {
 		t.Fatalf("new admin key refused after reload: %v", err)
 	}
 }

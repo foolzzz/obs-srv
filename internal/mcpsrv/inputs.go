@@ -6,26 +6,26 @@ import "github.com/foolzzz/obs-srv/pkg/api"
 // directly) and add descriptions for the tool schemas.
 
 type searchInput struct {
-	Mode  string            `json:"mode,omitempty" jsonschema:"keyword (default) or obsidian (Obsidian search syntax with operators such as tag:, path:, line:, [prop:value], OR, -term)"`
-	Query string            `json:"query" jsonschema:"search terms separated by whitespace, or an Obsidian search query when mode is obsidian"`
-	Limit int               `json:"limit,omitempty" jsonschema:"max hits, default 10, max 200"`
-	Zones []string          `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means the default search zones"`
-	Tags  []string          `json:"tags,omitempty" jsonschema:"note must carry all of these tags"`
-	Where map[string]string `json:"where,omitempty" jsonschema:"frontmatter field must equal value (string compare)"`
+	Mode   string            `json:"mode,omitempty" jsonschema:"keyword (default) or obsidian (Obsidian search syntax with operators such as tag:, path:, line:, [prop:value], OR, -term)"`
+	Query  string            `json:"query" jsonschema:"search terms separated by whitespace, or an Obsidian search query when mode is obsidian"`
+	Limit  int               `json:"limit,omitempty" jsonschema:"max hits, default 10, max 200"`
+	Spaces []string          `json:"spaces,omitempty" jsonschema:"restrict to these spaces; empty means the default search spaces"`
+	Tags   []string          `json:"tags,omitempty" jsonschema:"note must carry all of these tags"`
+	Where  map[string]string `json:"where,omitempty" jsonschema:"frontmatter field must equal value (string compare)"`
 }
 
 type grepInput struct {
 	Pattern    string   `json:"pattern" jsonschema:"RE2 regular expression"`
 	IgnoreCase bool     `json:"ignore_case,omitempty" jsonschema:"case-insensitive match"`
-	Zones      []string `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means the default search zones"`
+	Spaces     []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces; empty means the default search spaces"`
 	PathGlob   string   `json:"path_glob,omitempty" jsonschema:"only files whose path matches this glob"`
 	Context    int      `json:"context,omitempty" jsonschema:"lines of context before and after, max 10"`
 	Limit      int      `json:"limit,omitempty" jsonschema:"max matches, default 200, max 2000"`
 }
 
 type lsInput struct {
-	Glob  string   `json:"glob,omitempty" jsonschema:"doublestar glob such as notes/**/*.md; empty lists everything"`
-	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
+	Glob   string   `json:"glob,omitempty" jsonschema:"doublestar glob such as notes/**/*.md; empty lists everything"`
+	Spaces []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces"`
 }
 
 type readInput struct {
@@ -45,8 +45,8 @@ type resolveInput struct {
 	From string `json:"from,omitempty" jsonschema:"source note the link is written in"`
 }
 
-type zonesInput struct {
-	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
+type spacesInput struct {
+	Spaces []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces"`
 }
 
 // Compile-time guarantees that the mirrored structs convert to the API types
@@ -58,14 +58,14 @@ var (
 	_ = api.ReadRequest(readInput{})
 	_ = api.LinksRequest(linksInput{})
 	_ = api.ResolveRequest(resolveInput{})
-	_ = api.TagsRequest(zonesInput{})
-	_ = api.LintRequest(zonesInput{})
+	_ = api.TagsRequest(spacesInput{})
+	_ = api.LintRequest(spacesInput{})
 )
 
 type applyInput struct {
 	Ops    []opInput       `json:"ops" jsonschema:"operations applied together as one commit"`
 	Reason string          `json:"reason" jsonschema:"one-line commit message describing the change"`
-	Flags  map[string]bool `json:"flags,omitempty" jsonschema:"policy flags, e.g. allow_mine=true to write the personal zone"`
+	Flags  map[string]bool `json:"flags,omitempty" jsonschema:"policy flags, e.g. allow_mine=true to write the personal space"`
 }
 
 type opInput struct {
@@ -99,26 +99,26 @@ type outlineInput struct {
 }
 
 type aliasesInput struct {
-	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means all"`
+	Spaces []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces; empty means all"`
 }
 
 type graphInput struct {
-	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones; empty means all"`
-	All   bool     `json:"all,omitempty" jsonschema:"include non-markdown files such as attachments"`
+	Spaces []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces; empty means all"`
+	All    bool     `json:"all,omitempty" jsonschema:"include non-markdown files such as attachments"`
 }
 
 type foldersInput struct {
 	Prefix string   `json:"prefix,omitempty" jsonschema:"only folders under this path"`
-	Zones  []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
+	Spaces []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces"`
 }
 
 type propertiesInput struct {
-	Zones []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
-	Name  string   `json:"name,omitempty" jsonschema:"also return every note's value of this property"`
+	Spaces []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces"`
+	Name   string   `json:"name,omitempty" jsonschema:"also return every note's value of this property"`
 }
 
 type tasksInput struct {
-	Zones    []string `json:"zones,omitempty" jsonschema:"restrict to these zones"`
+	Spaces   []string `json:"spaces,omitempty" jsonschema:"restrict to these spaces"`
 	PathGlob string   `json:"path_glob,omitempty" jsonschema:"only files whose path matches this glob"`
 	Status   string   `json:"status,omitempty" jsonschema:"todo, done, or empty for all"`
 	Limit    int      `json:"limit,omitempty" jsonschema:"max tasks, default 500, max 5000"`

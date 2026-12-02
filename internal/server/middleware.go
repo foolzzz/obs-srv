@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
-	"github.com/foolzzz/obs-srv/internal/spaces"
+	"github.com/foolzzz/obs-srv/internal/vaults"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -31,7 +31,7 @@ type reqInfo struct {
 	op     string
 	caller string // user name
 	key    string
-	rec    spaces.Recorder // the space the request ended up on
+	rec    vaults.Recorder // the vault the request ended up on
 }
 
 type infoKey struct{}
@@ -101,18 +101,18 @@ func (s *server) observe(next http.Handler) http.Handler {
 		info := &reqInfo{op: "unknown", caller: "-"}
 		sw := &statusWriter{ResponseWriter: w}
 		ctx := context.WithValue(r.Context(), infoKey{}, info)
-		next.ServeHTTP(sw, r.WithContext(spaces.WithRecorder(ctx, &info.rec)))
+		next.ServeHTTP(sw, r.WithContext(vaults.WithRecorder(ctx, &info.rec)))
 		if sw.status == 0 {
 			sw.status = http.StatusOK
 		}
 		dur := time.Since(start)
-		space := info.rec.Space()
-		if space == "" {
-			space = "-"
+		vault := info.rec.Vault()
+		if vault == "" {
+			vault = "-"
 		}
-		s.metrics.Request(info.op, info.caller, space, strconv.Itoa(sw.status), dur.Seconds())
+		s.metrics.Request(info.op, info.caller, vault, strconv.Itoa(sw.status), dur.Seconds())
 		s.log.Info("request",
-			"id", id, "user", info.caller, "key", info.key, "space", space, "op", info.op, "method", r.Method,
+			"id", id, "user", info.caller, "key", info.key, "vault", vault, "op", info.op, "method", r.Method,
 			"status", sw.status, "duration_ms", float64(dur.Microseconds())/1000, "remote", clientIP(r))
 	})
 }
@@ -207,7 +207,7 @@ func clientIP(r *http.Request) string {
 }
 
 // authenticate requires a valid bearer token and stores the key's identity and
-// the requested space (Obs-Space header) in the request context. Failures look
+// the requested vault (Obs-Vault header) in the request context. Failures look
 // the same to the client whatever the reason; they are rate limited per client
 // address, and the reason goes to the log and metrics only.
 func (s *server) authenticate(next http.Handler) http.Handler {
@@ -239,13 +239,13 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 		ctx := auth.WithPrincipal(auth.WithCaller(r.Context(), p.Caller()), p)
-		if r.URL.Path != api.PathWhoami { // whoami takes no space
-			name := r.Header.Get(api.HeaderSpace)
-			if name != "" && !api.ValidSpaceName(name) {
-				writeError(w, s.log, api.Errorf(api.CodeBadRequest, "invalid %s header", api.HeaderSpace), 0)
+		if r.URL.Path != api.PathWhoami { // whoami takes no vault
+			name := r.Header.Get(api.HeaderVault)
+			if name != "" && !api.ValidVaultName(name) {
+				writeError(w, s.log, api.Errorf(api.CodeBadRequest, "invalid %s header", api.HeaderVault), 0)
 				return
 			}
-			ctx = spaces.WithRequested(ctx, name)
+			ctx = vaults.WithRequested(ctx, name)
 		}
 		if i := infoFrom(r.Context()); i != nil {
 			i.caller, i.key = p.User, p.Key

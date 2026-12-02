@@ -8,9 +8,9 @@ import (
 )
 
 // SearchObsidian returns the notes matching an Obsidian-syntax query, sorted
-// by path. Zone, tag and where filters of the request apply on top; hits are
+// by path. Space, tag and where filters of the request apply on top; hits are
 // unranked (Score 0, MatchedTerms 0).
-func (s *Snapshot) SearchObsidian(q *osearch.Query, req api.SearchRequest, zones map[string]bool) api.SearchResponse {
+func (s *Snapshot) SearchObsidian(q *osearch.Query, req api.SearchRequest, spaces map[string]bool) api.SearchResponse {
 	resp := api.SearchResponse{Hits: []api.SearchHit{}}
 	if s == nil || q == nil {
 		return resp
@@ -19,7 +19,7 @@ func (s *Snapshot) SearchObsidian(q *osearch.Query, req api.SearchRequest, zones
 
 	var paths []string
 	for p, n := range s.Notes {
-		if n == nil || !inZones(n.Zone, zones) {
+		if n == nil || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		if len(reqTags) > 0 && !hasAllTags(n.Tags, reqTags) {

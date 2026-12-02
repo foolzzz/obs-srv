@@ -25,8 +25,8 @@ import (
 	"github.com/foolzzz/obs-srv/internal/metrics"
 	"github.com/foolzzz/obs-srv/internal/server"
 	"github.com/foolzzz/obs-srv/internal/service"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/internal/store"
-	"github.com/foolzzz/obs-srv/internal/zone"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -174,8 +174,8 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 				Config: cfg, Reload: func() error { return h.reload(true) },
 				Admins:       func() *auth.Registry { return h.admins.Load() },
 				Accounts:     func() []config.AdminAccount { return *h.accounts.Load() },
-				Space:        h.spaceData,
-				Import:       h.importSpace,
+				Vault:        h.vaultData,
+				Import:       h.importVault,
 				ImportLimits: admin.Limits{MaxBytes: cfg.ImportMaxBytes, MaxFiles: cfg.ImportMaxFiles},
 				Metrics:      m, Logger: log,
 			}),
@@ -200,7 +200,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		}()
 	}
 
-	// /metrics names spaces and users, so it has its own listener, off the
+	// /metrics names vaults and users, so it has its own listener, off the
 	// API port (loopback by default).
 	var metricsSrv *http.Server
 	if mln != nil {
@@ -216,7 +216,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		go func() { serveErr <- adminSrv.Serve(adminLn) }()
 		log.Info("admin listening", "addr", adminLn.Addr().String())
 	}
-	log.Info("listening", "addr", ln.Addr().String(), "read_only", cfg.ReadOnly, "version", version, "spaces", len(h.hub.State().Spaces))
+	log.Info("listening", "addr", ln.Addr().String(), "read_only", cfg.ReadOnly, "version", version, "vaults", len(h.hub.State().Vaults))
 
 	var runErr error
 	select {
@@ -263,12 +263,12 @@ func requireLoopback(ln net.Listener) error {
 	return fmt.Errorf("admin listener is bound to %s, which is not a loopback address; refusing to serve the admin interface there", ln.Addr())
 }
 
-// app is one space: its index, store and background loop state.
+// app is one vault: its index, store and background loop state.
 type app struct {
 	name    string
 	cfg     *config.Config // startup settings (scan interval, read-only, ...)
 	log     *slog.Logger
-	zones   *zone.Set
+	spaces  *space.Set
 	ix      *index.Index
 	store   *store.Store
 	metrics *metrics.Metrics
@@ -280,42 +280,42 @@ type app struct {
 	readyWindow time.Duration
 }
 
-// newSpace creates the vault directory if needed, initialises git, builds the
-// index and returns the space with the service that fronts it. The space is
+// newVault creates the vault directory if needed, initialises git, builds the
+// index and returns the vault with the service that fronts it. The vault is
 // ready to serve but its loop is not running yet.
-func newSpace(ctx context.Context, cfg *config.Config, spec config.SpaceSpec, version string, m *metrics.Metrics, log *slog.Logger) (*app, service.API, error) {
-	log = log.With("space", spec.Name)
-	zones, err := zone.NewSet(spec.Zones)
+func newVault(ctx context.Context, cfg *config.Config, spec config.VaultSpec, version string, m *metrics.Metrics, log *slog.Logger) (*app, service.API, error) {
+	log = log.With("vault", spec.Name)
+	spaces, err := space.NewSet(spec.Spaces)
 	if err != nil {
-		return nil, nil, fmt.Errorf("space %s: zones: %w", spec.Name, err)
+		return nil, nil, fmt.Errorf("vault %s: spaces: %w", spec.Name, err)
 	}
 	a := &app{
-		name: spec.Name, cfg: cfg, log: log, zones: zones, metrics: m,
+		name: spec.Name, cfg: cfg, log: log, spaces: spaces, metrics: m,
 		readyWindow: max(minReadyWindow, 10*cfg.ScanInterval),
 	}
 	g := gitx.New(spec.Dir)
-	a.ix = index.New(spec.Dir, zones)
-	a.store = store.New(spec.Dir, zones, g, a.ix.Current, store.Options{
+	a.ix = index.New(spec.Dir, spaces)
+	a.store = store.New(spec.Dir, spaces, g, a.ix.Current, store.Options{
 		ExternalAuthor: cfg.ExternalAuthor,
 		Phase:          func(phase string, d time.Duration) { m.WritePhase(phase, d.Seconds()) },
 	})
 	if !cfg.ReadOnly {
 		if err := a.store.Init(ctx); err != nil {
 			m.GitError("init")
-			return nil, nil, fmt.Errorf("space %s: init vault: %w", spec.Name, err)
+			return nil, nil, fmt.Errorf("vault %s: init vault: %w", spec.Name, err)
 		}
 	}
 
 	if !cfg.ReadOnly {
-		// Writes must land in this space's own repository.
+		// Writes must land in this vault's own repository.
 		if ok, err := g.IsRoot(ctx); err != nil || !ok {
-			return nil, nil, fmt.Errorf("space %s: %s is not the top level of a git repository (err %v)", spec.Name, spec.Dir, err)
+			return nil, nil, fmt.Errorf("vault %s: %s is not the top level of a git repository (err %v)", spec.Name, spec.Dir, err)
 		}
 	}
 	var svcGit service.Git
 	if ok, err := g.IsRepo(ctx); err != nil {
 		m.GitError("is_repo")
-		return nil, nil, fmt.Errorf("space %s: check git repository: %w", spec.Name, err)
+		return nil, nil, fmt.Errorf("vault %s: check git repository: %w", spec.Name, err)
 	} else if ok {
 		svcGit = g
 	} else {
@@ -324,7 +324,7 @@ func newSpace(ctx context.Context, cfg *config.Config, spec config.SpaceSpec, ve
 
 	start := time.Now()
 	if err := a.ix.Rebuild(ctx); err != nil {
-		return nil, nil, fmt.Errorf("space %s: build index: %w", spec.Name, err)
+		return nil, nil, fmt.Errorf("vault %s: build index: %w", spec.Name, err)
 	}
 	m.SetRebuildSeconds(spec.Name, time.Since(start).Seconds())
 	a.lastScan.Store(time.Now().UnixNano())
@@ -339,9 +339,9 @@ func newSpace(ctx context.Context, cfg *config.Config, spec config.SpaceSpec, ve
 		loc = l
 	}
 	svc := service.New(service.Deps{
-		Space:    spec.Name,
+		Vault:    spec.Name,
 		Location: loc,
-		Index:    a.ix, Store: a.store, Git: svcGit, Zones: zones,
+		Index:    a.ix, Store: a.store, Git: svcGit, Spaces: spaces,
 		Root: spec.Dir, ReadOnly: cfg.ReadOnly, MaxReadBytes: cfg.MaxReadBytes,
 		Version: version, ExternalAuthor: cfg.ExternalAuthor,
 		LastScan: a.lastScanTime, Metrics: m, Logger: log,
@@ -425,14 +425,14 @@ const externalRecheck = 30 * time.Second
 
 // needExternalCheck decides whether this tick should run CommitExternal, which
 // takes the write lock and a git status. It is needed when the scan reported a
-// change in a git-tracked zone, when earlier rounds left paths in their quiet
+// change in a git-tracked space, when earlier rounds left paths in their quiet
 // period, or, as a safety net, every externalRecheck.
 func (a *app) needExternalCheck(changed []string) bool {
 	if a.store.Pending() > 0 || time.Since(a.lastExtScan) >= externalRecheck {
 		return true
 	}
 	for _, p := range changed {
-		if a.zones.Of(p).Git {
+		if a.spaces.Of(p).Git {
 			return true
 		}
 	}
@@ -452,7 +452,7 @@ func (a *app) scan(ctx context.Context) []string {
 	return changed
 }
 
-// updateIndexMetrics refreshes the index gauges. The per-zone unresolved
+// updateIndexMetrics refreshes the index gauges. The per-space unresolved
 // link count is only recomputed when the snapshot changed.
 func (a *app) updateIndexMetrics() {
 	snap := a.ix.Current()
@@ -466,7 +466,7 @@ func (a *app) updateIndexMetrics() {
 	}
 	a.metricsSnap = snap
 	unresolved := map[string]int{}
-	for _, z := range a.zones.All() {
+	for _, z := range a.spaces.All() {
 		unresolved[z.Name] = 0
 	}
 	for src, links := range snap.Out {
@@ -476,7 +476,7 @@ func (a *app) updateIndexMetrics() {
 		}
 		for _, l := range links {
 			if l.Resolution.Kind == index.Unresolved {
-				unresolved[n.Zone]++
+				unresolved[n.Space]++
 			}
 		}
 	}

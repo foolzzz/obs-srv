@@ -454,7 +454,7 @@ func TestApplyFailedBatchLeavesDirtyFilesUncommitted(t *testing.T) {
 	}
 }
 
-func TestApplyUntrackedZoneWritesWithoutCommit(t *testing.T) {
+func TestApplyUntrackedSpaceWritesWithoutCommit(t *testing.T) {
 	e := newEnv(t, map[string]string{"codex-mem/a.md": "a\n"})
 	head := e.head()
 	r := e.mustApply("bob", "import", api.Op{Op: api.OpWrite, Path: "inbox/clip.md", SHA256: ptr(""), Content: "clip\n"})
@@ -466,7 +466,7 @@ func TestApplyUntrackedZoneWritesWithoutCommit(t *testing.T) {
 	}
 }
 
-func TestApplyMixedZonesCommitsOnlyTrackedPaths(t *testing.T) {
+func TestApplyMixedSpacesCommitsOnlyTrackedPaths(t *testing.T) {
 	e := newEnv(t, nil)
 	r := e.mustApply("bob", "mixed",
 		api.Op{Op: api.OpWrite, Path: "inbox/x.md", SHA256: ptr(""), Content: "x\n"},
@@ -479,7 +479,7 @@ func TestApplyMixedZonesCommitsOnlyTrackedPaths(t *testing.T) {
 	}
 }
 
-func TestApplyCommitPrefixUsesFirstOpZone(t *testing.T) {
+func TestApplyCommitPrefixUsesFirstOpSpace(t *testing.T) {
 	e := newEnv(t, nil)
 	e.mustApply("bob", "root note", api.Op{Op: api.OpWrite, Path: "Home.md", SHA256: ptr(""), Content: "h\n"})
 	if got := e.gitRun("log", "-1", "--format=%s"); got != "vault: root note" {

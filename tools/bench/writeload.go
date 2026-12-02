@@ -130,11 +130,11 @@ func (w *writeWorker) checkVisible(ctx context.Context, path, sha, marker string
 	}
 }
 
-// listWritable returns note paths under one zone of the write instance.
-func listWritable(ctx context.Context, c *api.Client, zone string) ([]string, error) {
-	resp, err := c.Ls(ctx, api.LsRequest{Zones: []string{zone}})
+// listWritable returns note paths under one space of the write instance.
+func listWritable(ctx context.Context, c *api.Client, space string) ([]string, error) {
+	resp, err := c.Ls(ctx, api.LsRequest{Spaces: []string{space}})
 	if err != nil {
-		return nil, fmt.Errorf("list notes in zone %q: %w", zone, err)
+		return nil, fmt.Errorf("list notes in space %q: %w", space, err)
 	}
 	var out []string
 	for _, e := range resp.Entries {
@@ -143,7 +143,7 @@ func listWritable(ctx context.Context, c *api.Client, zone string) ([]string, er
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("zone %q has no notes to write to", zone)
+		return nil, fmt.Errorf("space %q has no notes to write to", space)
 	}
 	return out, nil
 }

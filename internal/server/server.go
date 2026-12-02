@@ -160,7 +160,7 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.log, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	}
-	// Probes are unauthenticated, so the body must not name spaces; the
+	// Probes are unauthenticated, so the body must not name vaults; the
 	// reason is in the log.
 	s.log.Warn("not ready", "reason", reason)
 	writeJSON(w, s.log, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})

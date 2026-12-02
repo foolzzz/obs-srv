@@ -13,9 +13,9 @@ import (
 const scanAfterApplyTimeout = 30 * time.Second
 
 // checkApply validates every op and returns a copy of req with clean paths.
-// The zone write policy is enforced on both ends of a move. A rejected op is
-// reported to onDeny with the zone, op and a short reason.
-func (s *Service) checkApply(req api.ApplyRequest, onDeny func(zone, op, reason string)) (api.ApplyRequest, error) {
+// The space write policy is enforced on both ends of a move. A rejected op is
+// reported to onDeny with the space, op and a short reason.
+func (s *Service) checkApply(req api.ApplyRequest, onDeny func(space, op, reason string)) (api.ApplyRequest, error) {
 	if len(req.Ops) == 0 {
 		return req, api.Errorf(api.CodeBadRequest, "ops must not be empty")
 	}
@@ -37,8 +37,8 @@ func (s *Service) checkApply(req api.ApplyRequest, onDeny func(zone, op, reason 
 				onDeny("", op.Op, "path")
 				return "", err
 			}
-			if err := s.Zones.CheckWrite(p, req.Flags); err != nil {
-				onDeny(s.Zones.Of(p).Name, op.Op, "zone_policy")
+			if err := s.Spaces.CheckWrite(p, req.Flags); err != nil {
+				onDeny(s.Spaces.Of(p).Name, op.Op, "space_policy")
 				return "", err
 			}
 			return p, nil
@@ -73,7 +73,7 @@ func touchedPaths(req api.ApplyRequest, resp api.ApplyResponse) []string {
 	return append(out, resp.Rewritten...)
 }
 
-// Apply validates a batch against the zone rules, hands it to the store and
+// Apply validates a batch against the space rules, hands it to the store and
 // rescans the vault before returning so the caller's next read sees it.
 func (s *Service) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyResponse, error) {
 	c, _, err := s.begin(ctx)
@@ -83,8 +83,8 @@ func (s *Service) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyRes
 	if s.ReadOnly {
 		return api.ApplyResponse{}, api.Errorf(api.CodeReadOnly, "server is in read-only mode")
 	}
-	checked, err := s.checkApply(req, func(zone, op, reason string) {
-		s.Metrics.Denied(c.Name, zone, op, reason)
+	checked, err := s.checkApply(req, func(space, op, reason string) {
+		s.Metrics.Denied(c.Name, space, op, reason)
 	})
 	if err != nil {
 		return api.ApplyResponse{}, err

@@ -8,8 +8,8 @@ import (
 )
 
 // Obsidian-parity read operations: outline, aliases, orphans, deadends,
-// folders, properties and tasks. Each validates input, applies zone filters
-// (empty zones = all zones) and delegates to the index snapshot.
+// folders, properties and tasks. Each validates input, applies space filters
+// (empty spaces = all spaces) and delegates to the index snapshot.
 
 const (
 	defaultTasksLimit = 500
@@ -41,11 +41,11 @@ func (s *Service) Aliases(ctx context.Context, req api.AliasesRequest) (api.Alia
 	if err != nil {
 		return api.AliasesResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.AliasesResponse{}, err
 	}
-	return api.AliasesResponse{Aliases: snap.Aliases(zones)}, nil
+	return api.AliasesResponse{Aliases: snap.Aliases(spaces)}, nil
 }
 
 // Orphans lists files that no other file links to.
@@ -54,11 +54,11 @@ func (s *Service) Orphans(ctx context.Context, req api.GraphRequest) (api.PathsR
 	if err != nil {
 		return api.PathsResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.PathsResponse{}, err
 	}
-	return api.PathsResponse{Paths: snap.Orphans(zones, req.All)}, nil
+	return api.PathsResponse{Paths: snap.Orphans(spaces, req.All)}, nil
 }
 
 // Deadends lists notes that link to no other existing file.
@@ -67,11 +67,11 @@ func (s *Service) Deadends(ctx context.Context, req api.GraphRequest) (api.Paths
 	if err != nil {
 		return api.PathsResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.PathsResponse{}, err
 	}
-	return api.PathsResponse{Paths: snap.Deadends(zones, req.All)}, nil
+	return api.PathsResponse{Paths: snap.Deadends(spaces, req.All)}, nil
 }
 
 // Folders lists folders with the number of files and notes directly inside.
@@ -80,12 +80,12 @@ func (s *Service) Folders(ctx context.Context, req api.FoldersRequest) (api.Fold
 	if err != nil {
 		return api.FoldersResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.FoldersResponse{}, err
 	}
-	zoneOf := func(folder string) string { return s.Zones.Of(folder + "/").Name }
-	return api.FoldersResponse{Folders: snap.Folders(req.Prefix, zones, zoneOf)}, nil
+	spaceOf := func(folder string) string { return s.Spaces.Of(folder + "/").Name }
+	return api.FoldersResponse{Folders: snap.Folders(req.Prefix, spaces, spaceOf)}, nil
 }
 
 // Properties aggregates frontmatter properties across notes.
@@ -94,11 +94,11 @@ func (s *Service) Properties(ctx context.Context, req api.PropertiesRequest) (ap
 	if err != nil {
 		return api.PropertiesResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.PropertiesResponse{}, err
 	}
-	props, values := snap.Properties(zones, req.Name)
+	props, values := snap.Properties(spaces, req.Name)
 	return api.PropertiesResponse{Properties: props, Values: values}, nil
 }
 
@@ -121,11 +121,11 @@ func (s *Service) Tasks(ctx context.Context, req api.TasksRequest) (api.TasksRes
 	case req.Limit > maxTasksLimit:
 		req.Limit = maxTasksLimit
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.TasksResponse{}, err
 	}
-	resp, err := snap.Tasks(req, zones)
+	resp, err := snap.Tasks(req, spaces)
 	if err != nil {
 		return api.TasksResponse{}, s.fail("tasks", err)
 	}

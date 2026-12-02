@@ -72,7 +72,7 @@ func run(cmd string, stdin io.Reader, stdout io.Writer, args ...string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "ok: %d spaces, %d keys\n", len(cfg.SpaceSpecs()), len(cfg.KeySpecs()))
+		fmt.Fprintf(stdout, "ok: %d vaults, %d keys\n", len(cfg.VaultSpecs()), len(cfg.KeySpecs()))
 		return nil
 	case "admin-key":
 		return adminKey(args, stdout)

@@ -1,12 +1,12 @@
 // Package admin is the admin interface: a small JSON API, served on its own
-// loopback listener, that edits the config file (spaces, users, API keys) and
+// loopback listener, that edits the config file (vaults, users, API keys) and
 // applies the change to the running server before it returns.
 //
 // Admin keys live in the config file's "admins" list, admin accounts (name and
 // bcrypt password hash) in "admin_accounts". Both authenticate here and
 // nowhere else; an account logs in for a session token. The edit API has no
 // way to read or change either: edits go through config.Config.Edit, which
-// rewrites only callers, users and spaces. Only the login and passwd
+// rewrites only callers, users and vaults. Only the login and passwd
 // endpoints, and the local commands, touch credentials.
 package admin
 
@@ -48,13 +48,13 @@ type Deps struct {
 	Admins func() *auth.Registry
 	// Accounts returns the current admin accounts (they change on reload).
 	Accounts func() []config.AdminAccount
-	// Space returns what a backup needs of the running space name; nil or
-	// ok=false means no such space.
-	Space func(name string) (SpaceData, bool)
-	// Import swaps an extracted directory in as the content of a space (see
-	// app.host.importSpace); it returns the directory that kept the previous
+	// Vault returns what a backup needs of the running vault name; nil or
+	// ok=false means no such vault.
+	Vault func(name string) (VaultData, bool)
+	// Import swaps an extracted directory in as the content of a vault (see
+	// app.host.importVault); it returns the directory that kept the previous
 	// content, if any. nil disables import.
-	Import func(ctx context.Context, space, dir string, force bool) (replaced string, err error)
+	Import func(ctx context.Context, vault, dir string, force bool) (replaced string, err error)
 	// ImportLimits caps one import; zero values mean the defaults.
 	ImportLimits Limits
 	// History records one commit per change; nil = NewHistory(Config.ConfigFile).
@@ -70,7 +70,7 @@ type handler struct {
 	now     func() time.Time
 	hist    *History
 	snapMu  sync.Mutex
-	snaps   map[string]int // running backups and archives per space
+	snaps   map[string]int // running backups and archives per vault
 	limiter *limiter
 	sess    *sessions
 	dummy   string        // bcrypt hash compared when a login names no such account
@@ -166,7 +166,7 @@ func clientIP(r *http.Request) string {
 }
 
 func (h *handler) routes() {
-	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces(ctx) })
+	h.route(http.MethodGet, api.PathAdminVaults, "vault.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.vaults(ctx) })
 	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users() })
 	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys() })
 	h.mux.Handle("POST "+api.PathAdminLogin, http.HandlerFunc(h.login))
@@ -178,17 +178,17 @@ func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
 		return h.whoami(c)
 	})
-	h.route(http.MethodGet, api.PathAdminBackup, "backup", h.audited("space.backup", h.backup))
-	h.route(http.MethodGet, api.PathAdminArchive, "archive", h.audited("space.archive", h.archive))
+	h.route(http.MethodGet, api.PathAdminBackup, "backup", h.audited("vault.backup", h.backup))
+	h.route(http.MethodGet, api.PathAdminArchive, "archive", h.audited("vault.archive", h.archive))
 	h.route(http.MethodGet, api.PathAdminAudit, "audit", func(ctx context.Context, r *http.Request, _ call) (any, error) {
 		return h.audit(ctx, r)
 	})
 	h.route(http.MethodPost, api.PathAdminImport, "import", func(ctx context.Context, r *http.Request, c call) (any, error) {
-		return h.importSpace(ctx, r, c)
+		return h.importVault(ctx, r, c)
 	})
-	post(h, api.PathAdminSpaceAdd, "space.add", h.spaceAdd)
-	post(h, api.PathAdminSpaceUpdate, "space.update", h.spaceUpdate)
-	post(h, api.PathAdminSpaceRemove, "space.remove", h.spaceRemove)
+	post(h, api.PathAdminVaultAdd, "vault.add", h.vaultAdd)
+	post(h, api.PathAdminVaultUpdate, "vault.update", h.vaultUpdate)
+	post(h, api.PathAdminVaultRemove, "vault.remove", h.vaultRemove)
 	post(h, api.PathAdminUserAdd, "user.add", h.userAdd)
 	post(h, api.PathAdminUserDisable, "user.disable", h.userSetDisabled(true))
 	post(h, api.PathAdminUserEnable, "user.enable", h.userSetDisabled(false))
@@ -300,7 +300,7 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 			return
 		}
 		if d, ok := resp.(*download); ok {
-			h.sendDownload(w, d, info, c.admin, r.URL.Query().Get("space"))
+			h.sendDownload(w, d, info, c.admin, r.URL.Query().Get("vault"))
 			return
 		}
 		h.writeJSON(w, resp)

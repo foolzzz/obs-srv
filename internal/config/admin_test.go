@@ -112,29 +112,29 @@ func TestAdminValidation(t *testing.T) {
 	}
 }
 
-func TestConfigFileInsideASpaceIsRefused(t *testing.T) {
+func TestConfigFileInsideAVaultIsRefused(t *testing.T) {
 	root := t.TempDir()
 	body := "callers:\n  - {name: a, token_sha256: " + hash + "}\n"
-	spaces := "spaces:\n  - {name: notes}\n  - {name: default}\n"
+	vaults := "vaults:\n  - {name: notes}\n  - {name: default}\n"
 	tests := []struct {
 		name, file, body string
 		wantErr          bool
 	}{
-		{"legacy single space holds the file", filepath.Join(root, "config.yaml"), body, true},
-		{"file in a hidden dir of the legacy space", filepath.Join(root, ".obs-srv", "config.yaml"), body, true},
-		{"explicit space holds the file", filepath.Join(root, "notes", "config.yaml"), body + spaces, true},
-		{"file below an explicit space", filepath.Join(root, "notes", "x", "config.yaml"), body + spaces, true},
-		{"config dir next to the spaces", filepath.Join(root, ".obs-srv", "config.yaml"), body + spaces, false},
+		{"legacy single vault holds the file", filepath.Join(root, "config.yaml"), body, true},
+		{"file in a hidden dir of the legacy vault", filepath.Join(root, ".obs-srv", "config.yaml"), body, true},
+		{"explicit vault holds the file", filepath.Join(root, "notes", "config.yaml"), body + vaults, true},
+		{"file below an explicit vault", filepath.Join(root, "notes", "x", "config.yaml"), body + vaults, true},
+		{"config dir next to the vaults", filepath.Join(root, ".obs-srv", "config.yaml"), body + vaults, false},
 		{"config outside the vault", filepath.Join(t.TempDir(), "config.yaml"), body, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Config{VaultDir: root, ConfigFile: tc.file, ScanInterval: time.Second, ExternalQuiet: time.Second}
+			c := &Config{DataDir: root, ConfigFile: tc.file, ScanInterval: time.Second, ExternalQuiet: time.Second}
 			_, err := c.Parse([]byte(tc.body))
 			if tc.wantErr != (err != nil) {
 				t.Fatalf("err = %v", err)
 			}
-			if err != nil && !strings.Contains(err.Error(), "lies inside space") {
+			if err != nil && !strings.Contains(err.Error(), "lies inside vault") {
 				t.Errorf("err = %v", err)
 			}
 		})
@@ -144,7 +144,7 @@ func TestConfigFileInsideASpaceIsRefused(t *testing.T) {
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
 	}
-	c := &Config{VaultDir: root, ConfigFile: filepath.Join(link, "config.yaml"), ScanInterval: time.Second, ExternalQuiet: time.Second}
+	c := &Config{DataDir: root, ConfigFile: filepath.Join(link, "config.yaml"), ScanInterval: time.Second, ExternalQuiet: time.Second}
 	if _, err := c.Parse([]byte(body)); err == nil {
 		t.Error("a config reached through a symlink into the vault was accepted")
 	}
@@ -153,7 +153,7 @@ func TestConfigFileInsideASpaceIsRefused(t *testing.T) {
 func adminCfg(t *testing.T, extra string) (*Config, string) {
 	t.Helper()
 	path := write(t, "# keep me\ncallers:\n  - {name: a, token_sha256: "+hash+"}\nallowed_hosts: [localhost]\n"+extra)
-	c := &Config{VaultDir: t.TempDir(), ConfigFile: path, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	c := &Config{DataDir: t.TempDir(), ConfigFile: path, ScanInterval: time.Second, ExternalQuiet: time.Second}
 	raw, _ := os.ReadFile(path)
 	cfg, err := c.Parse(raw)
 	if err != nil {
@@ -166,7 +166,7 @@ func TestEditNeverTouchesAdmins(t *testing.T) {
 	admins := "admins:\n  # the ops key\n  - {name: ops, sha256: " + h1 + ", expires: " + inDays(30) + "}\n"
 	cfg, path := adminCfg(t, admins)
 	if _, err := cfg.Edit(func(d *Doc) error {
-		d.Users = append(d.Users, User{Name: "u", Keys: []Key{{Name: "k", SHA256: h2, Spaces: []string{"default"}}}})
+		d.Users = append(d.Users, User{Name: "u", Keys: []Key{{Name: "k", SHA256: h2, Vaults: []string{"default"}}}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -361,7 +361,7 @@ func TestEditInvalidIsTypedAndLeavesFileIdentical(t *testing.T) {
 		t.Fatalf("err = %v, want *InvalidError", err)
 	}
 	_, err = cfg.Edit(func(d *Doc) error {
-		d.Users = append(d.Users, User{Name: "u", Keys: []Key{{Name: "k", SHA256: h2, Spaces: []string{"nope"}}}})
+		d.Users = append(d.Users, User{Name: "u", Keys: []Key{{Name: "k", SHA256: h2, Vaults: []string{"nope"}}}})
 		return nil
 	})
 	if !errors.As(err, &inv) {

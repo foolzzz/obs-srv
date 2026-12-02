@@ -215,9 +215,9 @@ func (f *fakeServer) handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(api.ErrorBody{Error: api.Errorf(code, "%s", msg)})
 	}
 	meta := func(p string) api.NoteMeta {
-		zone, _, _ := strings.Cut(p, "/")
+		space, _, _ := strings.Cut(p, "/")
 		title := strings.TrimSuffix(filepath.Base(p), ".md")
-		return api.NoteMeta{Path: p, Zone: zone, Title: title, SHA256: sum(f.notes[p]), IsNote: true}
+		return api.NoteMeta{Path: p, Space: space, Title: title, SHA256: sum(f.notes[p]), IsNote: true}
 	}
 	mux := http.NewServeMux()
 	enc := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
@@ -235,7 +235,7 @@ func (f *fakeServer) handler() http.Handler {
 		var resp api.LsResponse
 		for p := range f.notes {
 			m := meta(p)
-			if len(req.Zones) == 0 || req.Zones[0] == m.Zone {
+			if len(req.Spaces) == 0 || req.Spaces[0] == m.Space {
 				resp.Entries = append(resp.Entries, m)
 			}
 		}
@@ -498,8 +498,8 @@ func TestWriteLoadConcurrentWorkersStayConsistent(t *testing.T) {
 func TestListWritableErrors(t *testing.T) {
 	srv := httptest.NewServer(newFake().handler())
 	defer srv.Close()
-	if _, err := listWritable(context.Background(), newClient(srv.URL, "secret", 1), "missing-zone"); err == nil {
-		t.Error("expected an error for a zone without notes")
+	if _, err := listWritable(context.Background(), newClient(srv.URL, "secret", 1), "missing-space"); err == nil {
+		t.Error("expected an error for a space without notes")
 	}
 }
 

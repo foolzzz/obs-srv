@@ -36,12 +36,12 @@ func newTxEnv(t *testing.T) *txEnv {
 	e := &txEnv{dir: t.TempDir()}
 	e.cfgPath = filepath.Join(e.dir, "config.yaml")
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	raw := fmt.Sprintf(`spaces:
+	raw := fmt.Sprintf(`vaults:
   - {name: alpha}
 users:
   - name: alice
     keys:
-      - {name: k1, sha256: %s, spaces: [alpha]}
+      - {name: k1, sha256: %s, vaults: [alpha]}
 admins:
   - {name: root, sha256: %s, expires: %s}
   - {name: stolen, sha256: %s, expires: %s}
@@ -49,7 +49,7 @@ admins:
 	if err := os.WriteFile(e.cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	base := &config.Config{VaultDir: t.TempDir(), ConfigFile: e.cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	base := &config.Config{DataDir: t.TempDir(), ConfigFile: e.cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
 	cfg, err := base.Parse([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
