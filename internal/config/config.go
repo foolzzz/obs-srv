@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 
 	"github.com/foolzzz/obs-srv/internal/zone"
@@ -43,6 +44,16 @@ type Admin struct {
 	Name    string `yaml:"name"`
 	SHA256  string `yaml:"sha256"`
 	Expires string `yaml:"expires"` // YYYY-MM-DD (midnight UTC) or RFC 3339; at most MaxAdminLifetime ahead
+}
+
+// AdminAccount is an admin login: an account name and a bcrypt password hash.
+// A session obtained with it authenticates on the admin listener only, like an
+// admin key. MustChangePassword restricts its sessions to changing the
+// password (the default account starts that way).
+type AdminAccount struct {
+	Name               string `yaml:"name"`
+	PasswordBcrypt     string `yaml:"password_bcrypt"`
+	MustChangePassword bool   `yaml:"must_change_password"`
 }
 
 // MaxAdminLifetime is how far ahead an admin key may expire.
@@ -92,16 +103,17 @@ type Config struct {
 	// ConfigHash is the SHA-256 (hex) of the config file this value was read from.
 	ConfigHash string `yaml:"-"`
 
-	Callers        []Caller    `yaml:"callers,omitempty"` // legacy: each is a user and key of the same name, bound to every space
-	Users          []User      `yaml:"users,omitempty"`
-	Spaces         []Space     `yaml:"spaces,omitempty"` // empty = one space "default" at OBS_VAULT_DIR
-	Admins         []Admin     `yaml:"admins,omitempty"` // admin keys; only the local `obs-srv admin-key` command changes them
-	AllowedHosts   []string    `yaml:"allowed_hosts"`    // Host header allow-list (host[:port] or host); empty = localhost names only
-	AllowedOrigins []string    `yaml:"allowed_origins"`  // Origin header allow-list; requests with other Origins are rejected
-	Zones          []zone.Zone `yaml:"zones"`            // empty = zone.Default()
-	MaxReadBytes   int         `yaml:"max_read_bytes"`   // per read result; default 256 KiB
-	ExternalAuthor string      `yaml:"external_author"`  // author for commits of out-of-band edits; default "external"
-	Timezone       string      `yaml:"timezone"`         // IANA name (e.g. "Asia/Shanghai") for "today" in daily notes and template dates; default: the process's local zone (OBS_TZ overrides)
+	Callers        []Caller       `yaml:"callers,omitempty"` // legacy: each is a user and key of the same name, bound to every space
+	Users          []User         `yaml:"users,omitempty"`
+	Spaces         []Space        `yaml:"spaces,omitempty"`         // empty = one space "default" at OBS_VAULT_DIR
+	Admins         []Admin        `yaml:"admins,omitempty"`         // admin keys; only the local `obs-srv admin-key` command changes them
+	AdminAccounts  []AdminAccount `yaml:"admin_accounts,omitempty"` // admin logins; changed by `obs-cli admin passwd` and `obs-srv admin-password`
+	AllowedHosts   []string       `yaml:"allowed_hosts"`            // Host header allow-list (host[:port] or host); empty = localhost names only
+	AllowedOrigins []string       `yaml:"allowed_origins"`          // Origin header allow-list; requests with other Origins are rejected
+	Zones          []zone.Zone    `yaml:"zones"`                    // empty = zone.Default()
+	MaxReadBytes   int            `yaml:"max_read_bytes"`           // per read result; default 256 KiB
+	ExternalAuthor string         `yaml:"external_author"`          // author for commits of out-of-band edits; default "external"
+	Timezone       string         `yaml:"timezone"`                 // IANA name (e.g. "Asia/Shanghai") for "today" in daily notes and template dates; default: the process's local zone (OBS_TZ overrides)
 }
 
 // Defaults.
@@ -360,6 +372,19 @@ func (c *Config) validateAdmins(now time.Time) error {
 		}
 		if exp.After(now.Add(MaxAdminLifetime)) {
 			return fmt.Errorf("config: admin key %s expires more than 365 days ahead", a.Name)
+		}
+	}
+	accounts := map[string]bool{}
+	for _, a := range c.AdminAccounts {
+		if !nameRE.MatchString(a.Name) {
+			return fmt.Errorf("config: invalid admin account name %q (want %s)", a.Name, nameRE)
+		}
+		if accounts[a.Name] {
+			return fmt.Errorf("config: duplicate admin account %q", a.Name)
+		}
+		accounts[a.Name] = true
+		if _, err := bcrypt.Cost([]byte(a.PasswordBcrypt)); err != nil {
+			return fmt.Errorf("config: admin account %s: password_bcrypt is not a bcrypt hash", a.Name)
 		}
 	}
 	return nil

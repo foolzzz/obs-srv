@@ -23,31 +23,42 @@ func adminWhoamiServer(t *testing.T) *fakeServer {
 
 func adminDir(xdg string) string { return filepath.Join(xdg, "obs-cli") }
 
-func TestAdminLoginInteractive(t *testing.T) {
+func adminLoginServer(t *testing.T, mustChange bool) *fakeServer {
+	t.Helper()
 	f := adminWhoamiServer(t)
+	exp := time.Now().UTC().Add(12 * time.Hour)
+	f.responses[api.PathAdminLogin] = api.AdminLoginResponse{Token: "obsadm_session1", ExpiresAt: exp, MustChangePassword: mustChange}
+	f.responses[api.PathAdminWhoami] = api.AdminWhoamiResponse{Account: "admin", Expires: &exp}
+	f.responses[api.PathAdminPasswd] = api.AdminPasswdResponse{Name: "admin"}
+	return f
+}
+
+func TestAdminLoginInteractive(t *testing.T) {
+	f := adminLoginServer(t, false)
 	home, xdg := t.TempDir(), filepath.Join(t.TempDir(), "xdg")
-	r, asked := runLogin(t, loginOpts{home: home, xdg: xdg, tty: true, stdin: f.URL + "\n", secret: "obs_adminsecret"}, "admin", "login")
+	// URL, then the account name (empty = admin); the password is read without echo.
+	r, asked := runLogin(t, loginOpts{home: home, xdg: xdg, tty: true, stdin: f.URL + "\n\n", secret: "a-long-password-1"}, "admin", "login")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
 	if !*asked {
-		t.Error("the key was not read through the no-echo reader")
+		t.Error("the password was not read through the no-echo reader")
 	}
-	if !strings.Contains(r.stdout, "Connected: admin key=root, expires ") || !strings.Contains(r.stdout, "Saved to "+filepath.Join(adminDir(xdg), "config.yaml")) {
+	if !strings.Contains(r.stdout, "Connected: account=admin, session expires ") || !strings.Contains(r.stdout, "Saved to "+filepath.Join(adminDir(xdg), "config.yaml")) {
 		t.Errorf("stdout:\n%s", r.stdout)
 	}
-	if strings.Contains(r.stdout+r.stderr, "obs_adminsecret") {
-		t.Error("the key was printed")
+	if strings.Contains(r.stdout+r.stderr, "a-long-password-1") || strings.Contains(r.stdout+r.stderr, "obsadm_session1") {
+		t.Error("the password or the token was printed")
 	}
-	if f.last.Header.Get("Authorization") != "Bearer obs_adminsecret" || f.last.URL.Path != api.PathAdminWhoami {
+	if f.last.Header.Get("Authorization") != "Bearer obsadm_session1" || f.last.URL.Path != api.PathAdminWhoami {
 		t.Errorf("verified with %s %q", f.last.URL.Path, f.last.Header.Get("Authorization"))
 	}
 	keyFile := filepath.Join(adminDir(xdg), "admin.key")
-	if b, _ := os.ReadFile(keyFile); strings.TrimSpace(string(b)) != "obs_adminsecret" {
-		t.Errorf("key file = %q", b)
+	if b, _ := os.ReadFile(keyFile); strings.TrimSpace(string(b)) != "obsadm_session1" {
+		t.Errorf("token file = %q", b)
 	}
 	if m := mode(t, keyFile); m != 0o600 {
-		t.Errorf("key file mode %o", m)
+		t.Errorf("token file mode %o", m)
 	}
 	if m := mode(t, filepath.Join(adminDir(xdg), "config.yaml")); m != 0o600 {
 		t.Errorf("config mode %o", m)
@@ -56,16 +67,195 @@ func TestAdminLoginInteractive(t *testing.T) {
 		t.Errorf("dir mode %o", m)
 	}
 	cfg, _ := os.ReadFile(filepath.Join(adminDir(xdg), "config.yaml"))
-	if !strings.Contains(string(cfg), "admin:") || !strings.Contains(string(cfg), f.URL) || !strings.Contains(string(cfg), keyFile) || strings.Contains(string(cfg), "obs_adminsecret") {
+	if !strings.Contains(string(cfg), "admin:") || !strings.Contains(string(cfg), f.URL) || !strings.Contains(string(cfg), keyFile) || strings.Contains(string(cfg), "obsadm_session1") || strings.Contains(string(cfg), "a-long-password-1") {
 		t.Errorf("config:\n%s", cfg)
 	}
 	if ents, _ := os.ReadDir(adminDir(xdg)); len(ents) != 2 {
 		t.Errorf("leftover files: %v", ents)
 	}
-	// The saved entry is what the next admin command uses.
+	// The saved entry is what the next admin command uses, and whoami says how.
 	r2, _ := runLogin(t, loginOpts{home: home, xdg: xdg}, "admin", "whoami")
-	if r2.code != exitOK || !strings.Contains(r2.stdout, "admin key: root") {
+	if r2.code != exitOK || !strings.Contains(r2.stdout, "account: admin") || !strings.Contains(r2.stdout, "session expires:") {
 		t.Fatalf("admin whoami with the saved entry: exit %d %q %q", r2.code, r2.stdout, r2.stderr)
+	}
+}
+
+// A server that wants a new password: the CLI asks twice, changes it with the
+// session, and logs in again with the new one.
+func TestAdminLoginForcedPasswordChange(t *testing.T) {
+	var calls []string
+	var bodies []string
+	exp := time.Now().UTC().Add(12 * time.Hour)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := new(strings.Builder)
+		buf := make([]byte, 4096)
+		n, _ := r.Body.Read(buf)
+		b.Write(buf[:n])
+		calls = append(calls, r.URL.Path+" "+r.Header.Get("Authorization"))
+		bodies = append(bodies, b.String())
+		switch r.URL.Path {
+		case api.PathAdminLogin:
+			if strings.Contains(b.String(), "admin123") {
+				fmt.Fprintf(w, `{"token":"obsadm_first","expires_at":%q,"must_change_password":true}`, exp.Format(time.RFC3339))
+			} else {
+				fmt.Fprintf(w, `{"token":"obsadm_second","expires_at":%q,"must_change_password":false}`, exp.Format(time.RFC3339))
+			}
+		case api.PathAdminPasswd:
+			fmt.Fprint(w, `{"name":"admin"}`)
+		case api.PathAdminWhoami:
+			fmt.Fprintf(w, `{"key":"","account":"admin","expires":%q}`, exp.Format(time.RFC3339))
+		}
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	r, _ := runLogin(t, loginOpts{home: home, tty: true, stdin: srv.URL + "\n\n", secrets: []string{"admin123", "brand-new-password", "brand-new-password"}}, "admin", "login")
+	if r.code != exitOK {
+		t.Fatalf("exit %d: %s%s", r.code, r.stdout, r.stderr)
+	}
+	want := []string{
+		api.PathAdminLogin + " ",
+		api.PathAdminPasswd + " Bearer obsadm_first",
+		api.PathAdminLogin + " ",
+		api.PathAdminWhoami + " Bearer obsadm_second",
+	}
+	if strings.Join(calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(bodies[0], `"name":"admin"`) || !strings.Contains(bodies[1], `"old":"admin123"`) || !strings.Contains(bodies[1], `"new":"brand-new-password"`) || !strings.Contains(bodies[2], "brand-new-password") {
+		t.Errorf("bodies: %q", bodies)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "admin.key")); strings.TrimSpace(string(b)) != "obsadm_second" {
+		t.Errorf("saved token = %q", b)
+	}
+	if strings.Contains(r.stdout+r.stderr, "brand-new-password") || strings.Contains(r.stdout+r.stderr, "admin123") {
+		t.Error("a password was printed")
+	}
+	// Two different entries: nothing is changed or saved.
+	home2 := t.TempDir()
+	calls = nil
+	r, _ = runLogin(t, loginOpts{home: home2, tty: true, stdin: srv.URL + "\n\n", secrets: []string{"admin123", "one-long-password", "another-long-pass"}}, "admin", "login")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "differ") {
+		t.Fatalf("mismatch: exit %d %q", r.code, r.stderr)
+	}
+	if len(calls) != 1 {
+		t.Errorf("calls after a mismatch: %v", calls)
+	}
+	if _, err := os.Stat(filepath.Join(home2, ".config")); !os.IsNotExist(err) {
+		t.Error("something was saved")
+	}
+}
+
+func TestAdminLoginPasswordStdin(t *testing.T) {
+	f := adminLoginServer(t, false)
+	home := t.TempDir()
+	r, asked := runLogin(t, loginOpts{home: home, stdin: "script-password-123\n"}, "admin", "login", "--url", f.URL, "--password-stdin", "--name", "ops")
+	if r.code != exitOK || *asked {
+		t.Fatalf("exit %d asked=%v: %s", r.code, *asked, r.stderr)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "admin.key")); strings.TrimSpace(string(b)) != "obsadm_session1" {
+		t.Errorf("token file = %q", b)
+	}
+	if strings.Contains(r.stdout+r.stderr, "script-password-123") {
+		t.Error("the password was printed")
+	}
+	// A forced change cannot be answered without a terminal: nothing is saved.
+	fm := adminLoginServer(t, true)
+	home2 := t.TempDir()
+	r, _ = runLogin(t, loginOpts{home: home2, stdin: "admin123\n"}, "admin", "login", "--url", fm.URL, "--password-stdin")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "must change its password") {
+		t.Fatalf("exit %d %q", r.code, r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home2, ".config")); !os.IsNotExist(err) {
+		t.Error("something was saved")
+	}
+	r, _ = runLogin(t, loginOpts{home: t.TempDir()}, "admin", "login", "--api-key-stdin", "--password-stdin")
+	if r.code != exitUsage {
+		t.Errorf("both stdin modes: exit %d", r.code)
+	}
+}
+
+// admin passwd asks for the old password and the new one twice; an admin key
+// has no password.
+func TestAdminPasswdCommand(t *testing.T) {
+	f := adminLoginServer(t, false)
+	environ := map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obsadm_session1"}
+	r, _ := runLogin(t, loginOpts{home: t.TempDir(), environ: environ, tty: true, secrets: []string{"old-password-123", "new-password-456", "new-password-456"}}, "admin", "passwd")
+	if r.code != exitOK || !strings.Contains(r.stdout, "password of admin changed") {
+		t.Fatalf("exit %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	body := f.body(t)
+	if body["old"] != "old-password-123" || body["new"] != "new-password-456" || f.last.URL.Path != api.PathAdminPasswd {
+		t.Errorf("request %s %v", f.last.URL.Path, body)
+	}
+	if strings.Contains(r.stdout+r.stderr, "password-123") || strings.Contains(r.stdout+r.stderr, "password-456") {
+		t.Error("a password was printed")
+	}
+	r, _ = runLogin(t, loginOpts{home: t.TempDir(), environ: environ}, "admin", "passwd")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "needs a terminal") {
+		t.Errorf("non-TTY: exit %d %q", r.code, r.stderr)
+	}
+	keyEnv := map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obs_adminkey"}
+	r, _ = runLogin(t, loginOpts{home: t.TempDir(), environ: keyEnv, tty: true}, "admin", "passwd")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "has no password") {
+		t.Errorf("admin key: exit %d %q", r.code, r.stderr)
+	}
+}
+
+// A session the server no longer knows: a terminal is offered a new login and
+// the command then runs; elsewhere the command fails with a hint (exit 2).
+func TestAdminExpiredSession(t *testing.T) {
+	exp := time.Now().UTC().Add(12 * time.Hour)
+	var spaceCalls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case api.PathAdminLogin:
+			fmt.Fprintf(w, `{"token":"obsadm_fresh","expires_at":%q,"must_change_password":false}`, exp.Format(time.RFC3339))
+		case api.PathAdminWhoami:
+			fmt.Fprintf(w, `{"key":"","account":"admin","expires":%q}`, exp.Format(time.RFC3339))
+		case api.PathAdminSpaces:
+			spaceCalls = append(spaceCalls, r.Header.Get("Authorization"))
+			if r.Header.Get("Authorization") != "Bearer obsadm_fresh" {
+				w.WriteHeader(401)
+				fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"missing or invalid bearer token"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"spaces":[{"name":"notes","dir":"/vault/notes"}]}`)
+		}
+	}))
+	defer srv.Close()
+	setup := func() string {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".config", "obs-cli")
+		os.MkdirAll(dir, 0o700)
+		os.WriteFile(filepath.Join(dir, "admin.key"), []byte("obsadm_stale\n"), 0o600)
+		os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("admin: {url: \""+srv.URL+"\", api_key_file: "+filepath.Join(dir, "admin.key")+"}\n"), 0o600)
+		return home
+	}
+	home := setup()
+	r, _ := runLogin(t, loginOpts{home: home}, "admin", "space", "list")
+	if r.code != exitUsage || !strings.Contains(r.stderr, `run "obs-cli admin login"`) {
+		t.Fatalf("non-TTY: exit %d %q", r.code, r.stderr)
+	}
+	home = setup()
+	spaceCalls = nil
+	r, _ = runLogin(t, loginOpts{home: home, tty: true, stdin: "\n\n", secret: "some-password-12"}, "admin", "space", "list")
+	if r.code != exitOK || !strings.Contains(r.stdout, "The admin session has expired") || !strings.Contains(r.stdout, "notes") {
+		t.Fatalf("TTY: exit %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	if len(spaceCalls) != 2 || spaceCalls[0] != "Bearer obsadm_stale" || spaceCalls[1] != "Bearer obsadm_fresh" {
+		t.Errorf("space calls: %v", spaceCalls)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "admin.key")); strings.TrimSpace(string(b)) != "obsadm_fresh" {
+		t.Errorf("saved token = %q", b)
+	}
+	// Declining leaves the saved token alone.
+	home = setup()
+	r, _ = runLogin(t, loginOpts{home: home, tty: true, stdin: "n\n"}, "admin", "space", "list")
+	if r.code != exitUsage {
+		t.Errorf("declined: exit %d", r.code)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "admin.key")); strings.TrimSpace(string(b)) != "obsadm_stale" {
+		t.Errorf("token changed: %q", b)
 	}
 }
 
@@ -73,8 +263,8 @@ func TestAdminLoginRejectedAndUnreachableWriteNothing(t *testing.T) {
 	f := adminWhoamiServer(t)
 	f.status, f.errBody = 401, `{"error":{"code":"unauthorized","message":"bad key"}}`
 	home := t.TempDir()
-	r, _ := runLogin(t, loginOpts{home: home, tty: true, stdin: f.URL + "\n", secret: "obs_bad"}, "admin", "login")
-	if r.code != exitUsage || !strings.Contains(r.stderr, "the admin key was rejected") {
+	r, _ := runLogin(t, loginOpts{home: home, tty: true, stdin: f.URL + "\n\n", secret: "obs_bad"}, "admin", "login")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "the account name or password was rejected") {
 		t.Fatalf("exit %d stderr %q", r.code, r.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config")); !os.IsNotExist(err) {
@@ -239,10 +429,10 @@ func TestAdminNoKeyConfigured(t *testing.T) {
 		t.Fatalf("non-TTY: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 	// On a terminal the login is offered, and the original command then runs.
-	f := adminWhoamiServer(t)
+	f := adminLoginServer(t, false)
 	f.responses[api.PathAdminSpaces] = api.AdminSpacesResponse{Spaces: []api.AdminSpace{{Name: "notes", Dir: "/vault/notes"}}}
-	r, _ = runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "\n" + f.URL + "\n", secret: "obs_first"}, "admin", "space", "list")
-	if r.code != exitOK || !strings.Contains(r.stdout, "No admin key configured.") || !strings.Contains(r.stdout, "notes") {
+	r, _ = runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "\n" + f.URL + "\n\n", secret: "obs_first"}, "admin", "space", "list")
+	if r.code != exitOK || !strings.Contains(r.stdout, "Not logged in to the admin interface.") || !strings.Contains(r.stdout, "notes") {
 		t.Fatalf("TTY: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 	r, _ = runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "n\n"}, "admin", "space", "list")
@@ -252,7 +442,7 @@ func TestAdminNoKeyConfigured(t *testing.T) {
 	// login and logout never trigger the first-run offer.
 	for _, args := range [][]string{{"admin", "logout"}, {"admin", "help"}} {
 		r, _ := runLogin(t, loginOpts{home: t.TempDir(), tty: true}, args...)
-		if strings.Contains(r.stdout+r.stderr, "No admin key configured") {
+		if strings.Contains(r.stdout+r.stderr, "Not logged in to the admin interface") {
 			t.Errorf("%v offered a login", args)
 		}
 	}

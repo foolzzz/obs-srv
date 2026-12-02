@@ -170,14 +170,14 @@ users:
 
 ### 10.1 形态
 
-管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，端口约定为 6066。默认只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`），配置成其他地址时服务拒绝启动，除非显式设置 `OBS_ADMIN_ALLOW_PUBLISHED=true`：这时允许非回环地址（容器里要监听 `0.0.0.0`，Docker 才能把端口发布出去），服务在启动时打一条 WARN，说明这个端口只能发布在宿主机的回环地址上。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，Host 只接受回环名称（任意端口），带 `Origin` 的请求一律拒绝。
+管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，端口约定为 6066。默认只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`），配置成其他地址时服务拒绝启动，除非显式设置 `OBS_ADMIN_ALLOW_PUBLISHED=true`：这时允许非回环地址（容器里要监听 `0.0.0.0`，Docker 才能把端口发布出去），服务在启动时打一条 WARN，说明这个端口只能发布在宿主机的回环地址上。它是独立的 `http.Server`，超时和优雅关闭与主服务一致。管理口不检查 `Host` 和 `Origin`：保护它的是网络位置（只在回环或只发布到宿主机回环）加上凭证。
 
 管理口不对外网开放，从下面两条路进去，都是在本机直接运行 `obs-cli admin ...`：
 
 - 本机 Docker：compose 在容器里设 `OBS_ADMIN_LISTEN=0.0.0.0:6066` 和 `OBS_ADMIN_ALLOW_PUBLISHED=true`，并只发布到宿主机回环：`127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`，绝不发布到所有网卡。
 - k8s：StatefulSet 里 `OBS_ADMIN_LISTEN=127.0.0.1:6066`（不设 `OBS_ADMIN_ALLOW_PUBLISHED`），不放进 Service 和 Ingress，用 `kubectl port-forward pod/obs-srv-0 6066` 访问：port-forward 的终点是 Pod 自己的回环。
 
-风险：`OBS_ADMIN_ALLOW_PUBLISHED=true` 配合把端口发布到所有网卡，会把管理接口暴露给网络，这时只剩 admin key 和“1 分钟内 3 次失败封禁 5 分钟”的限流在保护它。所以文档、compose 和启动时的警告都要求只发布到宿主机的回环地址。
+风险：`OBS_ADMIN_ALLOW_PUBLISHED=true` 配合把端口发布到所有网卡，会把管理接口暴露给网络，这时只剩管理凭证（账号密码、admin key）和“1 分钟内 3 次失败封禁 5 分钟”的限流在保护它。所以文档、compose 和启动时的警告都要求只发布到宿主机的回环地址。
 
 接口修改的就是配置文件：读入、修改、校验、原子写回，然后立即走第 9 节的热生效流程，调用返回时改动已经生效。应用失败（例如新 space 的目录建不出来）时，把改动前的文件内容写回并重新加载，错误返回给调用方。配置文件要放在服务可写的位置：
 
@@ -189,7 +189,15 @@ users:
 
 所有写入配置的操作（接口的和本机命令的）是同一个事务，持有同一把锁（进程内互斥加文件锁）直到整件事做完：确认历史 → 读入修改校验写回 → 重新加载 → 提交历史；重新加载或提交失败时回滚，回滚是比较后交换：只有文件内容仍是这次事务写下的才写回旧内容，否则报冲突、不覆盖别人的改动。本机命令失败时以非零状态退出，不会打印“已吊销”却没有记录。
 
-admin key 存在配置文件的 `admins` 里：`[{name, sha256, expires}]`，`expires` 必填，最长 365 天。管理接口不能读也不能改 `admins`（接口的编辑 API 只重写 `callers`、`users`、`spaces` 三段，其余原样保留）。admin key 只在管理口认证；普通 key 在管理口是 401；admin key 在主端口和未知 key 一样是 401。
+管理口有两种凭证：admin 账号（名字加密码，给在终端前的人用）和 admin key（给自动化用）。
+
+**admin 账号**存在配置文件的 `admin_accounts` 里：`[{name, password_bcrypt, must_change_password}]`，密码用 bcrypt（cost 12）存哈希，名字的规则和 user 名一样，校验时哈希必须能解析。启动时如果配置里既没有 admin 账号也没有 admin key，服务创建默认账号 `admin`（密码 `admin123`，`must_change_password: true`），走配置事务，历史提交的作者是 `local`、信息是 `admin.account.default admin`，不含密码和哈希，并打一条 WARN：默认密码在改掉之前一直有效。用户改过密码、或者删掉账号而 admin key 还在时不会再创建（条件是“一个管理凭证都没有”）。
+
+登录：`POST /admin/v1/login {name, password}` 返回 `{token, expires_at, must_change_password}`。token 是 `obsadm_` 加 32 字节随机数的 base64url，服务端内存里只留它的哈希，12 小时过期，重启即失效（重新登录就行）。session token 在管理口和 admin key 一样认证，在 `/v1` 和 `/mcp` 上和任何未知 key 一样是 401。密码一律用 bcrypt 比较，名字不存在时也比较一个假哈希，响应时间不暴露账号是否存在。session 还和登录时的密码哈希绑定：账号被删、密码在别处（本机命令）改了，session 立即失效。
+
+强制改密：`must_change_password` 为 true 时，该账号的 session 只能调 `POST /admin/v1/passwd` 和 `GET /admin/v1/whoami`，其余一律 403 `password_change_required`。`POST /admin/v1/passwd {old, new}`：新密码至少 12 个字符（最多 72 字节，bcrypt 的上限），不能等于旧密码或 `admin123`；成功后清除标志，作为配置事务写历史 `admin.passwd <name>`（作者是账号名），并让该账号的其他 session 失效（当前 session 保留）。只有 session 能调，admin key 没有密码（403）。管理口的编辑 API 同样不能读也不能改 `admin_accounts`，只有这两个端点和本机命令能动凭证。
+
+**admin key** 存在配置文件的 `admins` 里：`[{name, sha256, expires}]`，`expires` 必填，最长 365 天。管理接口不能读也不能改 `admins`（接口的编辑 API 只重写 `callers`、`users`、`spaces` 三段，其余原样保留）。admin key 只在管理口认证；普通 key 在管理口是 401；admin key 在主端口和未知 key 一样是 401。
 
 ### 10.2 命令
 
@@ -211,16 +219,21 @@ obs-cli admin key list
 
 obs-cli admin audit [--limit 50]
 
-obs-cli admin login [--url URL] [--api-key-stdin]   # 不回显，先用 whoami 验证再保存
+obs-cli admin login [--url URL]                      # 问账号（默认 admin）和密码，密码不回显；要强制改密就接着问新密码两次
+obs-cli admin login --password-stdin [--name N]      # 脚本用：从 stdin 读一行密码
+obs-cli admin login --api-key-stdin                  # 保存 admin key（自动化用）
 obs-cli admin logout
-obs-cli admin whoami
+obs-cli admin passwd                                 # 旧密码一次、新密码两次，都不回显
+obs-cli admin whoami                                 # 显示用的是 key 还是账号，以及过期时间
 obs-cli admin backup  --space S [-o FILE]           # git bundle
 obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的区
 ```
 
-`login` 把 admin key 存到 `~/.config/obs-cli/admin.key`（权限 0600），把 `admin: {url, api_key_file}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`），默认地址 `http://127.0.0.1:6066`；验证失败时什么都不写。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没配置 admin key 时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
+`login` 默认交互：问地址、账号名（默认 `admin`）和密码（`golang.org/x/term`，不回显），调 `login`，如果返回 `must_change_password` 就提示输入两次新密码并调 `passwd`，再用新密码登录一次；成功后把 session token 存到 `~/.config/obs-cli/admin.key`（权限 0600，原子写，和以前存 admin key 的位置相同），把 `admin: {url, api_key_file}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`），默认地址 `http://127.0.0.1:6066`；任何一步失败都什么都不写。`--password-stdin` 给脚本用（账号名用 `--name`，默认 `admin`；账号要强制改密时无法在没有终端时回答，报错退出码 2，什么都不存）；`--api-key-stdin` 保留原来的 admin key 路径。session 过期或失效时：终端里问是否重新登录并接着执行原命令，非终端报错加提示（退出码 2）。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没登录时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
 
-第一个 admin key 在放配置文件的机器上用 `obs-srv admin-key gen --name N [--config PATH]` 创建（`--config` 默认取 `OBS_CONFIG`）：在容器里 `docker compose exec obs-srv obs-srv admin-key gen --name me`（Linux 上配置目录属于 uid 10001，只能这样），或 macOS Docker Desktop 上直接在宿主机对挂载的配置目录运行。
+第一次使用直接 `obs-cli admin login`：新部署有 `admin` / `admin123`，第一次登录就会要求改密。风险：改密之前，任何能访问管理口的本机程序（包括 AI agent）都能用默认密码登录，进而给自己签发绑定所有 space 的 key，所以启动后要立刻改。忘记密码时在放配置文件的机器上运行 `obs-srv admin-password reset --name NAME [--config PATH] [--stdin]`：从终端读两次新密码（或用 `--stdin` 读一行），规则和 `passwd` 相同，账号不存在就创建，`must_change_password` 置 false，所有权检查和配置事务与 `admin-key` 相同（历史提交作者 `local`，信息 `admin-password.reset <name>`），运行中的服务经热加载接受新密码并使该账号的 session 失效。
+
+admin key 仍可用于自动化，第一个 admin key 在放配置文件的机器上用 `obs-srv admin-key gen --name N [--config PATH]` 创建（`--config` 默认取 `OBS_CONFIG`）：在容器里 `docker compose exec obs-srv obs-srv admin-key gen --name me`（Linux 上配置目录属于 uid 10001，只能这样），或 macOS Docker Desktop 上直接在宿主机对挂载的配置目录运行。
 
 备份走管理接口：`GET /admin/v1/backup?space=S` 流式返回该 space 全部 ref 的 git bundle，`GET /admin/v1/archive?space=S` 返回该 space 目录的 tar.gz（含 `.git` 和不进 git 的区）。一致性：服务先持有该 space 的写锁，把快照写到临时文件，释放锁，再把文件发给客户端，所以慢客户端不会阻塞写入，发出去的内容就是快照那一刻的状态。space 不存在返回 404。每次调用记日志和指标（`op` 为 backup、archive），不进配置的 git 历史。
 
@@ -230,19 +243,21 @@ obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的
 
 | 措施 | 说明 |
 |---|---|
-| 凭证分离 | admin key 只能调管理接口，不能访问任何 space 的内容。普通 key 调不了管理接口 |
+| 凭证分离 | admin 账号的 session 和 admin key 只能调管理接口，不能访问任何 space 的内容。普通 key 调不了管理接口，session token 在 `/v1`、`/mcp` 上是 401 |
 | admin key 只能在本机生成 | `obs-srv admin-key gen --name N [--expires 90d|YYYY-MM-DD]` 在服务所在的机器或容器里运行，把 `obs_` 加 32 字节随机数的 base64url 编码生成的 key 打印一次，把哈希写进配置的 `admins`（同名则替换）；`obs-srv admin-key revoke --name N` 删除。管理接口不能创建、修改、列出 admin key。运行中的服务在下一次配置检查（5 秒内）起接受新 key |
 | 强制过期 | admin key 必须带过期时间，默认 90 天，最长 365 天（配置校验也检查） |
 | 只监听回环地址 | 见 10.1 |
-| 审计 | 每次成功的管理操作是配置目录这个 git 仓库里的一个提交：作者是 admin key 的名字，信息是 `<操作> <对象>` 加来源地址，`obs-cli admin audit` 列出（时间、admin、操作、对象、来源）。本机命令 `obs-srv admin-key gen/revoke` 同样提交，作者是 `local`。失败的尝试（认证失败、校验失败）只进服务日志和指标。key 明文、哈希、token 不进提交信息和日志 |
+| 审计 | 每次成功的管理操作是配置目录这个 git 仓库里的一个提交：作者是 admin key 的名字，信息是 `<操作> <对象>` 加来源地址，`obs-cli admin audit` 列出（时间、admin、操作、对象、来源）。本机命令 `obs-srv admin-key gen/revoke`、`obs-srv admin-password reset` 和启动时创建默认账号同样提交，作者是 `local`；改密（`admin.passwd`）的作者是账号名。失败的尝试（认证失败、校验失败）只进服务日志和指标。key 明文、哈希、token 不进提交信息和日志 |
 | 配置有历史 | 配置目录是一个独立的 git 仓库（第一次管理写入时初始化，只按路径暂存配置文件），可以查看和回滚。仓库里已有的手工改动在下一次写入前先记一条 `snapshot`，作者是 `local` |
 | 不能删数据 | 管理接口只能停用 space。删除数据要在本机手工操作 |
-| 限流 | 管理接口上的认证失败按来源地址限流，1 分钟内 3 次失败封禁 5 分钟（封禁期间该地址的合法 key 也被拒） |
+| 限流 | 先验证凭证：合法的 admin key 或 session 即使来自被封禁的地址也一律放行；只有失败的尝试（错误的 bearer、错误的登录）计数，也只有它们在封禁期间得到 429。1 分钟内 3 次失败封禁 5 分钟。封禁期间登录请求不验证密码直接 429（密码可以被猜，封禁必须挡住猜测）。没带任何凭证的请求不计数 |
+| 不检查 Host 和 Origin | 管理口不再检查 `Host` 和 `Origin`：保护它的是网络位置和凭证 |
+| 默认账号 | `admin` / `admin123` 只在没有任何管理凭证时创建，必须在第一次登录时改密；改密前的窗口见下面的剩余风险 |
 | 指标 | `obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total` |
 
 `space remove` 只把 space 从配置里移除（数据不动）；还有 key 绑定它时拒绝，加 `force` 则先解绑。没有 `spaces` 段的旧配置（单个 `default`，目录就是 `OBS_VAULT_DIR`）不能用接口新增 space，要先把 space 列表写进配置文件。
 
-剩余风险：admin key 泄露，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
+剩余风险：默认账号的密码在第一次改掉之前是公开的，任何能访问管理口的本机程序都能登录。admin key 或 session token 泄露，或者上面的窗口里，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
 
 ## 11. 存储与运维
 

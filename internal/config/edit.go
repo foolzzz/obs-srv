@@ -126,6 +126,22 @@ func (c *Config) TransactAdmins(fn func(*[]Admin) error, st Steps) (Change, erro
 	}, st)
 }
 
+// TransactAdminAccounts is Transact for the admin accounts.
+func (c *Config) TransactAdminAccounts(fn func(*[]AdminAccount) error, st Steps) (Change, error) {
+	return c.edit(func(raw []byte) ([]byte, error) {
+		var doc struct {
+			Accounts []AdminAccount `yaml:"admin_accounts"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("parse config %s: %w", c.ConfigFile, err)
+		}
+		if err := fn(&doc.Accounts); err != nil {
+			return nil, err
+		}
+		return replaceSections(raw, []section{{"admin_accounts", doc.Accounts, len(doc.Accounts) > 0}})
+	}, st)
+}
+
 func (c *Config) edit(mutate func(raw []byte) ([]byte, error), st Steps) (Change, error) {
 	editMu.Lock()
 	defer editMu.Unlock()

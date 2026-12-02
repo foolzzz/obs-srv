@@ -59,8 +59,12 @@ func TestRequestsWithoutCredentialDoNotLockOutAdmin(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		_, _ = bad.Spaces(context.Background())
 	}
-	_, err := e.admin.Spaces(context.Background())
+	_, err := bad.Spaces(context.Background())
 	wantCode(t, err, api.CodeRateLimited)
+	// A valid key passes from the blocked address.
+	if _, err := e.admin.Spaces(context.Background()); err != nil {
+		t.Fatalf("a valid key from a blocked address: %v", err)
+	}
 }
 
 // "localhost" passes the address check by name; what it resolved to is what

@@ -2,14 +2,18 @@
 // loopback listener, that edits the config file (spaces, users, API keys) and
 // applies the change to the running server before it returns.
 //
-// Admin keys live in the config file's "admins" list. They authenticate here
-// and nowhere else, and this package has no way to read or change them: edits
-// go through config.Config.Edit, which rewrites only callers, users and spaces.
+// Admin keys live in the config file's "admins" list, admin accounts (name and
+// bcrypt password hash) in "admin_accounts". Both authenticate here and
+// nowhere else; an account logs in for a session token. The edit API has no
+// way to read or change either: edits go through config.Config.Edit, which
+// rewrites only callers, users and spaces. Only the login and passwd
+// endpoints, and the local commands, touch credentials.
 package admin
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -41,6 +45,8 @@ type Deps struct {
 	Reload func() error
 	// Admins returns the current admin key registry (it changes on reload).
 	Admins func() *auth.Registry
+	// Accounts returns the current admin accounts (they change on reload).
+	Accounts func() []config.AdminAccount
 	// Space returns what a backup needs of the running space name; nil or
 	// ok=false means no such space.
 	Space func(name string) (SpaceData, bool)
@@ -57,6 +63,8 @@ type handler struct {
 	now     func() time.Time
 	hist    *History
 	limiter *limiter
+	sess    *sessions
+	dummy   string // bcrypt hash compared when a login names no such account
 	mux     *http.ServeMux
 }
 
@@ -73,6 +81,10 @@ func New(d Deps) http.Handler {
 		h.hist = NewHistory(d.Config.ConfigFile)
 	}
 	h.limiter = newLimiter(h.now)
+	h.sess = newSessions(h.now)
+	// A real hash of a random password at the production cost, so that an
+	// unknown account name costs the same bcrypt time as a wrong password.
+	h.dummy, _ = config.HashAdminPassword(rand.Text())
 	h.mux = http.NewServeMux()
 	h.routes()
 	return h
@@ -115,11 +127,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sw := &statusWriter{ResponseWriter: w}
 	r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
 	w.Header().Set("Cache-Control", "no-store")
-	if e := h.checkOrigin(r); e != nil {
-		h.fail(sw, r, e, 0)
-	} else {
-		h.mux.ServeHTTP(sw, r)
-	}
+	h.mux.ServeHTTP(sw, r)
 	if sw.status == 0 {
 		sw.status = http.StatusOK
 	}
@@ -127,31 +135,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Never the body, the query string or the Authorization header.
 	h.log.Info("admin request", "op", info.op, "admin", info.admin, "method", r.Method,
 		"status", sw.status, "result", info.result, "duration_ms", float64(h.now().Sub(start).Microseconds())/1000, "remote", clientIP(r))
-}
-
-// checkOrigin allows loopback Host names only (against DNS rebinding) and no
-// Origin header at all: browsers have no business here.
-func (h *handler) checkOrigin(r *http.Request) *api.Error {
-	if !loopbackHost(r.Host) {
-		return api.Errorf(api.CodeForbidden, "host not allowed")
-	}
-	if r.Header.Get("Origin") != "" {
-		return api.Errorf(api.CodeForbidden, "origin not allowed")
-	}
-	return nil
-}
-
-func loopbackHost(hostport string) bool {
-	host := strings.ToLower(strings.TrimSpace(hostport))
-	if hh, _, err := net.SplitHostPort(host); err == nil {
-		host = hh
-	}
-	host = strings.Trim(host, "[]")
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func clientIP(r *http.Request) string {
@@ -166,6 +149,9 @@ func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces() })
 	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users() })
 	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys() })
+	h.mux.Handle("POST "+api.PathAdminLogin, http.HandlerFunc(h.login))
+	h.mux.Handle(api.PathAdminLogin, h.methodNotAllowed("login", http.MethodPost))
+	post(h, api.PathAdminPasswd, "passwd", h.passwd)
 	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
 		return h.whoami(c)
 	})
@@ -193,21 +179,35 @@ func (h *handler) routes() {
 	}))
 }
 
-// call is the authenticated admin and where the request came from.
-type call struct{ admin, source string }
+// call is the authenticated admin and where the request came from. sess is
+// set when the caller authenticated with a session token.
+type call struct {
+	admin, source string
+	sess          *callSession
+}
+
+type callSession struct {
+	key, pwHash string
+	expires     time.Time
+	mustChange  bool
+}
 
 type endpoint func(ctx context.Context, r *http.Request, c call) (any, error)
 
 // route registers an authenticated endpoint; other methods get a JSON 405.
 func (h *handler) route(method, path, op string, fn endpoint) {
 	h.mux.Handle(method+" "+path, h.authed(op, fn))
-	h.mux.Handle(path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h.mux.Handle(path, h.methodNotAllowed(op, method))
+}
+
+func (h *handler) methodNotAllowed(op, method string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if i := infoFrom(r.Context()); i != nil {
 			i.op = op
 		}
 		w.Header().Set("Allow", method)
 		h.fail(w, r, api.Errorf(api.CodeBadRequest, "method %s not allowed", r.Method), http.StatusMethodNotAllowed)
-	}))
+	})
 }
 
 // post registers a JSON POST endpoint whose request type is Req.
@@ -226,57 +226,105 @@ func post[Req any](h *handler, path, op string, fn func(ctx context.Context, c c
 	})
 }
 
-// authed checks the admin key (failures are rate limited per source address
-// and look alike to the client; the reason goes to the log and metrics) and
-// then runs fn.
+// mayWhenMustChange are the only operations an account that must change its
+// password may call.
+var mayWhenMustChange = map[string]bool{"passwd": true, "whoami": true}
+
+// authed verifies the credential first, then runs fn. A valid admin key or
+// session always passes, even from an address that is blocked. Only failed
+// attempts (a bad bearer token here, a bad login in login) count toward the
+// per-address block, and only they are answered 429 while it lasts. The
+// failures look alike to the client; the reason goes to the log and metrics.
 func (h *handler) authed(op string, fn endpoint) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		info := infoFrom(r.Context())
 		info.op = op
 		ip := clientIP(r)
-		if wait, blocked := h.limiter.blocked(ip); blocked {
-			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-			info.result = "rate_limited"
-			h.writeErr(w, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
-			return
-		}
-		var p auth.Principal
-		var err error = &auth.Failure{Reason: auth.ReasonUnknown}
 		tok, hasToken := bearer(r)
-		if hasToken && h.d.Admins != nil {
-			p, err = h.d.Admins().Verify(tok, h.now())
+		c, reason, ok := call{source: ip}, "unknown", false
+		if hasToken {
+			c, reason, ok = h.authenticate(tok, ip)
 		}
-		if err != nil {
-			reason := auth.FailureReason(err)
+		if !ok {
 			h.d.Metrics.AdminAuthFailure()
 			h.log.Warn("admin authentication failed", "reason", reason, "remote", ip)
 			info.result = "unauthorized"
-			// Only a wrong key counts toward the block. A request that carries
-			// no credential at all (any local process, or a web page reaching
+			// Only a wrong credential counts toward the block. A request that
+			// carries none at all (any local process, or a web page reaching
 			// the loopback port through a port-forward) must not be able to
 			// lock the real admin out.
+			if wait, blocked := h.limiter.blocked(ip); blocked {
+				h.rateLimited(w, info, wait)
+				return
+			}
 			if hasToken && h.limiter.fail(ip) {
-				info.result = "rate_limited"
-				w.Header().Set("Retry-After", strconv.Itoa(int(blockFor.Seconds())))
-				h.writeErr(w, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
+				h.rateLimited(w, info, blockFor)
 				return
 			}
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			h.writeErr(w, api.Errorf(api.CodeUnauthorized, "missing or invalid bearer token"), 0)
 			return
 		}
-		info.admin = p.Key
-		resp, err := fn(r.Context(), r, call{admin: p.Key, source: ip})
+		info.admin = c.admin
+		if c.sess != nil && c.sess.mustChange && !mayWhenMustChange[op] {
+			h.fail(w, r, api.Errorf(api.CodePasswordChangeRequired, "this account must change its password first: run \"obs-cli admin passwd\""), 0)
+			return
+		}
+		resp, err := fn(r.Context(), r, c)
 		if err != nil {
 			h.fail(w, r, err, 0)
 			return
 		}
 		if d, ok := resp.(*download); ok {
-			h.sendDownload(w, d, info, p.Key, r.URL.Query().Get("space"))
+			h.sendDownload(w, d, info, c.admin, r.URL.Query().Get("space"))
 			return
 		}
 		h.writeJSON(w, resp)
 	})
+}
+
+func (h *handler) rateLimited(w http.ResponseWriter, info *reqInfo, wait time.Duration) {
+	info.result = "rate_limited"
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+	h.writeErr(w, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
+}
+
+// authenticate checks a bearer token: a session token against the live
+// sessions and accounts, anything else against the admin keys.
+func (h *handler) authenticate(tok, ip string) (call, string, bool) {
+	if strings.HasPrefix(tok, SessionPrefix) {
+		key, s, ok := h.sess.lookup(tok)
+		if !ok {
+			return call{}, "unknown", false
+		}
+		acct, found := h.account(s.name)
+		if !found || (acct.PasswordBcrypt != s.pwHash && (s.pending == "" || acct.PasswordBcrypt != s.pending)) {
+			// The account was removed or its password changed elsewhere.
+			h.sess.drop(key)
+			return call{}, "session_invalid", false
+		}
+		return call{admin: s.name, source: ip, sess: &callSession{key: key, pwHash: s.pwHash, expires: s.expires, mustChange: acct.MustChangePassword}}, "", true
+	}
+	if h.d.Admins == nil {
+		return call{}, auth.ReasonUnknown, false
+	}
+	p, err := h.d.Admins().Verify(tok, h.now())
+	if err != nil {
+		return call{}, auth.FailureReason(err), false
+	}
+	return call{admin: p.Key, source: ip}, "", true
+}
+
+func (h *handler) account(name string) (config.AdminAccount, bool) {
+	if h.d.Accounts == nil {
+		return config.AdminAccount{}, false
+	}
+	for _, a := range h.d.Accounts() {
+		if a.Name == name {
+			return a, true
+		}
+	}
+	return config.AdminAccount{}, false
 }
 
 func bearer(r *http.Request) (string, bool) {

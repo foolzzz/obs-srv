@@ -110,18 +110,19 @@ Release images are multi-arch (`linux/amd64`, `linux/arm64`). The tag `latest` p
 
 ### Admin interface
 
-The admin interface (spaces, users, API keys, backups) is a second listener on port 6066. The compose file sets `OBS_ADMIN_LISTEN=0.0.0.0:6066` with `OBS_ADMIN_ALLOW_PUBLISHED=true` inside the container and publishes it as `127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`: loopback of the host only, never all interfaces. Docker can only publish a port the process listens on from the container's own network, which is why the container listens on `0.0.0.0` (that needs the switch); the host side is what keeps it private. The binary's own default is `off`, and without `OBS_ADMIN_ALLOW_PUBLISHED` any non-loopback address makes the server refuse to start. If you set the switch, the server logs a warning. Publishing the port on all interfaces would expose the admin API to the network, leaving the admin key and the limit of three failed logins per minute per source address (then five minutes blocked) as the only protection.
+The admin interface (spaces, users, API keys, backups) is a second listener on port 6066. The compose file sets `OBS_ADMIN_LISTEN=0.0.0.0:6066` with `OBS_ADMIN_ALLOW_PUBLISHED=true` inside the container and publishes it as `127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`: loopback of the host only, never all interfaces. Docker can only publish a port the process listens on from the container's own network, which is why the container listens on `0.0.0.0` (that needs the switch); the host side is what keeps it private. The binary's own default is `off`, and without `OBS_ADMIN_ALLOW_PUBLISHED` any non-loopback address makes the server refuse to start. If you set the switch, the server logs a warning. Publishing the port on all interfaces would expose the admin API to the network, leaving the admin credentials and the limit of three failed attempts per minute per source address (then five minutes blocked) as the only protection. The listener checks neither `Host` nor `Origin`.
 
 ```bash
-docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me   # printed once
-obs-cli admin login                                         # key typed without echo, checked, then saved (mode 0600)
+obs-cli admin login                                         # admin / admin123 on a fresh server; asks for a new password at once
+obs-cli admin passwd                                        # change the password later
+docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me   # optional admin key for automation, printed once
 obs-cli admin space list
 obs-cli admin key add --user bot --name main --space default
 obs-cli admin backup --space default                        # git bundle of the space
 obs-cli admin archive --space default                       # tar.gz including inbox/ and generated/
 ```
 
-`obs-cli admin login` saves `~/.config/obs-cli/admin.key` and an `admin:` entry (address and key file) in the obs-cli config; `OBS_ADMIN_URL`, `OBS_ADMIN_KEY` and `OBS_ADMIN_KEY_FILE` override it, and `obs-cli admin logout` removes it. Plain http is only accepted to a loopback host; use https for anything else.
+A server with no admin account and no admin key creates the account `admin` with the password `admin123` at startup and logs a WARN; the first login must change it (at least 12 characters). Until then any local program that can reach the admin port, an AI agent included, can log in as `admin`: change it right after the first start. `obs-srv admin-password reset --name admin` (inside the container, like `admin-key`) sets a new password when it is lost, and ends that account's sessions. Admin keys remain available for automation. `obs-cli admin login` saves the session token (12 hours) or key to `~/.config/obs-cli/admin.key` and an `admin:` entry (address and key file) in the obs-cli config; `OBS_ADMIN_URL`, `OBS_ADMIN_KEY` and `OBS_ADMIN_KEY_FILE` override it, and `obs-cli admin logout` removes it. Plain http is only accepted to a loopback host; use https for anything else.
 
 Backups stream from the server: it takes the space's write lock, writes the bundle (or tar.gz) to a temporary file in `/tmp`, releases the lock, then sends the file, so writers wait only for the snapshot and never for the download. Each call is logged and counted (`obs_admin_requests_total{op="backup"|"archive"}`) and does not appear in the config history. Restore as with the data targets: `git clone FILE dir` or `tar -xzf`, then `make vault-import SRC=dir SPACE=NAME FORCE=1`.
 

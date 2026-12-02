@@ -78,6 +78,18 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		}
 		return err
 	}
+	if cfg.ConfigFile != "" && (opts.AdminListener != nil || (cfg.AdminListen != "" && cfg.AdminListen != "off")) {
+		// No admin credential at all: start with the default account, which
+		// must change its password at its first login.
+		next, created, err := admin.EnsureDefaultAccount(ctx, cfg, nil)
+		switch {
+		case err != nil:
+			log.Error("could not create the default admin account; the admin interface has no login until you create an admin key or account", "err", err.Error())
+		case created:
+			cfg = next
+			log.Warn("the default admin account admin is active with the default password; log in with obs-cli admin login, it asks for a new password at once. Until then any local program that can reach the admin port can log in as admin")
+		}
+	}
 	m := metrics.New()
 	h := newHost(loopCtx, cfg, version, log, m)
 	if err := h.apply(cfg); err != nil {
@@ -123,7 +135,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		case !isLoopback(adminLn):
 			log.Warn("the admin interface listens on a non-loopback address because OBS_ADMIN_ALLOW_PUBLISHED is set; "+
 				"publish this port only on a host loopback address (for example 127.0.0.1:6066:6066 in Docker), never on all interfaces: "+
-				"the admin key and the failed-login limit are then its only protection",
+				"the admin credentials and the failed-login limit are then its only protection",
 				"addr", adminLn.Addr().String())
 		}
 	}
@@ -160,9 +172,10 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		adminSrv = &http.Server{
 			Handler: admin.New(admin.Deps{
 				Config: cfg, Reload: func() error { return h.reload(true) },
-				Admins:  func() *auth.Registry { return h.admins.Load() },
-				Space:   h.spaceData,
-				Metrics: m, Logger: log,
+				Admins:   func() *auth.Registry { return h.admins.Load() },
+				Accounts: func() []config.AdminAccount { return *h.accounts.Load() },
+				Space:    h.spaceData,
+				Metrics:  m, Logger: log,
 			}),
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       60 * time.Second,

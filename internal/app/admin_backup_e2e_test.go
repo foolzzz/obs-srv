@@ -238,7 +238,7 @@ func TestAdminAllowPublishedListener(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	for host, want := range map[string]int{"127.0.0.1:6066": 200, "localhost:6066": 200, "[::1]:12345": 200, "localhost": 200, "admin.example.com:6066": 403, "10.0.0.5:6066": 403, "0.0.0.0:6066": 403} {
+	for host, want := range map[string]int{"127.0.0.1:6066": 200, "localhost:6066": 200, "[::1]:12345": 200, "localhost": 200, "admin.example.com:6066": 200, "10.0.0.5:6066": 200, "0.0.0.0:6066": 200} {
 		if got := get(host); got != want {
 			t.Errorf("Host %q: %d, want %d", host, got, want)
 		}

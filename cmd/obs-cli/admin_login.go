@@ -68,9 +68,9 @@ func (e *env) resolveAdmin(ctx context.Context) (adminURL, key string, err error
 // offers the login flow on a terminal and never prompts otherwise.
 func (e *env) adminFirstRun(ctx context.Context) (string, string, error) {
 	if !e.tty() {
-		return "", "", &exitErr{exitUsage, `no admin key configured; run "obs-cli admin login" (or set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE). Create the first admin key with "obs-srv admin-key gen --name NAME" on the server`}
+		return "", "", &exitErr{exitUsage, `not logged in to the admin interface; run "obs-cli admin login" (or set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE). A new server has the account admin with the password admin123 (it asks for a new one at the first login); an admin key comes from "obs-srv admin-key gen --name NAME" on the server`}
 	}
-	fmt.Fprintln(e.stdout, "No admin key configured.")
+	fmt.Fprintln(e.stdout, "Not logged in to the admin interface.")
 	fmt.Fprint(e.stdout, "Run `obs-cli admin login` now? [Y/n] ")
 	ans, err := e.line()
 	if err != nil {
@@ -79,7 +79,7 @@ func (e *env) adminFirstRun(ctx context.Context) (string, string, error) {
 	if a := strings.ToLower(ans); a != "" && a != "y" && a != "yes" {
 		return "", "", &exitErr{exitUsage, ""}
 	}
-	if err := e.adminLogin(ctx, "", false); err != nil {
+	if err := e.adminLogin(ctx, adminLoginOpts{}); err != nil {
 		return "", "", err
 	}
 	return e.resolveAdmin(ctx)
@@ -87,12 +87,20 @@ func (e *env) adminFirstRun(ctx context.Context) (string, string, error) {
 
 func setupAdminLogin(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 	urlFlag := fs.String("url", "", "admin interface URL (default "+defaultAdminURL+")")
-	keyStdin := fs.Bool("api-key-stdin", false, "read the admin key from stdin")
+	keyStdin := fs.Bool("api-key-stdin", false, "read an admin key from stdin and save it instead of logging in with an account")
+	pwStdin := fs.Bool("password-stdin", false, "read the account password from stdin (for scripts)")
+	name := fs.String("name", "", "account name for --password-stdin (default "+defaultAdminAccount+")")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 			return err
 		}
-		return c.env.adminLogin(ctx, *urlFlag, *keyStdin)
+		if *keyStdin && *pwStdin {
+			return usageErrorf("use either --api-key-stdin or --password-stdin")
+		}
+		if *name != "" && !*pwStdin {
+			return usageErrorf("--name goes with --password-stdin; the interactive login asks for it")
+		}
+		return c.env.adminLogin(ctx, adminLoginOpts{url: *urlFlag, keyStdin: *keyStdin, passwordStdin: *pwStdin, name: *name})
 	}
 }
 
@@ -105,26 +113,41 @@ func setupAdminLogout(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 	}
 }
 
-// adminLogin asks for (or takes) the address and admin key, checks them with
-// the admin whoami call, and only then writes the key file and the config
-// entry, together or not at all.
-func (e *env) adminLogin(ctx context.Context, rawURL string, keyStdin bool) error {
-	prompts := !keyStdin
+const defaultAdminAccount = "admin"
+
+type adminLoginOpts struct {
+	url           string
+	keyStdin      bool // save an admin key read from stdin
+	passwordStdin bool // log in with the account password read from stdin
+	name          string
+	replace       bool // overwrite a saved login without asking (a session that ran out)
+}
+
+// adminLogin logs in to the admin interface and saves what it got, together
+// with the address, or nothing at all. By default it asks for an account name
+// and password, exchanges them for a session token, and, if the server says
+// the password must change, asks for a new one and logs in again with it.
+// --api-key-stdin saves an admin key instead; --password-stdin is the
+// account login for scripts.
+func (e *env) adminLogin(ctx context.Context, o adminLoginOpts) error {
+	stdinMode := o.keyStdin || o.passwordStdin
+	prompts := !stdinMode
 	if prompts && !e.tty() {
-		return usageErrorf("login needs a terminal; in scripts use --url URL --api-key-stdin")
+		return usageErrorf("login needs a terminal; in scripts use --url URL --password-stdin [--name NAME] or --api-key-stdin")
 	}
 	doc, err := e.loadConfigDoc()
 	if err != nil {
 		return err
 	}
-	if _, exists := doc["admin"]; exists && prompts {
-		fmt.Fprint(e.stdout, "An admin key is already configured. Overwrite? [y/N] ")
+	if _, exists := doc["admin"]; exists && prompts && !o.replace {
+		fmt.Fprint(e.stdout, "An admin login is already saved. Overwrite? [y/N] ")
 		ans, _ := e.line()
 		if a := strings.ToLower(ans); a != "y" && a != "yes" {
 			return &exitErr{exitError, "aborted, nothing changed"}
 		}
 	}
-	if rawURL == "" && keyStdin {
+	rawURL := o.url
+	if rawURL == "" && stdinMode {
 		if rawURL = strings.TrimSpace(e.getenv("OBS_ADMIN_URL")); rawURL == "" {
 			rawURL = defaultAdminURL
 		}
@@ -142,51 +165,39 @@ func (e *env) adminLogin(ctx context.Context, rawURL string, keyStdin bool) erro
 	if err != nil {
 		return err
 	}
-	if err := checkAdminURL(adminURL); err != nil { // before the key goes anywhere
+	if err := checkAdminURL(adminURL); err != nil { // before the key or password goes anywhere
 		return err
 	}
 
-	var key string
-	if keyStdin {
+	var secret string // the admin key, or the session token
+	if o.keyStdin {
 		b, err := io.ReadAll(io.LimitReader(e.stdin, maxKeyBytes+1))
 		if err != nil {
 			return fmt.Errorf("read the admin key from stdin: %w", err)
 		}
-		key = strings.TrimSpace(string(b))
-	} else {
-		if e.readSecret == nil {
-			return usageErrorf("login needs a terminal")
+		secret = strings.TrimSpace(string(b))
+		if secret == "" || len(secret) > maxKeyBytes || strings.ContainsAny(secret, " \t\r\n") {
+			return usageErrorf("the admin key is empty, too long or contains whitespace")
 		}
-		fmt.Fprint(e.stdout, "Admin key (obs_...): ")
-		key, err = e.readSecret()
-		fmt.Fprintln(e.stdout)
-		if err != nil {
-			return fmt.Errorf("read the admin key: %w", err)
-		}
-		key = strings.TrimSpace(key)
-	}
-	if key == "" || len(key) > maxKeyBytes || strings.ContainsAny(key, " \t\r\n") {
-		return usageErrorf("the admin key is empty, too long or contains whitespace")
+	} else if secret, err = e.accountLogin(ctx, adminURL, o); err != nil {
+		return err
 	}
 
 	vctx, cancel := context.WithTimeout(ctx, loginTimeout)
 	defer cancel()
-	who, err := (&api.AdminClient{BaseURL: adminURL, Token: key}).Whoami(vctx)
+	who, err := (&api.AdminClient{BaseURL: adminURL, Token: secret}).Whoami(vctx)
 	if err != nil {
-		var ae *api.Error
-		switch {
-		case errors.As(err, &ae) && ae.Code == api.CodeUnauthorized:
-			return &exitErr{exitUsage, "the admin key was rejected by " + adminURL + "; nothing was saved"}
-		case errors.As(err, &ae):
-			return fmt.Errorf("%s answered: %w (nothing was saved)", adminURL, err)
+		return adminConnectError(err, adminURL, "the admin key")
+	}
+	if who.Account != "" {
+		fmt.Fprintf(e.stdout, "Connected: account=%s, session expires %s\n", who.Account, fmtSessionTime(who.Expires))
+	} else {
+		exp := "never"
+		if who.Expires != nil {
+			exp = who.Expires.UTC().Format(time.DateOnly)
 		}
-		return fmt.Errorf("cannot reach %s: %w (nothing was saved; is the admin port published or port-forwarded?)", adminURL, err)
+		fmt.Fprintf(e.stdout, "Connected: admin key=%s, expires %s\n", who.Key, exp)
 	}
-	exp := "never"
-	if who.Expires != nil {
-		exp = who.Expires.UTC().Format(time.DateOnly)
-	}
-	fmt.Fprintf(e.stdout, "Connected: admin key=%s, expires %s\n", who.Key, exp)
 
 	keyPath := filepath.Join(e.configDir(), adminKeyFileName)
 	doc["admin"] = map[string]any{"url": adminURL, "api_key_file": keyPath}
@@ -195,13 +206,172 @@ func (e *env) adminLogin(ctx context.Context, rawURL string, keyStdin bool) erro
 		return fmt.Errorf("encode config: %w", err)
 	}
 	if err := writeFilesAtomic(e.configDir(),
-		fileWrite{keyPath, []byte(key + "\n")},
+		fileWrite{keyPath, []byte(secret + "\n")},
 		fileWrite{e.configPath(), cfgBytes}); err != nil {
 		return fmt.Errorf("save: %w", err)
 	}
 	fmt.Fprintf(e.stdout, "Saved to %s\n", e.configPath())
 	return nil
 }
+
+// adminConnectError explains a failed call made while logging in.
+func adminConnectError(err error, adminURL, what string) error {
+	var ae *api.Error
+	switch {
+	case errors.As(err, &ae) && ae.Code == api.CodeUnauthorized:
+		return &exitErr{exitUsage, what + " was rejected by " + adminURL + "; nothing was saved"}
+	case errors.As(err, &ae) && ae.Code == api.CodeRateLimited:
+		return &exitErr{exitError, adminURL + " is blocking this address after failed attempts; try again in a few minutes (nothing was saved)"}
+	case errors.As(err, &ae):
+		return fmt.Errorf("%s answered: %w (nothing was saved)", adminURL, err)
+	}
+	return fmt.Errorf("cannot reach %s: %w (nothing was saved; is the admin port published or port-forwarded?)", adminURL, err)
+}
+
+func fmtSessionTime(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return t.UTC().Format("2006-01-02 15:04 MST")
+}
+
+// accountLogin logs in with an account name and password (typed, or the
+// password from stdin) and returns the session token. If the account must
+// change its password it asks for a new one (twice), changes it and logs in
+// again with it.
+func (e *env) accountLogin(ctx context.Context, adminURL string, o adminLoginOpts) (string, error) {
+	name := o.name
+	var pw string
+	if o.passwordStdin {
+		if name == "" {
+			name = defaultAdminAccount
+		}
+		b, err := io.ReadAll(io.LimitReader(e.stdin, maxKeyBytes+1))
+		if err != nil {
+			return "", fmt.Errorf("read the password from stdin: %w", err)
+		}
+		pw = strings.TrimRight(strings.SplitN(string(b), "\n", 2)[0], "\r")
+	} else {
+		if e.readSecret == nil {
+			return "", usageErrorf("login needs a terminal")
+		}
+		fmt.Fprintf(e.stdout, "Account [%s]: ", defaultAdminAccount)
+		var err error
+		if name, err = e.line(); err != nil {
+			return "", fmt.Errorf("read the account name: %w", err)
+		}
+		if name == "" {
+			name = defaultAdminAccount
+		}
+		if pw, err = e.secretPrompt("Password: "); err != nil {
+			return "", err
+		}
+	}
+	if pw == "" {
+		return "", usageErrorf("the password is empty")
+	}
+	client := &api.AdminClient{BaseURL: adminURL}
+	lctx, cancel := context.WithTimeout(ctx, loginTimeout)
+	defer cancel()
+	resp, err := client.Login(lctx, api.AdminLoginRequest{Name: name, Password: pw})
+	if err != nil {
+		return "", adminConnectError(err, adminURL, "the account name or password")
+	}
+	if !resp.MustChangePassword {
+		return resp.Token, nil
+	}
+	if o.passwordStdin {
+		return "", &exitErr{exitUsage, "the account " + name + " must change its password first; run \"obs-cli admin login\" in a terminal (nothing was saved)"}
+	}
+	fmt.Fprintf(e.stdout, "The password of %s must be changed now (at least %d characters).\n", name, minNewPassword)
+	next, err := e.newPasswordPrompt()
+	if err != nil {
+		return "", err
+	}
+	client.Token = resp.Token
+	if _, err := client.Passwd(lctx, api.AdminPasswdRequest{Old: pw, New: next}); err != nil {
+		var ae *api.Error
+		if errors.As(err, &ae) && ae.Code == api.CodeBadRequest {
+			return "", &exitErr{exitUsage, ae.Message + " (the password was not changed; nothing was saved)"}
+		}
+		return "", adminConnectError(err, adminURL, "the session")
+	}
+	fmt.Fprintln(e.stdout, "Password changed.")
+	client.Token = ""
+	resp, err = client.Login(lctx, api.AdminLoginRequest{Name: name, Password: next})
+	if err != nil {
+		return "", fmt.Errorf("the password was changed, but logging in again failed: %w", err)
+	}
+	return resp.Token, nil
+}
+
+// minNewPassword mirrors the server's rule for the prompt text only; the
+// server decides.
+const minNewPassword = 12
+
+// secretPrompt reads one secret line without echo.
+func (e *env) secretPrompt(prompt string) (string, error) {
+	if e.readSecret == nil {
+		return "", usageErrorf("this needs a terminal")
+	}
+	fmt.Fprint(e.stdout, prompt)
+	s, err := e.readSecret()
+	fmt.Fprintln(e.stdout)
+	if err != nil {
+		return "", fmt.Errorf("read the password: %w", err)
+	}
+	return s, nil
+}
+
+// newPasswordPrompt asks twice for a new password.
+func (e *env) newPasswordPrompt() (string, error) {
+	a, err := e.secretPrompt("New password: ")
+	if err != nil {
+		return "", err
+	}
+	b, err := e.secretPrompt("New password again: ")
+	if err != nil {
+		return "", err
+	}
+	if a != b {
+		return "", &exitErr{exitUsage, "the two passwords differ; nothing changed"}
+	}
+	return a, nil
+}
+
+func setupAdminPasswd(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
+	return func(ctx context.Context, c *adminCtx, args []string) error {
+		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
+			return err
+		}
+		if !c.env.tty() {
+			return usageErrorf("passwd needs a terminal")
+		}
+		if !strings.HasPrefix(c.client.Token, adminSessionPrefix) {
+			return &exitErr{exitUsage, `an admin key has no password; log in with an account first: "obs-cli admin login"`}
+		}
+		old, err := c.env.secretPrompt("Old password: ")
+		if err != nil {
+			return err
+		}
+		next, err := c.env.newPasswordPrompt()
+		if err != nil {
+			return err
+		}
+		resp, err := c.client.Passwd(ctx, api.AdminPasswdRequest{Old: old, New: next})
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprintf(c.out, "password of %s changed; its other sessions ended\n", resp.Name)
+		return nil
+	}
+}
+
+// adminSessionPrefix starts every session token the server issues.
+const adminSessionPrefix = "obsadm_"
 
 // adminLogout forgets the saved admin key and address. The key file is only
 // removed when it is the admin.key inside the obs-cli config directory.
@@ -249,6 +419,13 @@ func setupAdminWhoami(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 		}
 		if c.json {
 			return printJSON(c.out, resp)
+		}
+		if resp.Account != "" {
+			fmt.Fprintf(c.out, "account: %s\nsession expires: %s\n", resp.Account, fmtSessionTime(resp.Expires))
+			if resp.MustChangePassword {
+				fmt.Fprintln(c.out, "must change password: yes (run obs-cli admin passwd)")
+			}
+			return nil
 		}
 		fmt.Fprintf(c.out, "admin key: %s\nexpires:   %s\n", resp.Key, fmtTime(resp.Expires))
 		return nil

@@ -45,6 +45,7 @@ type adminEnv struct {
 	metricsBase           string
 	logs                  *syncBuf
 	admin                 *api.AdminClient
+	control               *Control
 }
 
 const adminTok = "obs_test-admin-key"
@@ -63,13 +64,19 @@ func startAdmin(t *testing.T) *adminEnv { return startAdminWith(t, "127.0.0.1:0"
 // allowPublished is OBS_ADMIN_ALLOW_PUBLISHED.
 func startAdminWith(t *testing.T, listenAddr string, allowPublished bool) *adminEnv {
 	t.Helper()
-	e := &adminEnv{root: t.TempDir(), logs: &syncBuf{}}
+	return startAdminYAML(t, listenAddr, allowPublished, adminYAML(adminEntry("root", adminTok, 30)))
+}
+
+// startAdminYAML is startAdminWith with the whole config file given.
+func startAdminYAML(t *testing.T, listenAddr string, allowPublished bool, yaml string) *adminEnv {
+	t.Helper()
+	e := &adminEnv{root: t.TempDir(), logs: &syncBuf{}, control: &Control{}}
 	e.cfgDir = filepath.Join(t.TempDir(), "cfg")
 	if err := os.MkdirAll(e.cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	e.cfgPath = filepath.Join(e.cfgDir, "config.yaml")
-	if err := os.WriteFile(e.cfgPath, []byte(adminYAML(adminEntry("root", adminTok, 30))), 0o600); err != nil {
+	if err := os.WriteFile(e.cfgPath, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -98,7 +105,7 @@ func startAdminWith(t *testing.T, listenAddr string, allowPublished bool) *admin
 	done := make(chan error, 1)
 	go func() {
 		done <- RunWith(ctx, cfg, "e2e", Options{
-			Listener: ln, AdminListener: aln, MetricsListener: mln, ReloadInterval: time.Hour,
+			Listener: ln, AdminListener: aln, MetricsListener: mln, Control: e.control, ReloadInterval: time.Hour,
 			Logger: slog.New(slog.NewJSONHandler(e.logs, nil)),
 		})
 	}()
@@ -255,9 +262,11 @@ func TestAdminHostAndOrigin(t *testing.T) {
 		{"localhost:8081", "", 200},
 		{"127.0.0.1:9", "", 200},
 		{"[::1]:8081", "", 200},
-		{"evil.example", "", 403},
-		{"obs-srv", "", 403},
-		{"", "http://localhost:8081", 403},
+		// Network placement and credentials are the protection: neither the
+		// Host nor an Origin header is checked.
+		{"evil.example", "", 200},
+		{"obs-srv", "", 200},
+		{"", "http://localhost:8081", 200},
 	}
 	for _, tc := range tests {
 		if got := get(tc.host, tc.origin); got != tc.want {
@@ -276,12 +285,15 @@ func TestAdminAuthRateLimit(t *testing.T) {
 	}
 	_, err := bad.Spaces(ctx) // third failure within a minute
 	wantCode(t, err, api.CodeRateLimited)
-	// The address is now blocked, a valid key included.
-	_, err = e.admin.Spaces(ctx)
+	// The address is now blocked: failed attempts get 429, a valid key passes.
+	_, err = bad.Spaces(ctx)
 	wantCode(t, err, api.CodeRateLimited)
+	if _, err = e.admin.Spaces(ctx); err != nil {
+		t.Fatalf("a valid key from a blocked address: %v", err)
+	}
 	m := fetch(t, e.metricsBase+api.PathMetrics)
-	if !strings.Contains(m, "obs_admin_auth_failures_total 3") {
-		t.Errorf("metrics lack 3 admin auth failures:\n%s", grepLines(m, "obs_admin"))
+	if !strings.Contains(m, "obs_admin_auth_failures_total 4") {
+		t.Errorf("metrics lack 4 admin auth failures:\n%s", grepLines(m, "obs_admin"))
 	}
 	if !strings.Contains(m, `obs_admin_requests_total{op="space.list",result="rate_limited"}`) {
 		t.Errorf("metrics lack rate_limited requests:\n%s", grepLines(m, "obs_admin"))

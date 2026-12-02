@@ -25,6 +25,8 @@ const (
 	PathAdminKeyRevoke   = "/admin/v1/key/revoke"
 	PathAdminAudit       = "/admin/v1/audit"
 	PathAdminWhoami      = "/admin/v1/whoami"
+	PathAdminLogin       = "/admin/v1/login" // account + password -> session token (no authentication)
+	PathAdminPasswd      = "/admin/v1/passwd"
 	PathAdminBackup      = "/admin/v1/backup"  // ?space=S: a git bundle of every ref of the space
 	PathAdminArchive     = "/admin/v1/archive" // ?space=S: a tar.gz of the space directory
 )
@@ -129,10 +131,38 @@ type AdminKeyRevokeRequest struct {
 	Name string `json:"name"`
 }
 
-// AdminWhoamiResponse describes the admin key a request authenticated with.
+// AdminWhoamiResponse describes how a request authenticated: with the admin
+// key Key, or with a session of the account Account (Key is then empty).
 type AdminWhoamiResponse struct {
-	Key     string     `json:"key"`
-	Expires *time.Time `json:"expires,omitempty"`
+	Key                string     `json:"key"`
+	Account            string     `json:"account,omitempty"`
+	MustChangePassword bool       `json:"must_change_password,omitempty"`
+	Expires            *time.Time `json:"expires,omitempty"` // of the key or the session
+}
+
+// AdminLoginRequest is the body of PathAdminLogin.
+type AdminLoginRequest struct {
+	Name     string `json:"name"`
+	Password string `json:"password"`
+}
+
+// AdminLoginResponse carries the session token, shown once. It expires at
+// ExpiresAt and is lost when the server restarts.
+type AdminLoginResponse struct {
+	Token              string    `json:"token"`
+	ExpiresAt          time.Time `json:"expires_at"`
+	MustChangePassword bool      `json:"must_change_password"`
+}
+
+// AdminPasswdRequest is the body of PathAdminPasswd.
+type AdminPasswdRequest struct {
+	Old string `json:"old"`
+	New string `json:"new"`
+}
+
+// AdminPasswdResponse reports the account whose password changed.
+type AdminPasswdResponse struct {
+	Name string `json:"name"`
 }
 
 // AdminAuditEntry is one change of the config file.
