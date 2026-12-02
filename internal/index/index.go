@@ -23,14 +23,14 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/ofm"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/internal/vault"
-	"github.com/foolzzz/obs-srv/internal/zone"
 )
 
 // File is any non-hidden file in the vault.
 type File struct {
 	Path    string // slash-separated, relative to the vault root, exact case
-	Zone    string
+	Space   string
 	Size    int64
 	ModTime time.Time
 	SHA256  string // hex; computed for every file
@@ -280,17 +280,17 @@ type cacheEntry struct {
 
 // Index owns the current snapshot and refreshes it from disk.
 type Index struct {
-	root  string
-	zones *zone.Set
-	cur   atomic.Pointer[Snapshot]
+	root   string
+	spaces *space.Set
+	cur    atomic.Pointer[Snapshot]
 
 	mu    sync.Mutex // serializes Rebuild and Scan, guards cache
 	cache map[string]*cacheEntry
 }
 
 // New creates an index over root. Call Rebuild before serving.
-func New(root string, zones *zone.Set) *Index {
-	return &Index{root: root, zones: zones}
+func New(root string, spaces *space.Set) *Index {
+	return &Index{root: root, spaces: spaces}
 }
 
 // Current returns the latest snapshot (nil before the first Rebuild).
@@ -326,10 +326,10 @@ func (ix *Index) Refresh(ctx context.Context, paths []string) ([]string, error) 
 	if ix.cache == nil || ix.cur.Load() == nil {
 		return ix.refresh(ctx, true)
 	}
-	zs := ix.zones
+	zs := ix.spaces
 	if zs == nil {
 		var err error
-		if zs, err = zone.NewSet(nil); err != nil {
+		if zs, err = space.NewSet(nil); err != nil {
 			return nil, err
 		}
 	}
@@ -410,10 +410,10 @@ func buildFrom(entries map[string]*cacheEntry) *Snapshot {
 // size and mtime are unchanged are taken from the cache, and the snapshot is
 // only swapped when something changed (or none exists yet).
 func (ix *Index) refresh(ctx context.Context, reuse bool) ([]string, error) {
-	zs := ix.zones
+	zs := ix.spaces
 	if zs == nil {
 		var err error
-		if zs, err = zone.NewSet(nil); err != nil {
+		if zs, err = space.NewSet(nil); err != nil {
 			return nil, err
 		}
 	}
@@ -516,7 +516,7 @@ type loadResult struct {
 
 // loadAll reads and parses files concurrently; opening files dominates cold
 // builds, so a small worker pool pays off. A file that disappears is skipped.
-func (ix *Index) loadAll(ctx context.Context, todo []pending, zs *zone.Set) ([]loadResult, error) {
+func (ix *Index) loadAll(ctx context.Context, todo []pending, zs *space.Set) ([]loadResult, error) {
 	out := make([]loadResult, len(todo))
 	workers := min(runtime.GOMAXPROCS(0), 8, max(len(todo), 1))
 	var (
@@ -554,8 +554,8 @@ func (ix *Index) loadAll(ctx context.Context, todo []pending, zs *zone.Set) ([]l
 	return out, firstErr
 }
 
-func (ix *Index) load(abs, rel string, info fs.FileInfo, zs *zone.Set) (*cacheEntry, error) {
-	f := &File{Path: rel, Zone: zs.Of(rel).Name, Size: info.Size(), ModTime: info.ModTime()}
+func (ix *Index) load(abs, rel string, info fs.FileInfo, zs *space.Set) (*cacheEntry, error) {
+	f := &File{Path: rel, Space: zs.Of(rel).Name, Size: info.Size(), ModTime: info.ModTime()}
 	e := &cacheEntry{size: info.Size(), mtime: info.ModTime(), file: f}
 	h := sha256.New()
 	if vault.IsMarkdown(rel) {

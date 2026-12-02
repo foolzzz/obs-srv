@@ -77,7 +77,7 @@ services:
 # named volume. To use it, replace the obs-srv-vault mount on both services
 # with the line below and drop vault-init (it would chown that directory
 # to 10001). Run as your own uid if the files must stay yours:
-#   - "${OBS_VAULT_DIR_HOST:?set OBS_VAULT_DIR_HOST}:/vault"
+#   - "${OBS_DATA_DIR_HOST:?set OBS_DATA_DIR_HOST}:/vault"
 
 volumes:
   obs-srv-vault:

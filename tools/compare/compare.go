@@ -100,7 +100,7 @@ type QueryResult struct {
 	Error         string   `json:"error,omitempty"`
 
 	// Full recall: obs-srv's top 200 against all of Obsidian's hits in the
-	// compared zones. Recall is -1 when the query was not scored.
+	// compared spaces. Recall is -1 when the query was not scored.
 	RecallObsidian int      `json:"recall_obsidian"`
 	RecallSrv      int      `json:"recall_obs_srv"`
 	RecallBoth     int      `json:"recall_both"`
@@ -112,7 +112,7 @@ type QueryResult struct {
 
 // Result is the full comparison, written as diff.json.
 type Result struct {
-	Zones            []string       `json:"zones"`
+	Spaces           []string       `json:"spaces"`
 	Summary          []Stats        `json:"summary"`
 	Items            []Item         `json:"items"`
 	FrontmatterLinks []FMLink       `json:"frontmatter_links"`
@@ -136,9 +136,9 @@ type comparer struct {
 	both     []notePair // notes known to both sides
 }
 
-func zonePrefixes(zones []string) []string {
+func spacePrefixes(spaces []string) []string {
 	var out []string
-	for _, z := range zones {
+	for _, z := range spaces {
 		z = strings.Trim(strings.TrimSpace(z), "/")
 		if z != "" {
 			out = append(out, strings.ToLower(z)+"/")
@@ -183,16 +183,16 @@ func (c *comparer) record(it Item) {
 }
 
 // compare runs every category except search and finalizes the result.
-func compare(obs *obsExport, srv *srvExport, zones []string) *Result {
-	c := newComparer(obs, srv, zones)
+func compare(obs *obsExport, srv *srvExport, spaces []string) *Result {
+	c := newComparer(obs, srv, spaces)
 	c.finish()
 	return c.res
 }
 
 // newComparer runs every category except search; call finish when done adding.
-func newComparer(obs *obsExport, srv *srvExport, zones []string) *comparer {
-	c := &comparer{prefixes: zonePrefixes(zones), obs: obs, srv: srv, stats: map[string]*Stats{}}
-	c.res = &Result{Zones: zones, LintCounts: map[string]int{
+func newComparer(obs *obsExport, srv *srvExport, spaces []string) *comparer {
+	c := &comparer{prefixes: spacePrefixes(spaces), obs: obs, srv: srv, stats: map[string]*Stats{}}
+	c.res = &Result{Spaces: spaces, LintCounts: map[string]int{
 		"unresolved":             len(srv.Lint.Unresolved),
 		"ambiguous":              len(srv.Lint.Ambiguous),
 		"missing_fields":         len(srv.Lint.MissingFields),
@@ -722,7 +722,7 @@ func (c *comparer) compareProperties(both []notePair) {
 const searchCap = 30
 
 // compareSearch scores one query: obsPaths is Obsidian's list (already
-// restricted to the zones), srvPaths is obs-srv's.
+// restricted to the spaces), srvPaths is obs-srv's.
 func (c *comparer) compareSearch(query string, obsPaths, srvPaths []string) QueryResult {
 	const capN = searchCap
 	// With Obsidian at the cap, which hits it returns depends on its ranking,

@@ -8,7 +8,7 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/index"
 	"github.com/foolzzz/obs-srv/internal/ofm"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -114,7 +114,7 @@ func (b *batch) opMove(op api.Op, rewritten map[string]bool) error {
 		if l.Resolution.Kind != index.Resolved {
 			continue
 		}
-		if b.s.zones.Of(l.Source).Write == zone.WriteDeny {
+		if b.s.spaces.Of(l.Source).Write == space.WriteDeny {
 			continue
 		}
 		bySource[l.Source] = append(bySource[l.Source], l)

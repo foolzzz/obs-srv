@@ -42,7 +42,7 @@ func makeTestSnapshot(files []*File, notes []*Note, out map[string][]ResolvedLin
 func TestSearchRankingAndFilters(t *testing.T) {
 	notes := []*Note{
 		{
-			File: File{Path: "cooking/tomato-soup.md", Zone: "recipes", SHA256: "h1", Size: 120},
+			File: File{Path: "cooking/tomato-soup.md", Space: "recipes", SHA256: "h1", Size: 120},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{
 					"kind":    "recipe",
@@ -57,7 +57,7 @@ func TestSearchRankingAndFilters(t *testing.T) {
 			Content: "Roast ripe tomatoes and garlic, then simmer with fresh basil.",
 		},
 		{
-			File: File{Path: "garden/tomato-care.md", Zone: "garden", SHA256: "h2", Size: 140},
+			File: File{Path: "garden/tomato-care.md", Space: "garden", SHA256: "h2", Size: 140},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{
 					"kind":    "guide",
@@ -72,7 +72,7 @@ func TestSearchRankingAndFilters(t *testing.T) {
 			Content: "Water deeply and support tomato stems as they grow. Tomato plants love sun.",
 		},
 		{
-			File: File{Path: "garden/basil-notes.md", Zone: "garden", SHA256: "h3", Size: 90},
+			File: File{Path: "garden/basil-notes.md", Space: "garden", SHA256: "h3", Size: 90},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{
 					"kind":    "guide",
@@ -85,7 +85,7 @@ func TestSearchRankingAndFilters(t *testing.T) {
 			Content: "Basil pairs well with tomato and keeps pests away.",
 		},
 		{
-			File: File{Path: "travel/kyoto-tea.md", Zone: "travel", SHA256: "h4", Size: 110},
+			File: File{Path: "travel/kyoto-tea.md", Space: "travel", SHA256: "h4", Size: 110},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{
 					"kind":    "journal",
@@ -99,7 +99,7 @@ func TestSearchRankingAndFilters(t *testing.T) {
 			Content: "清晨在京都宇治喝一杯温热的抹茶，沿河散步看红叶。",
 		},
 		{
-			File: File{Path: "garden/tie-a.md", Zone: "garden", SHA256: "h5", Size: 50},
+			File: File{Path: "garden/tie-a.md", Space: "garden", SHA256: "h5", Size: 50},
 			Parsed: ofm.Parsed{
 				Tags: []string{"tie"},
 			},
@@ -107,7 +107,7 @@ func TestSearchRankingAndFilters(t *testing.T) {
 			Content: "compost bin checklist",
 		},
 		{
-			File: File{Path: "garden/tie-b.md", Zone: "garden", SHA256: "h6", Size: 50},
+			File: File{Path: "garden/tie-b.md", Space: "garden", SHA256: "h6", Size: 50},
 			Parsed: ofm.Parsed{
 				Tags: []string{"tie"},
 			},
@@ -120,7 +120,7 @@ func TestSearchRankingAndFilters(t *testing.T) {
 	tests := []struct {
 		name      string
 		req       api.SearchRequest
-		zones     map[string]bool
+		spaces    map[string]bool
 		wantPaths []string
 		wantTotal int
 	}{
@@ -143,16 +143,16 @@ func TestSearchRankingAndFilters(t *testing.T) {
 			wantTotal: 2,
 		},
 		{
-			name:      "zone filter limits candidates",
+			name:      "space filter limits candidates",
 			req:       api.SearchRequest{Query: "tomato"},
-			zones:     map[string]bool{"garden": true},
+			spaces:    map[string]bool{"garden": true},
 			wantPaths: []string{"garden/tomato-care.md", "garden/basil-notes.md"},
 			wantTotal: 2,
 		},
 		{
-			name:      "empty non-nil zone set matches nothing",
+			name:      "empty non-nil space set matches nothing",
 			req:       api.SearchRequest{Query: "tomato"},
-			zones:     map[string]bool{},
+			spaces:    map[string]bool{},
 			wantPaths: []string{},
 			wantTotal: 0,
 		},
@@ -196,7 +196,7 @@ func TestSearchRankingAndFilters(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := s.Search(tc.req, tc.zones)
+			got := s.Search(tc.req, tc.spaces)
 			if got.Hits == nil {
 				t.Fatalf("Hits is nil, want non-nil slice")
 			}
@@ -232,7 +232,7 @@ func TestSearchExactWeightCalculation(t *testing.T) {
 	// total = 21
 	s := makeTestSnapshot(nil, []*Note{
 		{
-			File: File{Path: "cooking/saffron.md", Zone: "recipes"},
+			File: File{Path: "cooking/saffron.md", Space: "recipes"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{"summary": "saffron notes"},
 				Aliases:     []string{"saffron rice"},
@@ -260,7 +260,7 @@ func TestSearchLimitClamping(t *testing.T) {
 	for i := range notes {
 		p := fmt.Sprintf("garden/note-%03d.md", i)
 		notes[i] = &Note{
-			File:    File{Path: p, Zone: "garden"},
+			File:    File{Path: p, Space: "garden"},
 			Title:   fmt.Sprintf("note-%03d", i),
 			Content: "seedling watering log",
 		}
@@ -366,7 +366,7 @@ func TestSearchSnippets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := makeTestSnapshot(nil, []*Note{
 				{
-					File:    File{Path: "notes/mint-tea.md", Zone: "recipes"},
+					File:    File{Path: "notes/mint-tea.md", Space: "recipes"},
 					Title:   "mint-tea",
 					Content: tc.content,
 				},
@@ -398,17 +398,17 @@ func TestSearchSnippets(t *testing.T) {
 func TestGrep(t *testing.T) {
 	s := makeTestSnapshot(nil, []*Note{
 		{
-			File:    File{Path: "garden/b.md", Zone: "garden"},
+			File:    File{Path: "garden/b.md", Space: "garden"},
 			Title:   "b",
 			Content: "line1\nMint leaf\nline3\nMINT tea\nline5\n",
 		},
 		{
-			File:    File{Path: "garden/sub/a.md", Zone: "garden"},
+			File:    File{Path: "garden/sub/a.md", Space: "garden"},
 			Title:   "a",
 			Content: "alpha\r\nbeta mint\r\ngamma\r\n",
 		},
 		{
-			File:    File{Path: "travel/c.md", Zone: "travel"},
+			File:    File{Path: "travel/c.md", Space: "travel"},
 			Title:   "c",
 			Content: "mint in Marrakech\n",
 		},
@@ -439,7 +439,7 @@ func TestGrep(t *testing.T) {
 		}
 	})
 
-	t.Run("ignore case, path glob, zone filter", func(t *testing.T) {
+	t.Run("ignore case, path glob, space filter", func(t *testing.T) {
 		resp, err := s.Grep(api.GrepRequest{
 			Pattern:    "mint",
 			IgnoreCase: true,
@@ -482,7 +482,7 @@ func TestGrep(t *testing.T) {
 			lines[i] = fmt.Sprintf("row-%02d", i+1)
 		}
 		big := makeTestSnapshot(nil, []*Note{
-			{File: File{Path: "big.md", Zone: "garden"}, Content: strings.Join(lines, "\n")},
+			{File: File{Path: "big.md", Space: "garden"}, Content: strings.Join(lines, "\n")},
 		}, nil)
 
 		resp, err := big.Grep(api.GrepRequest{Pattern: "row-15", Context: 25}, nil)
@@ -519,7 +519,7 @@ func TestGrep(t *testing.T) {
 	t.Run("limit defaults to 200 and clamps at 2000", func(t *testing.T) {
 		bigContent := strings.Repeat("match-line\n", 2050)
 		big := makeTestSnapshot(nil, []*Note{
-			{File: File{Path: "big.md", Zone: "garden"}, Content: bigContent},
+			{File: File{Path: "big.md", Space: "garden"}, Content: bigContent},
 		}, nil)
 
 		resp, err := big.Grep(api.GrepRequest{Pattern: "match-line"}, nil)
@@ -556,17 +556,17 @@ func TestLs(t *testing.T) {
 	mod := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
 	s := makeTestSnapshot(
 		[]*File{
-			{Path: "garden/photos/rose.png", Zone: "garden", Size: 2048, ModTime: mod, SHA256: "img1"},
-			{Path: "travel/map.pdf", Zone: "travel", Size: 4096, ModTime: mod, SHA256: "pdf1"},
+			{Path: "garden/photos/rose.png", Space: "garden", Size: 2048, ModTime: mod, SHA256: "img1"},
+			{Path: "travel/map.pdf", Space: "travel", Size: 4096, ModTime: mod, SHA256: "pdf1"},
 		},
 		[]*Note{
 			{
-				File:   File{Path: "garden/roses.md", Zone: "garden", Size: 100, ModTime: mod, SHA256: "md1"},
+				File:   File{Path: "garden/roses.md", Space: "garden", Size: 100, ModTime: mod, SHA256: "md1"},
 				Parsed: ofm.Parsed{Frontmatter: map[string]any{"kind": "guide", "summary": "Rose pruning"}},
 				Title:  "roses",
 			},
 			{
-				File:  File{Path: "garden/sub/soil.md", Zone: "garden", Size: 80, ModTime: mod, SHA256: "md2"},
+				File:  File{Path: "garden/sub/soil.md", Space: "garden", Size: 80, ModTime: mod, SHA256: "md2"},
 				Title: "soil",
 			},
 		},
@@ -576,7 +576,7 @@ func TestLs(t *testing.T) {
 	tests := []struct {
 		name      string
 		glob      string
-		zones     map[string]bool
+		spaces    map[string]bool
 		wantPaths []string
 		wantErr   bool
 	}{
@@ -596,9 +596,9 @@ func TestLs(t *testing.T) {
 			wantPaths: []string{"garden/roses.md", "garden/sub/soil.md"},
 		},
 		{
-			name:      "zone filter excludes other zones",
+			name:      "space filter excludes other spaces",
 			glob:      "**/*",
-			zones:     map[string]bool{"travel": true},
+			spaces:    map[string]bool{"travel": true},
 			wantPaths: []string{"travel/map.pdf"},
 		},
 		{
@@ -610,7 +610,7 @@ func TestLs(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := s.Ls(api.LsRequest{Glob: tc.glob}, tc.zones)
+			resp, err := s.Ls(api.LsRequest{Glob: tc.glob}, tc.spaces)
 			if tc.wantErr {
 				if !api.IsCode(err, api.CodeBadRequest) {
 					t.Fatalf("err = %v, want CodeBadRequest", err)
@@ -660,15 +660,15 @@ func TestLs(t *testing.T) {
 func TestTags(t *testing.T) {
 	s := makeTestSnapshot(nil, []*Note{
 		{
-			File:   File{Path: "cooking/pasta.md", Zone: "recipes"},
+			File:   File{Path: "cooking/pasta.md", Space: "recipes"},
 			Parsed: ofm.Parsed{Tags: []string{"Italian", "dinner", "italian"}},
 		},
 		{
-			File:   File{Path: "cooking/risotto.md", Zone: "recipes"},
+			File:   File{Path: "cooking/risotto.md", Space: "recipes"},
 			Parsed: ofm.Parsed{Tags: []string{"italian", "rice"}},
 		},
 		{
-			File:   File{Path: "garden/herbs.md", Zone: "garden"},
+			File:   File{Path: "garden/herbs.md", Space: "garden"},
 			Parsed: ofm.Parsed{Tags: []string{"Dinner", "botany"}},
 		},
 	}, nil)
@@ -689,7 +689,7 @@ func TestTags(t *testing.T) {
 		}
 	}
 
-	// Zone filter changes both counts and first-seen display spelling.
+	// Space filter changes both counts and first-seen display spelling.
 	gardenResp := s.Tags(map[string]bool{"garden": true})
 	if len(gardenResp.Tags) != 2 || gardenResp.Tags[0].Tag != "Dinner" || gardenResp.Tags[1].Tag != "botany" {
 		t.Fatalf("garden tags = %+v", gardenResp.Tags)
@@ -708,16 +708,16 @@ func TestLint(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	files := []*File{
-		{Path: "generated/reports/weekly.md", Zone: "generated"},
-		{Path: "generated/digests/2026/nov.md", Zone: "generated"},
-		{Path: "generated/scratch/a.md", Zone: "generated"},
-		{Path: "generated/scratch/deep/b.md", Zone: "generated"},
-		{Path: "generated/charts/plot.png", Zone: "generated"},
-		{Path: "generated/loose.md", Zone: "generated"},
+		{Path: "generated/reports/weekly.md", Space: "generated"},
+		{Path: "generated/digests/2026/nov.md", Space: "generated"},
+		{Path: "generated/scratch/a.md", Space: "generated"},
+		{Path: "generated/scratch/deep/b.md", Space: "generated"},
+		{Path: "generated/charts/plot.png", Space: "generated"},
+		{Path: "generated/loose.md", Space: "generated"},
 	}
 	notes := []*Note{
 		{
-			File: File{Path: "guides/alpha.md", Zone: "guides"},
+			File: File{Path: "guides/alpha.md", Space: "guides"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{
 					"kind":    "guide",
@@ -729,7 +729,7 @@ func TestLint(t *testing.T) {
 			Content: "Line 1 ok\nSee [[missing-note]]\nAlso [[dup]]\nAnd [[valid]]\n",
 		},
 		{
-			File: File{Path: "guides/beta.md", Zone: "guides"},
+			File: File{Path: "guides/beta.md", Space: "guides"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{
 					"kind":    "",
@@ -742,35 +742,35 @@ func TestLint(t *testing.T) {
 			Content: "Broken [[nope]] here\n",
 		},
 		{
-			File: File{Path: "inbox/old-date.md", Zone: "inbox"},
+			File: File{Path: "inbox/old-date.md", Space: "inbox"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{"imported_at": "2026-10-01"},
 			},
 			Title: "old-date",
 		},
 		{
-			File: File{Path: "inbox/old-rfc3339.md", Zone: "inbox"},
+			File: File{Path: "inbox/old-rfc3339.md", Space: "inbox"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{"imported_at": "2026-10-20T09:00:00Z"},
 			},
 			Title: "old-rfc3339",
 		},
 		{
-			File: File{Path: "inbox/old-yaml-time.md", Zone: "inbox"},
+			File: File{Path: "inbox/old-yaml-time.md", Space: "inbox"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{"imported_at": time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)},
 			},
 			Title: "old-yaml-time",
 		},
 		{
-			File: File{Path: "inbox/fresh-boundary.md", Zone: "inbox"},
+			File: File{Path: "inbox/fresh-boundary.md", Space: "inbox"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{"imported_at": "2026-10-31"},
 			},
 			Title: "fresh-boundary",
 		},
 		{
-			File: File{Path: "inbox/missing-date.md", Zone: "inbox"},
+			File: File{Path: "inbox/missing-date.md", Space: "inbox"},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{"kind": "clipping"},
 			},
@@ -812,8 +812,8 @@ func TestLint(t *testing.T) {
 		StaleDays: map[string]int{
 			"inbox": 30,
 		},
-		GeneratedZone: "generated",
-		Registered:    []string{"generated/reports", "Generated/Digests/"},
+		GeneratedSpace: "generated",
+		Registered:     []string{"generated/reports", "Generated/Digests/"},
 	}
 
 	resp := s.Lint(in, nil, now)
@@ -867,10 +867,10 @@ func TestLint(t *testing.T) {
 		t.Fatalf("ExternalCommits = %#v, want non-nil empty slice", resp.ExternalCommits)
 	}
 
-	// Zone filter scopes Lint to the requested zones.
+	// Space filter scopes Lint to the requested spaces.
 	scoped := s.Lint(in, map[string]bool{"inbox": true}, now)
 	if len(scoped.Unresolved) != 0 || len(scoped.Ambiguous) != 0 || len(scoped.MissingFields) != 0 || len(scoped.UnregisteredGenerated) != 0 {
-		t.Fatalf("scoped lint leaked other zones: %+v", scoped)
+		t.Fatalf("scoped lint leaked other spaces: %+v", scoped)
 	}
 	if len(scoped.StaleInbox) != 4 {
 		t.Fatalf("scoped StaleInbox len = %d, want 4", len(scoped.StaleInbox))
@@ -895,7 +895,7 @@ func TestMetaAndLookupFallback(t *testing.T) {
 	note := &Note{
 		File: File{
 			Path:    "Cooking/Bread.md",
-			Zone:    "recipes",
+			Space:   "recipes",
 			Size:    512,
 			ModTime: mod,
 			SHA256:  "abc123",
@@ -909,7 +909,7 @@ func TestMetaAndLookupFallback(t *testing.T) {
 	}
 	attachment := &File{
 		Path:    "Cooking/Photo.JPG",
-		Zone:    "recipes",
+		Space:   "recipes",
 		Size:    1024,
 		ModTime: mod,
 		SHA256:  "def456",
@@ -930,7 +930,7 @@ func TestMetaAndLookupFallback(t *testing.T) {
 			if !ok {
 				t.Fatalf("Meta(cooking/bread.md) not found")
 			}
-			if got.Path != "Cooking/Bread.md" || got.Zone != "recipes" || got.Title != "Bread" ||
+			if got.Path != "Cooking/Bread.md" || got.Space != "recipes" || got.Title != "Bread" ||
 				got.Kind != "recipe" || got.Summary != "Sourdough loaf" ||
 				!got.IsNote || got.Untrusted || got.SHA256 != "abc123" || got.Size != 512 || !got.ModTime.Equal(mod) ||
 				!slices.Equal(got.Tags, []string{"baking"}) || !slices.Equal(got.Aliases, []string{"Country Loaf"}) {
@@ -1020,9 +1020,9 @@ func BenchmarkSearch1000Notes(b *testing.B) {
 		body := fmt.Sprintf("Note %d about %s and %s.\n%s", i, t1, t2, baseBody)
 		notes[i] = &Note{
 			File: File{
-				Path: fmt.Sprintf("notes/%s/item-%04d.md", t1, i),
-				Zone: "notes",
-				Size: int64(len(body)),
+				Path:  fmt.Sprintf("notes/%s/item-%04d.md", t1, i),
+				Space: "notes",
+				Size:  int64(len(body)),
 			},
 			Parsed: ofm.Parsed{
 				Frontmatter: map[string]any{
@@ -1051,9 +1051,9 @@ func BenchmarkSearch1000Notes(b *testing.B) {
 
 func TestLintReportsTieBreakResolvedLinksAsAmbiguous(t *testing.T) {
 	notes := []*Note{
-		{File: File{Path: "a/src.md", Zone: "root"}, Title: "src", Content: "x\nSee [[dup]]\n"},
-		{File: File{Path: "a/dup.md", Zone: "root"}, Title: "dup"},
-		{File: File{Path: "b/dup.md", Zone: "root"}, Title: "dup"},
+		{File: File{Path: "a/src.md", Space: "root"}, Title: "src", Content: "x\nSee [[dup]]\n"},
+		{File: File{Path: "a/dup.md", Space: "root"}, Title: "dup"},
+		{File: File{Path: "b/dup.md", Space: "root"}, Title: "dup"},
 	}
 	out := map[string][]ResolvedLink{
 		"a/src.md": {{

@@ -6,11 +6,11 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 )
 
 func TestReadyRequiresSnapshotAndRecentScan(t *testing.T) {
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

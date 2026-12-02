@@ -1,9 +1,9 @@
-// Package spaces routes authenticated requests to one of several independent
-// vaults ("spaces"). A Hub implements service.API on top of per-space
-// services: it re-checks the key on every call, selects the space (header or
-// tool argument, or the key's only space), and fans search and grep out over
-// every bound space when no space is named.
-package spaces
+// Package vaults routes authenticated requests to one of several independent
+// vaults. A Hub implements service.API on top of per-vault
+// services: it re-checks the key on every call, selects the vault (header or
+// tool argument, or the key's only vault), and fans search and grep out over
+// every bound vault when no vault is named.
+package vaults
 
 import (
 	"context"
@@ -17,37 +17,37 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// Space is one served space.
-type Space struct {
+// Vault is one served vault.
+type Vault struct {
 	Name        string
 	Description string
 	API         service.API
 	Ready       func() (bool, string)  // nil = ready
-	HasZone     func(name string) bool // nil = every zone name is accepted
+	HasSpace    func(name string) bool // nil = every space name is accepted
 }
 
-// zonesFor narrows a requested zone list to the zones this space has. ok is
-// false when zones were requested and the space has none of them.
-func (s *Space) zonesFor(requested []string) (zones []string, ok bool) {
-	if len(requested) == 0 || s.HasZone == nil {
+// spacesFor narrows a requested space list to the spaces this vault has. ok is
+// false when spaces were requested and the vault has none of them.
+func (s *Vault) spacesFor(requested []string) (spaces []string, ok bool) {
+	if len(requested) == 0 || s.HasSpace == nil {
 		return requested, true
 	}
 	for _, z := range requested {
-		if s.HasZone(z) {
-			zones = append(zones, z)
+		if s.HasSpace(z) {
+			spaces = append(spaces, z)
 		}
 	}
-	return zones, len(zones) > 0
+	return spaces, len(spaces) > 0
 }
 
 // State is an immutable view of what the server serves. A Hub swaps whole
 // States, so a request always sees one consistent configuration.
 type State struct {
 	Auth   *auth.Registry
-	Spaces map[string]*Space
+	Vaults map[string]*Vault
 }
 
-// Hub is the multi-space front of the service layer.
+// Hub is the multi-vault front of the service layer.
 type Hub struct {
 	state atomic.Pointer[State]
 	// Now is the clock for key expiry; nil = time.Now.
@@ -80,18 +80,18 @@ func (h *Hub) Authenticate(token string) (auth.Principal, error) {
 	return h.state.Load().Auth.Verify(token, h.now())
 }
 
-// Ready reports whether every space is ready, naming the first that is not.
+// Ready reports whether every vault is ready, naming the first that is not.
 func (h *Hub) Ready() (bool, string) {
 	st := h.state.Load()
-	names := make([]string, 0, len(st.Spaces))
-	for n := range st.Spaces {
+	names := make([]string, 0, len(st.Vaults))
+	for n := range st.Vaults {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		if r := st.Spaces[n].Ready; r != nil {
+		if r := st.Vaults[n].Ready; r != nil {
 			if ok, why := r(); !ok {
-				return false, fmt.Sprintf("space %s: %s", n, why)
+				return false, fmt.Sprintf("vault %s: %s", n, why)
 			}
 		}
 	}
@@ -100,7 +100,7 @@ func (h *Hub) Ready() (bool, string) {
 
 type requestedKey struct{}
 
-// WithRequested returns a context asking for space name; "" asks for none.
+// WithRequested returns a context asking for vault name; "" asks for none.
 func WithRequested(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, requestedKey{}, name)
 }
@@ -110,13 +110,13 @@ func requestedFrom(ctx context.Context) string {
 	return s
 }
 
-// Recorder lets the outermost HTTP middleware learn which space a request
+// Recorder lets the outermost HTTP middleware learn which vault a request
 // ended up on, for logs and metrics.
-type Recorder struct{ space atomic.Pointer[string] }
+type Recorder struct{ vault atomic.Pointer[string] }
 
-// Space returns the recorded space ("*" for a fan-out, "" if none).
-func (r *Recorder) Space() string {
-	if p := r.space.Load(); p != nil {
+// Vault returns the recorded vault ("*" for a fan-out, "" if none).
+func (r *Recorder) Vault() string {
+	if p := r.vault.Load(); p != nil {
 		return *p
 	}
 	return ""
@@ -124,7 +124,7 @@ func (r *Recorder) Space() string {
 
 type recorderKey struct{}
 
-// WithRecorder returns a context whose requests report their space to r.
+// WithRecorder returns a context whose requests report their vault to r.
 func WithRecorder(ctx context.Context, r *Recorder) context.Context {
 	return context.WithValue(ctx, recorderKey{}, r)
 }
@@ -135,23 +135,23 @@ func RecorderFrom(ctx context.Context) *Recorder {
 	return r
 }
 
-func record(ctx context.Context, space string) {
+func record(ctx context.Context, vault string) {
 	if r, _ := ctx.Value(recorderKey{}).(*Recorder); r != nil {
-		r.space.Store(&space)
+		r.vault.Store(&vault)
 	}
 }
 
-// FanOutLabel is the space label of a request answered by several spaces.
+// FanOutLabel is the vault label of a request answered by several vaults.
 const FanOutLabel = "*"
 
 var errUnauthorized = func() *api.Error {
 	return api.Errorf(api.CodeUnauthorized, "missing or invalid bearer token")
 }
 
-// ErrForbiddenSpace is returned for an unknown space and an unbound one
-// alike, so a caller cannot probe which spaces exist.
-func errForbiddenSpace() *api.Error {
-	return api.Errorf(api.CodeForbidden, "no access to this space")
+// ErrForbiddenVault is returned for an unknown vault and an unbound one
+// alike, so a caller cannot probe which vaults exist.
+func errForbiddenVault() *api.Error {
+	return api.Errorf(api.CodeForbidden, "no access to this vault")
 }
 
 // current re-validates the context's principal against the live registry.
@@ -168,57 +168,57 @@ func (h *Hub) current(ctx context.Context) (*State, auth.Principal, error) {
 	return st, fresh, nil
 }
 
-func grants(st *State, p auth.Principal) []api.SpaceGrant {
-	out := make([]api.SpaceGrant, 0, len(p.Spaces))
-	for _, n := range p.Spaces { // sorted by the registry
-		if sp := st.Spaces[n]; sp != nil {
-			out = append(out, api.SpaceGrant{Name: n, Description: sp.Description})
+func grants(st *State, p auth.Principal) []api.VaultGrant {
+	out := make([]api.VaultGrant, 0, len(p.Vaults))
+	for _, n := range p.Vaults { // sorted by the registry
+		if sp := st.Vaults[n]; sp != nil {
+			out = append(out, api.VaultGrant{Name: n, Description: sp.Description})
 		}
 	}
 	return out
 }
 
-// selection is the outcome of the space-selection rules.
+// selection is the outcome of the vault-selection rules.
 type selection struct {
 	st     *State
 	p      auth.Principal
-	spaces []*Space // one space, or several for a fan-out
+	vaults []*Vault // one vault, or several for a fan-out
 }
 
-// choose applies the space-selection table. fanOut says the operation may
-// span all bound spaces when none is named.
+// choose applies the vault-selection table. fanOut says the operation may
+// span all bound vaults when none is named.
 func (h *Hub) choose(ctx context.Context, fanOut bool) (selection, error) {
 	st, p, err := h.current(ctx)
 	if err != nil {
 		return selection{}, err
 	}
 	if name := requestedFrom(ctx); name != "" {
-		if !api.ValidSpaceName(name) {
-			return selection{}, api.Errorf(api.CodeBadRequest, "invalid space name")
+		if !api.ValidVaultName(name) {
+			return selection{}, api.Errorf(api.CodeBadRequest, "invalid vault name")
 		}
-		sp := st.Spaces[name]
+		sp := st.Vaults[name]
 		if sp == nil || !p.Binds(name) {
-			return selection{}, errForbiddenSpace()
+			return selection{}, errForbiddenVault()
 		}
-		return selection{st, p, []*Space{sp}}, nil
+		return selection{st, p, []*Vault{sp}}, nil
 	}
-	var bound []*Space
+	var bound []*Vault
 	for _, g := range grants(st, p) {
-		bound = append(bound, st.Spaces[g.Name])
+		bound = append(bound, st.Vaults[g.Name])
 	}
 	switch {
 	case len(bound) == 0:
-		return selection{}, errForbiddenSpace()
+		return selection{}, errForbiddenVault()
 	case len(bound) == 1 || fanOut:
 		return selection{st, p, bound}, nil
 	}
-	e := api.Errorf(api.CodeSpaceRequired, "this key is bound to several spaces; pass one in the %s header (or the space argument)", api.HeaderSpace)
+	e := api.Errorf(api.CodeVaultRequired, "this key is bound to several vaults; pass one in the %s header (or the vault argument)", api.HeaderVault)
 	e.Details = grants(st, p)
 	return selection{}, e
 }
 
-// spaceCtx prepares ctx for a call into one space's service.
-func spaceCtx(ctx context.Context, sel selection) context.Context {
+// vaultCtx prepares ctx for a call into one vault's service.
+func vaultCtx(ctx context.Context, sel selection) context.Context {
 	return auth.WithCaller(ctx, sel.p.Caller())
 }
 
@@ -228,22 +228,22 @@ func call[Req, Resp any](h *Hub, ctx context.Context, req Req, fn func(service.A
 	if err != nil {
 		return zero, err
 	}
-	record(ctx, sel.spaces[0].Name)
-	return fn(sel.spaces[0].API, spaceCtx(ctx, sel), req)
+	record(ctx, sel.vaults[0].Name)
+	return fn(sel.vaults[0].API, vaultCtx(ctx, sel), req)
 }
 
-// Whoami describes the calling key and the spaces it is bound to.
+// Whoami describes the calling key and the vaults it is bound to.
 func (h *Hub) Whoami(ctx context.Context) (api.WhoamiResponse, error) {
 	st, p, err := h.current(ctx)
 	if err != nil {
 		return api.WhoamiResponse{}, err
 	}
-	return api.WhoamiResponse{User: p.User, Key: p.Key, Spaces: grants(st, p), Expires: p.Expires}, nil
+	return api.WhoamiResponse{User: p.User, Key: p.Key, Vaults: grants(st, p), Expires: p.Expires}, nil
 }
 
-// Describe lists the spaces bound to the context's key (fresh from the live
+// Describe lists the vaults bound to the context's key (fresh from the live
 // configuration), or nil when the key is not valid.
-func (h *Hub) Describe(ctx context.Context) []api.SpaceGrant {
+func (h *Hub) Describe(ctx context.Context) []api.VaultGrant {
 	st, p, err := h.current(ctx)
 	if err != nil {
 		return nil
@@ -251,51 +251,51 @@ func (h *Hub) Describe(ctx context.Context) []api.SpaceGrant {
 	return grants(st, p)
 }
 
-// Search runs on the selected space, or on all bound spaces when the key has
-// several and none is named. Merged hits sort by score (descending), space,
+// Search runs on the selected vault, or on all bound vaults when the key has
+// several and none is named. Merged hits sort by score (descending), vault,
 // then path; limit applies after merging and total is the sum.
 func (h *Hub) Search(ctx context.Context, req api.SearchRequest) (api.SearchResponse, error) {
 	sel, err := h.choose(ctx, true)
 	if err != nil {
 		return api.SearchResponse{}, err
 	}
-	if len(sel.spaces) == 1 {
-		record(ctx, sel.spaces[0].Name)
-		return sel.spaces[0].API.Search(spaceCtx(ctx, sel), req)
+	if len(sel.vaults) == 1 {
+		record(ctx, sel.vaults[0].Name)
+		return sel.vaults[0].API.Search(vaultCtx(ctx, sel), req)
 	}
 	record(ctx, FanOutLabel)
 	req.Limit = service.SearchLimit(req.Limit)
 	out := api.SearchResponse{Hits: []api.SearchHit{}}
 	asked := 0
-	for _, sp := range sel.spaces {
-		// A zone one space lacks must not fail the search of the others.
-		zones, ok := sp.zonesFor(req.Zones)
+	for _, sp := range sel.vaults {
+		// A space one vault lacks must not fail the search of the others.
+		spaces, ok := sp.spacesFor(req.Spaces)
 		if !ok {
 			continue
 		}
 		asked++
 		sreq := req
-		sreq.Zones = zones
-		r, err := sp.API.Search(spaceCtx(ctx, sel), sreq)
+		sreq.Spaces = spaces
+		r, err := sp.API.Search(vaultCtx(ctx, sel), sreq)
 		if err != nil {
 			return api.SearchResponse{}, err
 		}
 		for _, hit := range r.Hits {
-			hit.Space = sp.Name
+			hit.Vault = sp.Name
 			out.Hits = append(out.Hits, hit)
 		}
 		out.Total += r.Total
 	}
-	if asked == 0 { // no bound space has the zone: let a space report it
-		return sel.spaces[0].API.Search(spaceCtx(ctx, sel), req)
+	if asked == 0 { // no bound vault has the space: let a vault report it
+		return sel.vaults[0].API.Search(vaultCtx(ctx, sel), req)
 	}
 	sort.SliceStable(out.Hits, func(i, j int) bool {
 		a, b := out.Hits[i], out.Hits[j]
 		if a.Score != b.Score {
 			return a.Score > b.Score
 		}
-		if a.Space != b.Space {
-			return a.Space < b.Space
+		if a.Vault != b.Vault {
+			return a.Vault < b.Vault
 		}
 		return a.Path < b.Path
 	})
@@ -305,29 +305,29 @@ func (h *Hub) Search(ctx context.Context, req api.SearchRequest) (api.SearchResp
 	return out, nil
 }
 
-// Grep runs on the selected space, or on all bound spaces in name order.
+// Grep runs on the selected vault, or on all bound vaults in name order.
 func (h *Hub) Grep(ctx context.Context, req api.GrepRequest) (api.GrepResponse, error) {
 	sel, err := h.choose(ctx, true)
 	if err != nil {
 		return api.GrepResponse{}, err
 	}
-	if len(sel.spaces) == 1 {
-		record(ctx, sel.spaces[0].Name)
-		return sel.spaces[0].API.Grep(spaceCtx(ctx, sel), req)
+	if len(sel.vaults) == 1 {
+		record(ctx, sel.vaults[0].Name)
+		return sel.vaults[0].API.Grep(vaultCtx(ctx, sel), req)
 	}
 	record(ctx, FanOutLabel)
 	req.Limit = service.GrepLimit(req.Limit)
 	out := api.GrepResponse{Matches: []api.GrepMatch{}}
 	asked := 0
-	for _, sp := range sel.spaces {
-		zones, ok := sp.zonesFor(req.Zones)
+	for _, sp := range sel.vaults {
+		spaces, ok := sp.spacesFor(req.Spaces)
 		if !ok {
 			continue
 		}
 		asked++
 		greq := req
-		greq.Zones = zones
-		r, err := sp.API.Grep(spaceCtx(ctx, sel), greq)
+		greq.Spaces = spaces
+		r, err := sp.API.Grep(vaultCtx(ctx, sel), greq)
 		if err != nil {
 			return api.GrepResponse{}, err
 		}
@@ -337,12 +337,12 @@ func (h *Hub) Grep(ctx context.Context, req api.GrepRequest) (api.GrepResponse, 
 				out.Truncated = true
 				break
 			}
-			m.Space = sp.Name
+			m.Vault = sp.Name
 			out.Matches = append(out.Matches, m)
 		}
 	}
 	if asked == 0 {
-		return sel.spaces[0].API.Grep(spaceCtx(ctx, sel), req)
+		return sel.vaults[0].API.Grep(vaultCtx(ctx, sel), req)
 	}
 	return out, nil
 }

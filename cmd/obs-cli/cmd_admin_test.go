@@ -23,12 +23,12 @@ func adminServer(t *testing.T) (srv *httptest.Server, cfgPath string) {
 	t.Helper()
 	cfgPath = filepath.Join(t.TempDir(), "config.yaml")
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	body := "spaces:\n  - {name: notes, description: Notes}\nusers:\n  - name: alice\n    keys:\n      - {name: laptop, sha256: " + strings.Repeat("a", 64) + ", spaces: [notes]}\n" +
+	body := "vaults:\n  - {name: notes, description: Notes}\nusers:\n  - name: alice\n    keys:\n      - {name: laptop, sha256: " + strings.Repeat("a", 64) + ", vaults: [notes]}\n" +
 		"admins:\n  - {name: root, sha256: " + auth.HashToken(cliAdminToken) + ", expires: " + exp + "}\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	base := &config.Config{VaultDir: t.TempDir(), ConfigFile: cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	base := &config.Config{DataDir: t.TempDir(), ConfigFile: cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
 	cfg, err := base.Parse([]byte(body))
 	if err != nil {
 		t.Fatal(err)
@@ -53,16 +53,16 @@ func TestAdminCLI(t *testing.T) {
 		return r.stdout
 	}
 
-	if out := ok("admin", "space", "list"); !strings.Contains(out, "notes") || !strings.Contains(out, "Notes") {
-		t.Errorf("space list = %q", out)
+	if out := ok("admin", "vault", "list"); !strings.Contains(out, "notes") || !strings.Contains(out, "Notes") {
+		t.Errorf("vault list = %q", out)
 	}
-	if out := ok("admin", "space", "add", "recipes", "--description", "Recipes and menus"); !strings.Contains(out, "space recipes added") {
-		t.Errorf("space add = %q", out)
+	if out := ok("admin", "vault", "add", "recipes", "--description", "Recipes and menus"); !strings.Contains(out, "vault recipes added") {
+		t.Errorf("vault add = %q", out)
 	}
-	if out := ok("admin", "space", "update", "recipes", "--description", "Menus"); !strings.Contains(out, "updated") {
-		t.Errorf("space update = %q", out)
+	if out := ok("admin", "vault", "update", "recipes", "--description", "Menus"); !strings.Contains(out, "updated") {
+		t.Errorf("vault update = %q", out)
 	}
-	if r := cli("admin", "space", "update", "recipes"); r.code != exitUsage {
+	if r := cli("admin", "vault", "update", "recipes"); r.code != exitUsage {
 		t.Errorf("update without --description: exit %d", r.code)
 	}
 	ok("admin", "user", "add", "bot")
@@ -78,7 +78,7 @@ func TestAdminCLI(t *testing.T) {
 	ok("admin", "user", "enable", "bot")
 
 	// key add: the key goes to stdout, the warning to stderr, the config never holds the key.
-	r := cli("admin", "key", "add", "--user", "bot", "--name", "main", "--space", "notes", "--space", "recipes", "--expires", time.Now().UTC().AddDate(0, 6, 0).Format("2006-01-02"))
+	r := cli("admin", "key", "add", "--user", "bot", "--name", "main", "--vault", "notes", "--vault", "recipes", "--expires", time.Now().UTC().AddDate(0, 6, 0).Format("2006-01-02"))
 	if r.code != 0 {
 		t.Fatalf("key add: %d %s", r.code, r.stderr)
 	}
@@ -95,10 +95,10 @@ func TestAdminCLI(t *testing.T) {
 	if out := ok("admin", "key", "list"); strings.Contains(out, m[1]) || strings.Contains(out, auth.HashToken(m[1])) || !regexp.MustCompile(`bot\s+main\s+notes,recipes`).MatchString(out) {
 		t.Errorf("key list = %q", out)
 	}
-	if out := ok("admin", "key", "unbind", "--user", "bot", "--name", "main", "--space", "recipes"); !strings.Contains(out, "spaces notes") {
+	if out := ok("admin", "key", "unbind", "--user", "bot", "--name", "main", "--vault", "recipes"); !strings.Contains(out, "vaults notes") {
 		t.Errorf("unbind = %q", out)
 	}
-	if out := ok("admin", "key", "bind", "--user", "bot", "--name", "main", "--space", "recipes"); !strings.Contains(out, "notes,recipes") {
+	if out := ok("admin", "key", "bind", "--user", "bot", "--name", "main", "--vault", "recipes"); !strings.Contains(out, "notes,recipes") {
 		t.Errorf("bind = %q", out)
 	}
 	if r := cli("admin", "key", "revoke", "--user", "bot", "--name", "main"); r.code != 0 || !strings.Contains(r.stdout, "revoked") {
@@ -107,14 +107,14 @@ func TestAdminCLI(t *testing.T) {
 	if r := cli("admin", "key", "revoke", "--user", "bot", "--name", "main"); r.code != exitNotFound {
 		t.Errorf("second revoke: exit %d", r.code)
 	}
-	if out := ok("admin", "space", "remove", "recipes"); !strings.Contains(out, "stays") {
-		t.Errorf("space remove = %q", out)
+	if out := ok("admin", "vault", "remove", "recipes"); !strings.Contains(out, "stays") {
+		t.Errorf("vault remove = %q", out)
 	}
 
 	// audit lists the commits, newest first.
 	out := ok("admin", "audit", "--limit", "3")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 4 || !strings.Contains(lines[1], "root") || !strings.Contains(lines[1], "space.remove") || !strings.Contains(lines[1], "127.0.0.1") {
+	if len(lines) != 4 || !strings.Contains(lines[1], "root") || !strings.Contains(lines[1], "vault.remove") || !strings.Contains(lines[1], "127.0.0.1") {
 		t.Errorf("audit = %q", out)
 	}
 
@@ -145,11 +145,11 @@ func TestAdminCLIErrors(t *testing.T) {
 		{"unreachable", map[string]string{"OBS_ADMIN_URL": "http://127.0.0.1:1", "OBS_ADMIN_KEY": cliAdminToken}, []string{"admin", "key", "list"}, exitError, "127.0.0.1:1"},
 		{"no subcommand", good, []string{"admin"}, exitUsage, "usage: obs-cli admin"},
 		{"unknown subcommand", good, []string{"admin", "frob"}, exitUsage, "unknown admin command"},
-		{"key add without space", good, []string{"admin", "key", "add", "--user", "alice", "--name", "x"}, exitUsage, "--space"},
-		{"key add without user", good, []string{"admin", "key", "add", "--name", "x", "--space", "notes"}, exitUsage, "--user"},
-		{"space add without name", good, []string{"admin", "space", "add"}, exitUsage, "space name"},
+		{"key add without vault", good, []string{"admin", "key", "add", "--user", "alice", "--name", "x"}, exitUsage, "--vault"},
+		{"key add without user", good, []string{"admin", "key", "add", "--name", "x", "--vault", "notes"}, exitUsage, "--user"},
+		{"vault add without name", good, []string{"admin", "vault", "add"}, exitUsage, "vault name"},
 		{"unknown user", good, []string{"admin", "user", "disable", "ghost"}, exitNotFound, "not_found"},
-		{"conflict", good, []string{"admin", "space", "add", "notes"}, exitConflict, "already exists"},
+		{"conflict", good, []string{"admin", "vault", "add", "notes"}, exitConflict, "already exists"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,7 +165,7 @@ func TestAdminCLIErrors(t *testing.T) {
 	if err := os.WriteFile(file, []byte(cliAdminToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := runCLI(t, home, map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY_FILE": file}, "", "admin", "space", "list")
+	r := runCLI(t, home, map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY_FILE": file}, "", "admin", "vault", "list")
 	if r.code != 0 {
 		t.Errorf("token file: %+v", r)
 	}
@@ -198,7 +198,7 @@ func TestAdminURLCheck(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.url, func(t *testing.T) {
-			r := runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": tc.url, "OBS_ADMIN_KEY": "obs_x"}, "", "admin", "space", "list")
+			r := runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": tc.url, "OBS_ADMIN_KEY": "obs_x"}, "", "admin", "vault", "list")
 			refused := r.code == exitUsage && strings.Contains(r.stderr, "admin URL")
 			if tc.ok == refused {
 				t.Errorf("exit %d stderr %q, want refused=%v", r.code, r.stderr, !tc.ok)

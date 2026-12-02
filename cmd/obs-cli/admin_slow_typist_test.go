@@ -76,7 +76,7 @@ func TestExpiredSessionFromEnvironment(t *testing.T) {
 	defer srv.Close()
 	home := t.TempDir()
 	environ := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": "obsadm_stale"}
-	r, asked := runLogin(t, loginOpts{home: home, environ: environ, tty: true, stdin: "\n\n", secret: "some-password-12"}, "admin", "space", "list")
+	r, asked := runLogin(t, loginOpts{home: home, environ: environ, tty: true, stdin: "\n\n", secret: "some-password-12"}, "admin", "vault", "list")
 	if r.code != exitUsage || !strings.Contains(r.stderr, "OBS_ADMIN_KEY") || *asked {
 		t.Errorf("exit %d %q (password asked: %v)", r.code, r.stderr, *asked)
 	}

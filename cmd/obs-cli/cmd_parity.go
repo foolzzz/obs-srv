@@ -38,13 +38,13 @@ func setupOutline(fs *flag.FlagSet) runFunc {
 }
 
 func setupAliases(fs *flag.FlagSet) runFunc {
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 			return err
 		}
-		resp, err := c.client.Aliases(ctx, api.AliasesRequest{Zones: zones})
+		resp, err := c.client.Aliases(ctx, api.AliasesRequest{Spaces: spaces})
 		if err != nil {
 			return err
 		}
@@ -55,14 +55,14 @@ func setupAliases(fs *flag.FlagSet) runFunc {
 // setupGraph builds the orphans and deadends commands, which share flags.
 func setupGraph(call func(*api.Client, context.Context, api.GraphRequest) (api.PathsResponse, error)) func(fs *flag.FlagSet) runFunc {
 	return func(fs *flag.FlagSet) runFunc {
-		var zones stringList
-		fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+		var spaces stringList
+		fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 		all := fs.Bool("all", false, "include non-markdown files")
 		return func(ctx context.Context, c *runCtx, args []string) error {
 			if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 				return err
 			}
-			resp, err := call(c.client, ctx, api.GraphRequest{Zones: zones, All: *all})
+			resp, err := call(c.client, ctx, api.GraphRequest{Spaces: spaces, All: *all})
 			if err != nil {
 				return err
 			}
@@ -80,13 +80,13 @@ func setupDeadends(fs *flag.FlagSet) runFunc {
 }
 
 func setupFolders(fs *flag.FlagSet) runFunc {
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 0, 1, "at most one prefix"); err != nil {
 			return err
 		}
-		req := api.FoldersRequest{Zones: zones}
+		req := api.FoldersRequest{Spaces: spaces}
 		if len(args) == 1 {
 			req.Prefix = args[0]
 		}
@@ -99,14 +99,14 @@ func setupFolders(fs *flag.FlagSet) runFunc {
 }
 
 func setupProperties(fs *flag.FlagSet) runFunc {
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	name := fs.String("name", "", "also list each note's value of this property")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 			return err
 		}
-		resp, err := c.client.Properties(ctx, api.PropertiesRequest{Zones: zones, Name: *name})
+		resp, err := c.client.Properties(ctx, api.PropertiesRequest{Spaces: spaces, Name: *name})
 		if err != nil {
 			return err
 		}
@@ -115,8 +115,8 @@ func setupProperties(fs *flag.FlagSet) runFunc {
 }
 
 func setupTasks(fs *flag.FlagSet) runFunc {
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	glob := fs.String("glob", "", "only notes whose path matches this doublestar glob")
 	todo := fs.Bool("todo", false, "only open tasks")
 	done := fs.Bool("done", false, "only completed tasks")
@@ -128,7 +128,7 @@ func setupTasks(fs *flag.FlagSet) runFunc {
 		if *todo && *done {
 			return usageErrorf("--todo and --done cannot be combined")
 		}
-		req := api.TasksRequest{Zones: zones, PathGlob: *glob, Limit: *limit}
+		req := api.TasksRequest{Spaces: spaces, PathGlob: *glob, Limit: *limit}
 		switch {
 		case *todo:
 			req.Status = "todo"

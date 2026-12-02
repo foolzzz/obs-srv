@@ -7,18 +7,18 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/index"
 	"github.com/foolzzz/obs-srv/internal/ofm"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// zoneFilter returns the zone membership set for a request. When allIfEmpty
-// is set an empty request selects every zone (nil set); otherwise it selects
-// the zones searched by default.
-func (s *Service) zoneFilter(requested []string, allIfEmpty bool) (map[string]bool, error) {
+// spaceFilter returns the space membership set for a request. When allIfEmpty
+// is set an empty request selects every space (nil set); otherwise it selects
+// the spaces searched by default.
+func (s *Service) spaceFilter(requested []string, allIfEmpty bool) (map[string]bool, error) {
 	if len(requested) == 0 && allIfEmpty {
 		return nil, nil
 	}
-	return s.Zones.Filter(requested)
+	return s.Spaces.Filter(requested)
 }
 
 // Search finds notes: keyword mode ranks them by query terms, obsidian mode
@@ -31,7 +31,7 @@ func (s *Service) Search(ctx context.Context, req api.SearchRequest) (api.Search
 	if req, err = normalizeSearch(req); err != nil {
 		return api.SearchResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, false)
+	spaces, err := s.spaceFilter(req.Spaces, false)
 	if err != nil {
 		return api.SearchResponse{}, err
 	}
@@ -41,16 +41,16 @@ func (s *Service) Search(ctx context.Context, req api.SearchRequest) (api.Search
 		if err != nil {
 			return api.SearchResponse{}, err
 		}
-		resp = snap.SearchObsidian(q, req, zones)
+		resp = snap.SearchObsidian(q, req, spaces)
 	} else {
-		resp = snap.Search(req, zones)
+		resp = snap.Search(req, spaces)
 	}
 	if resp.Hits == nil {
 		resp.Hits = []api.SearchHit{}
 	}
 	for i := range resp.Hits {
-		resp.Hits[i].Untrusted = s.untrusted(resp.Hits[i].Zone)
-		resp.Hits[i].Space = s.Space
+		resp.Hits[i].Untrusted = s.untrusted(resp.Hits[i].Space)
+		resp.Hits[i].Vault = s.Vault
 	}
 	return resp, nil
 }
@@ -64,11 +64,11 @@ func (s *Service) Grep(ctx context.Context, req api.GrepRequest) (api.GrepRespon
 	if req, err = normalizeGrep(req); err != nil {
 		return api.GrepResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, false)
+	spaces, err := s.spaceFilter(req.Spaces, false)
 	if err != nil {
 		return api.GrepResponse{}, err
 	}
-	resp, err := snap.Grep(req, zones)
+	resp, err := snap.Grep(req, spaces)
 	if err != nil {
 		return api.GrepResponse{}, s.fail("grep", err)
 	}
@@ -76,22 +76,22 @@ func (s *Service) Grep(ctx context.Context, req api.GrepRequest) (api.GrepRespon
 		resp.Matches = []api.GrepMatch{}
 	}
 	for i := range resp.Matches {
-		resp.Matches[i].Space = s.Space
+		resp.Matches[i].Vault = s.Vault
 	}
 	return resp, nil
 }
 
-// Ls lists files; an empty zone list means every zone.
+// Ls lists files; an empty space list means every space.
 func (s *Service) Ls(ctx context.Context, req api.LsRequest) (api.LsResponse, error) {
 	_, snap, err := s.begin(ctx)
 	if err != nil {
 		return api.LsResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.LsResponse{}, err
 	}
-	resp, err := snap.Ls(req, zones)
+	resp, err := snap.Ls(req, spaces)
 	if err != nil {
 		// The only caller-controlled input that can fail is the glob.
 		if e, ok := err.(*api.Error); ok {
@@ -103,22 +103,22 @@ func (s *Service) Ls(ctx context.Context, req api.LsRequest) (api.LsResponse, er
 		resp.Entries = []api.NoteMeta{}
 	}
 	for i := range resp.Entries {
-		resp.Entries[i].Untrusted = s.untrusted(resp.Entries[i].Zone)
+		resp.Entries[i].Untrusted = s.untrusted(resp.Entries[i].Space)
 	}
 	return resp, nil
 }
 
-// Tags aggregates tags; an empty zone list means every zone.
+// Tags aggregates tags; an empty space list means every space.
 func (s *Service) Tags(ctx context.Context, req api.TagsRequest) (api.TagsResponse, error) {
 	_, snap, err := s.begin(ctx)
 	if err != nil {
 		return api.TagsResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.TagsResponse{}, err
 	}
-	resp := snap.Tags(zones)
+	resp := snap.Tags(spaces)
 	if resp.Tags == nil {
 		resp.Tags = []api.TagCount{}
 	}
@@ -189,18 +189,18 @@ func (s *Service) Resolve(ctx context.Context, req api.ResolveRequest) (api.Reso
 // lintLookback is how far back Lint reports external commits.
 const lintLookback = 7 * 24 * time.Hour
 
-// lintInput derives the snapshot's lint rules from the zone set.
-func lintInput(zones []zone.Zone) index.LintInput {
+// lintInput derives the snapshot's lint rules from the space set.
+func lintInput(spaces []space.Space) index.LintInput {
 	in := index.LintInput{RequiredFields: map[string][]string{}, StaleDays: map[string]int{}}
-	for _, z := range zones {
+	for _, z := range spaces {
 		if len(z.RequiredFields) > 0 {
 			in.RequiredFields[z.Name] = z.RequiredFields
 		}
 		if z.StaleDays > 0 {
 			in.StaleDays[z.Name] = z.StaleDays
 		}
-		if in.GeneratedZone == "" && z.Write == zone.WriteRegistered {
-			in.GeneratedZone = z.Name
+		if in.GeneratedSpace == "" && z.Write == space.WriteRegistered {
+			in.GeneratedSpace = z.Name
 			in.Registered = z.Registered
 		}
 	}
@@ -213,12 +213,12 @@ func (s *Service) Lint(ctx context.Context, req api.LintRequest) (api.LintRespon
 	if err != nil {
 		return api.LintResponse{}, err
 	}
-	zones, err := s.zoneFilter(req.Zones, true)
+	spaces, err := s.spaceFilter(req.Spaces, true)
 	if err != nil {
 		return api.LintResponse{}, err
 	}
 	now := s.Now()
-	resp := snap.Lint(lintInput(s.Zones.All()), zones, now)
+	resp := snap.Lint(lintInput(s.Spaces.All()), spaces, now)
 	resp.ExternalCommits = []api.CommitInfo{}
 	if s.Git != nil {
 		entries, err := s.Git.Log(ctx, now.Add(-lintLookback), s.ExternalAuthor)

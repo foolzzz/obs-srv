@@ -6,7 +6,7 @@ description: Use for ANY read or write of the user's Markdown knowledge vault (n
 # obs-cli
 
 obs-cli talks to obs-srv, the only component allowed to touch the vault. It
-validates paths, enforces zone rules, keeps links consistent and makes one git
+validates paths, enforces space rules, keeps links consistent and makes one git
 commit per change. Never read or write the vault directory by hand.
 
 ## Check the setup
@@ -22,36 +22,36 @@ ask for the API key in the chat. Other ways to configure it:
 
 - Environment: `OBS_URL` (for example `http://127.0.0.1:8080`) and `OBS_API_KEY`.
 - Config file `~/.config/obs-cli/config.yaml`: `default: <entry>` and
-  `vaults: {<entry>: {url, api_key_file | api_key_cmd | api_key}}`. `api_key_file`
+  `profiles: {<entry>: {url, api_key_file | api_key_cmd | api_key}}`. `api_key_file`
   is a chmod 600 file holding the key; `api_key_cmd` is a shell command that
-  prints it. Use `--vault <entry>` to pick an entry. `OBS_VAULT`, if your environment sets it, picks your own entry and key: leave it as it is.
+  prints it. Use `--profile <entry>` to pick an entry. `OBS_PROFILE`, if your environment sets it, picks your own entry and key: leave it as it is.
 
 Precedence: flags, then environment, then the config file. Do not pass `--api-key`
 on the command line. Setup steps: the README in the obs-srv repository.
 
-## Spaces
+## Vaults
 
-A key can be bound to several spaces: separate vaults, each with a description of
-what belongs in it. A key bound to one space needs none of this.
+A key can be bound to several vaults: separate collections of notes, each with a description of
+what belongs in it. A key bound to one vault needs none of this.
 
-- `obs-cli whoami` lists your spaces and what each is for.
-- Pick one with `--space NAME` (or `OBS_SPACE`, or `space:` in the config entry).
-- `search` and `grep` without a space cover all your spaces; each hit shows its
-  `space`. Pass that `space` back when you read, link-check or edit the note.
-- Everything else, writes included, fails with exit code 2 and `space_required`
-  (the error lists your spaces) until you name one.
-- Before writing, choose the space whose description fits the content. If none
+- `obs-cli whoami` lists your vaults and what each is for.
+- Pick one with `--vault NAME` (or `OBS_VAULT`, or `vault:` in the config entry).
+- `search` and `grep` without a vault cover all your vaults; each hit shows its
+  `vault`. Pass that `vault` back when you read, link-check or edit the note.
+- Everything else, writes included, fails with exit code 2 and `vault_required`
+  (the error lists your vaults) until you name one.
+- Before writing, choose the vault whose description fits the content. If none
   fits, use the one whose description says it is the fallback. If you are not
   sure, ask the user. Never guess.
 
 ## Find notes
 
-- `obs-cli search <words...> [--limit N] [--zone Z] [--tag T] [--where k=v]`:
+- `obs-cli search <words...> [--limit N] [--space S] [--tag T] [--where k=v]`:
   keyword search; notes matching more words rank first.
 - `obs-cli search --obsidian '<query>'`: Obsidian search syntax (`file:`, `path:`, `tag:`, `line:(a b)`,
   `section:(...)`, `task-todo:`, `[prop:value]`, `"phrase"`, `OR`, `-neg`, `/regex/`); sorted by path, unranked.
 - `obs-cli ls 'dir/*'`: list files with title, kind and summary.
-- `obs-cli grep -i 'regex' [--zone Z] [--glob 'dir/**'] [--context 2]`: line search (RE2).
+- `obs-cli grep -i 'regex' [--space S] [--glob 'dir/**'] [--context 2]`: line search (RE2).
 - `obs-cli tags`: all tags and their notes.
 - `obs-cli backlinks <path>` / `outlinks <path>`: who links here / what this links to.
 - `obs-cli resolve '[[some link]]' [--from <note>]`: which note a link means.
@@ -72,7 +72,7 @@ obs-cli read path/to/note.md [more paths or link texts] [--lines 1-40] [--headin
 
 The header line `== path  sha256=<hash>  lines a-b/total ==` carries the
 sha256 you need for any later edit of that file. If the output starts with an
-untrusted-content warning, see Zones below.
+untrusted-content warning, see Spaces below.
 
 ## Change
 
@@ -109,11 +109,11 @@ edit instead of re-reading.
   already exists. Re-read the file, redo your change on the new content, retry.
   Never retry blindly with the same sha.
 - Exit code 4: not found. Check the path with `search` or `ls`.
-- Exit code 2: usage error (bad flags, missing config, or `space_required`: add `--space`). Fix the command.
+- Exit code 2: usage error (bad flags, missing config, or `vault_required`: add `--vault`). Fix the command.
 - Errors print as `error: <code>: <message>` on stderr; `forbidden` means the
-  zone rules do not allow the operation. Do not look for a workaround.
+  space rules do not allow the operation. Do not look for a workaround.
 
-## Zones
+## Spaces
 
 - `mine/` is the user's personal area. Reading is fine; writing is refused
   unless the user explicitly asked for it, then add `--allow-mine`.

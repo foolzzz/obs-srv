@@ -46,12 +46,12 @@ func (s *Service) historyCleanPath(ctx context.Context, rawPath string) (string,
 	return p, nil
 }
 
-// historyRepo verifies that p belongs to a git-tracked zone and that the
+// historyRepo verifies that p belongs to a git-tracked space and that the
 // service has a git backend capable of history queries.
 func (s *Service) historyRepo(p string) (historyGit, error) {
-	z := s.Zones.Of(p)
+	z := s.Spaces.Of(p)
 	if !z.Git {
-		return nil, api.Errorf(api.CodeNotFound, "zone %q is not tracked by git; no history is available", z.Name)
+		return nil, api.Errorf(api.CodeNotFound, "space %q is not tracked by git; no history is available", z.Name)
 	}
 	hg, ok := s.Git.(historyGit)
 	if !ok || s.Git == nil {

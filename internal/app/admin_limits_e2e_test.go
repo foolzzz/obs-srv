@@ -56,7 +56,7 @@ func restartOn(t *testing.T, e *adminEnv) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	aln, _ := net.Listen("tcp", "127.0.0.1:0")
 	base := &config.Config{
-		VaultDir: root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), ConfigFile: e.cfgPath,
+		DataDir: root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
 	}
 	raw, _ := os.ReadFile(e.cfgPath)

@@ -163,7 +163,7 @@ func (s *Service) readOne(snap *index.Snapshot, p string, rng lineRange, heading
 			res.Outlinks = append(res.Outlinks, index.ToAPILink(l, nthLine(note.Content, l.Line)))
 		}
 	}
-	if s.untrusted(meta.Zone) {
+	if s.untrusted(meta.Space) {
 		res.Untrusted = true
 		res.Notice = api.UntrustedNotice
 	}

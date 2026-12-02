@@ -10,7 +10,7 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 )
 
 func TestInitOnMissingDirectoryCreatesRepoWithGitignore(t *testing.T) {
@@ -29,7 +29,7 @@ func TestInitOnMissingDirectoryCreatesRepoWithGitignore(t *testing.T) {
 	}
 }
 
-func TestInitImportsExistingTrackedZoneFilesOnly(t *testing.T) {
+func TestInitImportsExistingTrackedSpaceFilesOnly(t *testing.T) {
 	e := newEnv(t, map[string]string{
 		"Home.md":                  "home\n",
 		"codex-mem/a.md":           "a\n",
@@ -62,7 +62,7 @@ func TestInitKeepsExistingGitignore(t *testing.T) {
 	writeFile(t, root, ".gitignore", "drafts/\n")
 	writeFile(t, root, "drafts/x.md", "x\n")
 	writeFile(t, root, "codex-mem/a.md", "a\n")
-	zs, _ := zone.NewSet(zone.Default())
+	zs, _ := space.NewSet(space.Default())
 	g := gitx.New(root)
 	if err := New(root, zs, g, nil, Options{}).Init(context.Background()); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestInitLeavesExistingRepoUntouched(t *testing.T) {
 	writeFile(t, root, "codex-mem/dirty.md", "d\n")
 	writeFile(t, root, "inbox/x.md", "x\n")
 	headBefore, _ := g.Head(ctx)
-	zs, _ := zone.NewSet(zone.Default())
+	zs, _ := space.NewSet(space.Default())
 	st := New(root, zs, g, func() *index.Snapshot { return nil }, Options{})
 	if err := st.Init(ctx); err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestCommitExternalRestartsClockWhenPathBecomesCleanAgain(t *testing.T) {
 	}
 }
 
-func TestCommitExternalIgnoresUntrackedZones(t *testing.T) {
+func TestCommitExternalIgnoresUntrackedSpaces(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "vault")
 	g := gitx.New(root)
 	ctx := context.Background()
@@ -216,7 +216,7 @@ func TestCommitExternalIgnoresUntrackedZones(t *testing.T) {
 	}
 	writeFile(t, root, "inbox/x.md", "x\n")
 	writeFile(t, root, "codex-mem/y.md", "y\n")
-	zs, _ := zone.NewSet(zone.Default())
+	zs, _ := space.NewSet(space.Default())
 	st := New(root, zs, g, nil, Options{})
 	now := time.Now()
 	if err := st.Init(ctx); err != nil {
@@ -233,7 +233,7 @@ func TestCommitExternalIgnoresUntrackedZones(t *testing.T) {
 
 func TestStoreWorksWithNilSnapshot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "vault")
-	zs, _ := zone.NewSet(zone.Default())
+	zs, _ := space.NewSet(space.Default())
 	st := New(root, zs, gitx.New(root), nil, Options{})
 	if err := st.Init(context.Background()); err != nil {
 		t.Fatal(err)

@@ -19,7 +19,7 @@ go run ./tools/bench --url http://127.0.0.1:8080 --token-file ~/.config/obs-cli/
 | `--write-url` | none | Enables the write load against this **separate** instance |
 | `--write-token-file` | `--token-file` | Token for `--write-url` |
 | `--write-concurrency`, `--write-duration` | `4`, `30s` | Write workers and length |
-| `--write-zone` | `codex-mem` | Zone whose notes the write load modifies |
+| `--write-space` | `codex-mem` | Space whose notes the write load modifies |
 | `--json FILE` | none | Also write the report as JSON |
 
 Setup lists every note once (`ls`). Read operations: `search` (random query, limit 10), `read` and `outline` and `backlinks` (random note), `grep` (a title word, escaped as RE2, case-insensitive), `tasks` (status `todo`, limit 50).
@@ -28,7 +28,7 @@ Setup lists every note once (`ls`). Read operations: `search` (random query, lim
 
 The write load **modifies notes**. Point `--write-url` at a throw-away instance over a copy of the data, never at the instance you care about. The tool refuses to start when `--write-url` and `--url` resolve to the same address (it treats `localhost` and `127.0.0.1`, trailing slashes and default ports as equal), but it cannot know whether a different address shares the same vault.
 
-Each worker loops over random notes in the chosen zone. Half the time it appends `bench <worker> <n> <timestamp>` (no sha). The other half it reads the note and edits, with the sha it read, the line it appended earlier (appending one first when it has none). A 409 conflict is counted separately and retried once after re-reading; a second conflict is given up and counted too.
+Each worker loops over random notes in the chosen space. Half the time it appends `bench <worker> <n> <timestamp>` (no sha). The other half it reads the note and edits, with the sha it read, the line it appended earlier (appending one first when it has none). A 409 conflict is counted separately and retried once after re-reading; a second conflict is given up and counted too.
 
 After every successful write the tool polls `read` until the write is visible (the new sha256, or the worker's own line when another worker raced on the note) and reports that wait as the `visibility` row. The service rescans synchronously, so it should be about one read round trip.
 
@@ -36,7 +36,7 @@ Example, with a disposable instance on another port:
 
 ```sh
 rsync -a --delete /path/to/vault-copy-source/ /tmp/vault-copy/
-OBS_VAULT_DIR=/tmp/vault-copy OBS_LISTEN=127.0.0.1:18096 obs-srv serve &
+OBS_DATA_DIR=/tmp/vault-copy OBS_LISTEN=127.0.0.1:18096 obs-srv serve &
 go run ./tools/bench --url http://127.0.0.1:8080 --token-file TOKEN --duration 0 \
     --write-url http://127.0.0.1:18096 --write-concurrency 4 --write-duration 30s
 ```

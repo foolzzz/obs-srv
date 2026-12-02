@@ -11,7 +11,7 @@ import (
 )
 
 type fileSpec struct {
-	path, zone, content string // content "" for a non-markdown file
+	path, space, content string // content "" for a non-markdown file
 }
 
 // buildParity builds a full snapshot (with link resolution) from specs.
@@ -19,7 +19,7 @@ func buildParity(specs ...fileSpec) *Snapshot {
 	var files []*File
 	var notes []*Note
 	for _, sp := range specs {
-		f := File{Path: sp.path, Zone: sp.zone}
+		f := File{Path: sp.path, Space: sp.space}
 		if strings.HasSuffix(sp.path, ".md") {
 			notes = append(notes, &Note{File: f, Parsed: ofm.Parse([]byte(sp.content)), Content: sp.content})
 		}
@@ -55,18 +55,18 @@ func TestAliases(t *testing.T) {
 		fileSpec{"y/d.md", "y", "no frontmatter"},
 	)
 	tests := []struct {
-		name  string
-		zones map[string]bool
-		want  []api.AliasEntry
+		name   string
+		spaces map[string]bool
+		want   []api.AliasEntry
 	}{
-		{"all zones sorted by lowercase alias then path", nil, []api.AliasEntry{
+		{"all spaces sorted by lowercase alias then path", nil, []api.AliasEntry{
 			al("Alpha", "z/b.md"), al("alpha", "z/a.md"), al("beta", "z/b.md"), al("Solo", "y/c.md")}},
-		{"zone filter", map[string]bool{"y": true}, []api.AliasEntry{al("Solo", "y/c.md")}},
+		{"space filter", map[string]bool{"y": true}, []api.AliasEntry{al("Solo", "y/c.md")}},
 		{"no match", map[string]bool{"nope": true}, []api.AliasEntry{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := s.Aliases(tt.zones)
+			got := s.Aliases(tt.spaces)
 			// "Alpha" vs "alpha" tie on lowercase; the order among them is by spelling.
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Aliases = %+v, want %+v", got, tt.want)
@@ -90,19 +90,19 @@ func graphSnapshot() *Snapshot {
 func TestOrphans(t *testing.T) {
 	s := graphSnapshot()
 	tests := []struct {
-		name  string
-		zones map[string]bool
-		all   bool
-		want  []string
+		name   string
+		spaces map[string]bool
+		all    bool
+		want   []string
 	}{
 		{"markdown only; self-links do not count", nil, false, []string{"hub.md", "lonely.md", "other/embedder.md", "selfish.md"}},
 		{"with attachments; embeds count as links", nil, true, []string{"hub.md", "lonely.md", "other/embedder.md", "selfish.md", "unused.png"}},
-		{"zone filter", map[string]bool{"other": true}, false, []string{"other/embedder.md"}},
-		{"empty zone", map[string]bool{"none": true}, true, []string{}},
+		{"space filter", map[string]bool{"other": true}, false, []string{"other/embedder.md"}},
+		{"empty space", map[string]bool{"none": true}, true, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := s.Orphans(tt.zones, tt.all); !reflect.DeepEqual(got, tt.want) {
+			if got := s.Orphans(tt.spaces, tt.all); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Orphans = %v, want %v", got, tt.want)
 			}
 		})
@@ -112,10 +112,10 @@ func TestOrphans(t *testing.T) {
 func TestDeadends(t *testing.T) {
 	s := graphSnapshot()
 	tests := []struct {
-		name  string
-		zones map[string]bool
-		all   bool
-		want  []string
+		name   string
+		spaces map[string]bool
+		all    bool
+		want   []string
 	}{
 		{"unresolved and self-links do not count", nil, false, []string{"leaf.md", "lonely.md", "selfish.md"}},
 		{"embed counts as outgoing link", map[string]bool{"other": true}, false, []string{}},
@@ -123,7 +123,7 @@ func TestDeadends(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := s.Deadends(tt.zones, tt.all); !reflect.DeepEqual(got, tt.want) {
+			if got := s.Deadends(tt.spaces, tt.all); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Deadends = %v, want %v", got, tt.want)
 			}
 		})
@@ -140,7 +140,7 @@ func TestFolders(t *testing.T) {
 		fileSpec{"inbox/clip.md", "inbox", "x"},
 		fileSpec{".hidden/secret.md", "root", "x"},
 	)
-	zoneOf := func(folder string) string {
+	spaceOf := func(folder string) string {
 		if folder == "inbox" || strings.HasPrefix(folder, "inbox/") {
 			return "inbox"
 		}
@@ -152,7 +152,7 @@ func TestFolders(t *testing.T) {
 	tests := []struct {
 		name   string
 		prefix string
-		zones  map[string]bool
+		spaces map[string]bool
 		want   []api.FolderInfo
 	}{
 		{"all folders; empty parents are listed", "", nil, []api.FolderInfo{
@@ -160,12 +160,12 @@ func TestFolders(t *testing.T) {
 		{"slash prefix selects a subtree", "a/", nil, []api.FolderInfo{fi("a", 2, 1), fi("a/b", 0, 0), fi("a/b/c", 1, 1)}},
 		{"plain prefix is a string prefix", "a", nil, []api.FolderInfo{fi("a", 2, 1), fi("a-extra", 1, 1), fi("a/b", 0, 0), fi("a/b/c", 1, 1)}},
 		{"prefix is case-insensitive", "A/B", nil, []api.FolderInfo{fi("a/b", 0, 0), fi("a/b/c", 1, 1)}},
-		{"zone filter", "", map[string]bool{"inbox": true}, []api.FolderInfo{fi("inbox", 1, 1)}},
+		{"space filter", "", map[string]bool{"inbox": true}, []api.FolderInfo{fi("inbox", 1, 1)}},
 		{"no match", "zzz", nil, []api.FolderInfo{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := s.Folders(tt.prefix, tt.zones, zoneOf); !reflect.DeepEqual(got, tt.want) {
+			if got := s.Folders(tt.prefix, tt.spaces, spaceOf); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Folders = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -196,7 +196,7 @@ func TestProperties(t *testing.T) {
 			t.Errorf("got %+v values=%v, want %+v", infos, values, want)
 		}
 	})
-	t.Run("zone filter", func(t *testing.T) {
+	t.Run("space filter", func(t *testing.T) {
 		infos, _ := s.Properties(map[string]bool{"inbox": true}, "")
 		if want := []api.PropertyInfo{pi("title", 1, []string{"text"})}; !reflect.DeepEqual(infos, want) {
 			t.Errorf("got %+v, want %+v", infos, want)
@@ -235,7 +235,7 @@ func TestTasks(t *testing.T) {
 	tests := []struct {
 		name      string
 		req       api.TasksRequest
-		zones     map[string]bool
+		spaces    map[string]bool
 		want      []api.Task
 		total     int
 		truncated bool
@@ -249,7 +249,7 @@ func TestTasks(t *testing.T) {
 			[]api.Task{tk("a/a.md", 2, "/", "a1"), tk("b.md", 2, "x", "b2")}, 2, false, false},
 		{"glob", api.TasksRequest{PathGlob: "a/**"}, nil,
 			[]api.Task{tk("a/a.md", 2, "/", "a1"), tk("a/a.md", 3, " ", "a2")}, 2, false, false},
-		{"zone", api.TasksRequest{}, map[string]bool{"inbox": true},
+		{"space", api.TasksRequest{}, map[string]bool{"inbox": true},
 			[]api.Task{tk("inbox/c.md", 1, " ", "c1")}, 1, false, false},
 		{"limit truncates and keeps total", api.TasksRequest{Limit: 2}, nil,
 			[]api.Task{tk("a/a.md", 2, "/", "a1"), tk("a/a.md", 3, " ", "a2")}, 5, true, false},
@@ -258,7 +258,7 @@ func TestTasks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := s.Tasks(tt.req, tt.zones)
+			got, err := s.Tasks(tt.req, tt.spaces)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -319,7 +319,7 @@ func TestLintSuspiciousTags(t *testing.T) {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
 	})
-	t.Run("zone filter", func(t *testing.T) {
+	t.Run("space filter", func(t *testing.T) {
 		got := s.Lint(LintInput{}, map[string]bool{"inbox": true}, time.Time{}).SuspiciousTags
 		if len(got) != 1 || got[0].Tag != "999a" {
 			t.Errorf("got %+v", got)

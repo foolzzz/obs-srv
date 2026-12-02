@@ -89,7 +89,7 @@ func (c *comparer) comparePathSets(cat string, obs, srv []string, scopeOf pathSc
 func (c *comparer) fileScope(p string) string { return c.scope(p) }
 
 // folderScope scopes a folder by its own path, so "codex-mem" itself counts as
-// part of the zone.
+// part of the space.
 func (c *comparer) folderScope(p string) string { return c.scope(p + "/") }
 
 func aliasKey(alias, path string) string { return alias + "\t" + strings.ToLower(path) }
@@ -366,7 +366,7 @@ func (c *comparer) compareExtras(ctx context.Context, ox *obsExtra, sx *srvExtra
 }
 
 // addRecall scores one query for full recall. obsPaths is Obsidian's list
-// restricted to the compared zones, srvPaths obs-srv's list (up to 200 hits).
+// restricted to the compared spaces, srvPaths obs-srv's list (up to 200 hits).
 // Queries with more than recallMax Obsidian paths, or whose raw Obsidian list
 // may have been cut at its own limit, are flagged and not counted.
 func (c *comparer) addRecall(qr *QueryResult, obsPaths, srvPaths []string, srvTotal int, obsRawCut bool) {

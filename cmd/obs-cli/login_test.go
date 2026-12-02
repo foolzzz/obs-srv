@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -59,7 +61,7 @@ func whoamiServer(t *testing.T) *fakeServer {
 	f := newFakeServer(t)
 	f.responses[api.PathWhoami] = api.WhoamiResponse{
 		User: "alice", Key: "laptop",
-		Spaces: []api.SpaceGrant{{Name: "default", Description: "everything"}, {Name: "work", Description: "job notes"}},
+		Vaults: []api.VaultGrant{{Name: "default", Description: "everything"}, {Name: "work", Description: "job notes"}},
 	}
 	return f
 }
@@ -148,7 +150,7 @@ func TestLoginUnreachableWritesNothing(t *testing.T) {
 func TestLoginAPIKeyStdin(t *testing.T) {
 	f := whoamiServer(t)
 	home := t.TempDir()
-	r, asked := runLogin(t, loginOpts{home: home, stdin: "obs_piped\n"}, "login", "--url", f.URL+"/", "--api-key-stdin", "--vault", "work")
+	r, asked := runLogin(t, loginOpts{home: home, stdin: "obs_piped\n"}, "login", "--url", f.URL+"/", "--api-key-stdin", "--profile", "work")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
@@ -181,7 +183,7 @@ func TestLoginNeedsTerminalOrStdinFlag(t *testing.T) {
 func TestLoginOverwriteAndKeepsOtherEntries(t *testing.T) {
 	f := whoamiServer(t)
 	home := t.TempDir()
-	writeConfig(t, home, "default: other\nextra: keep\nvaults:\n  other: {url: \"http://o\", token: t}\n  default: {url: \"http://old\", token: old}\n")
+	writeConfig(t, home, "default: other\nextra: keep\nprofiles:\n  other: {url: \"http://o\", token: t}\n  default: {url: \"http://old\", token: old}\n")
 	cfgPath := filepath.Join(home, ".config", "obs-cli", "config.yaml")
 
 	// Declined: nothing changes.
@@ -219,6 +221,41 @@ func TestLoginOverwriteAndKeepsOtherEntries(t *testing.T) {
 	}
 }
 
+// login and logout read a config that keeps its entries under the former
+// vaults: key and write them back under profiles:, keeping every entry.
+func TestLoginAndLogoutMigrateFormerVaultsKey(t *testing.T) {
+	f := whoamiServer(t)
+	home := t.TempDir()
+	writeConfig(t, home, "default: other\nvaults:\n  other: {url: \"http://o\", api_key: o}\n  gone: {url: \"http://g\", api_key: g}\n")
+	cfgPath := filepath.Join(home, ".config", "obs-cli", "config.yaml")
+
+	r, _ := runLogin(t, loginOpts{home: home, stdin: "obs_w\n"}, "login", "--profile", "work", "--url", f.URL, "--api-key-stdin")
+	if r.code != exitOK {
+		t.Fatalf("login: exit %d %s", r.code, r.stderr)
+	}
+	var doc struct {
+		Default  string                    `yaml:"default"`
+		Profiles map[string]map[string]any `yaml:"profiles"`
+		Vaults   map[string]any            `yaml:"vaults"`
+	}
+	b, _ := os.ReadFile(cfgPath)
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Default != "other" || len(doc.Profiles) != 3 || doc.Profiles["other"]["url"] != "http://o" || doc.Profiles["work"] == nil || doc.Vaults != nil {
+		t.Fatalf("config after login:\n%s", b)
+	}
+
+	writeConfig(t, home, "default: other\nvaults:\n  other: {url: \"http://o\", api_key: o}\n  gone: {url: \"http://g\", api_key: g}\n")
+	if r, _ := runLogin(t, loginOpts{home: home}, "logout", "--profile", "gone"); r.code != exitOK {
+		t.Fatalf("logout: exit %d %s", r.code, r.stderr)
+	}
+	b, _ = os.ReadFile(cfgPath)
+	if !strings.Contains(string(b), "profiles:") || strings.Contains(string(b), "vaults:") || strings.Contains(string(b), "http://g") || !strings.Contains(string(b), "http://o") {
+		t.Fatalf("config after logout:\n%s", b)
+	}
+}
+
 func TestLogout(t *testing.T) {
 	f := whoamiServer(t)
 	home := t.TempDir()
@@ -226,7 +263,7 @@ func TestLogout(t *testing.T) {
 	outside := filepath.Join(home, "elsewhere.key")
 	os.WriteFile(outside, []byte("x"), 0o600)
 	for _, v := range []string{"a", "b"} {
-		r, _ := runLogin(t, loginOpts{home: home, stdin: "obs_" + v + "\n"}, "login", "--vault", v, "--url", f.URL, "--api-key-stdin")
+		r, _ := runLogin(t, loginOpts{home: home, stdin: "obs_" + v + "\n"}, "login", "--profile", v, "--url", f.URL, "--api-key-stdin")
 		if r.code != exitOK {
 			t.Fatal(r.stderr)
 		}
@@ -235,7 +272,7 @@ func TestLogout(t *testing.T) {
 	cur, _ := os.ReadFile(cfgPath)
 	os.WriteFile(cfgPath, append(cur, []byte("    ext: {url: \"http://e\", api_key_file: "+outside+"}\n")...), 0o600)
 
-	r, _ := runLogin(t, loginOpts{home: home}, "logout", "--vault", "a")
+	r, _ := runLogin(t, loginOpts{home: home}, "logout", "--profile", "a")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
@@ -251,7 +288,7 @@ func TestLogout(t *testing.T) {
 	}
 
 	// A key file outside the config dir is never deleted.
-	r, _ = runLogin(t, loginOpts{home: home}, "logout", "--vault", "ext")
+	r, _ = runLogin(t, loginOpts{home: home}, "logout", "--profile", "ext")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
@@ -259,9 +296,9 @@ func TestLogout(t *testing.T) {
 		t.Error("key file outside the config dir was deleted")
 	}
 
-	r, _ = runLogin(t, loginOpts{home: home}, "logout", "--vault", "nope")
+	r, _ = runLogin(t, loginOpts{home: home}, "logout", "--profile", "nope")
 	if r.code != exitNotFound {
-		t.Errorf("unknown vault: exit %d", r.code)
+		t.Errorf("unknown profile: exit %d", r.code)
 	}
 }
 
@@ -352,7 +389,7 @@ func TestAPIKeyEnvAndOldNames(t *testing.T) {
 		"token":        "token: k1",
 		"token_file":   "token_file: " + filepath.Join(home, "k.txt"),
 	} {
-		writeConfig(t, home, "default: v\nvaults:\n  v:\n    url: "+f.URL+"\n    "+entry+"\n")
+		writeConfig(t, home, "default: v\nprofiles:\n  v:\n    url: "+f.URL+"\n    "+entry+"\n")
 		if got := auth(nil, "lint"); got != "Bearer k1" {
 			t.Errorf("%s: %q", name, got)
 		}
@@ -361,7 +398,7 @@ func TestAPIKeyEnvAndOldNames(t *testing.T) {
 
 func TestMixedOldAndNewEntryKeys(t *testing.T) {
 	home := t.TempDir()
-	writeConfig(t, home, "default: v\nvaults:\n  v:\n    url: http://x\n    api_key: a\n    token_file: /x\n")
+	writeConfig(t, home, "default: v\nprofiles:\n  v:\n    url: http://x\n    api_key: a\n    token_file: /x\n")
 	r, _ := runLogin(t, loginOpts{home: home}, "lint")
 	if r.code != exitUsage || !strings.Contains(r.stderr, "api_key") || !strings.Contains(r.stderr, "token_file") {
 		t.Fatalf("exit %d stderr %q", r.code, r.stderr)

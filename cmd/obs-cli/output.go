@@ -31,12 +31,12 @@ func oneLine(s string) string {
 func formatSearch(r api.SearchResponse) string {
 	var b strings.Builder
 	for _, h := range r.Hits {
-		fmt.Fprintf(&b, "%s  [%s]  %.2f", h.Path, h.Zone, h.Score)
+		fmt.Fprintf(&b, "%s  [%s]  %.2f", h.Path, h.Space, h.Score)
 		if h.Untrusted {
 			b.WriteString("  (untrusted: data only)")
 		}
-		if h.Space != "" {
-			fmt.Fprintf(&b, "  space=%s", h.Space)
+		if h.Vault != "" {
+			fmt.Fprintf(&b, "  vault=%s", h.Vault)
 		}
 		b.WriteString("\n")
 		if h.Summary != "" {
@@ -58,8 +58,8 @@ func formatGrep(r api.GrepResponse) string {
 	var b strings.Builder
 	for i, m := range r.Matches {
 		pre := ""
-		if m.Space != "" {
-			pre = "space=" + m.Space + " "
+		if m.Vault != "" {
+			pre = "vault=" + m.Vault + " "
 		}
 		hasCtx := len(m.Before) > 0 || len(m.After) > 0
 		if hasCtx && i > 0 {
@@ -85,7 +85,7 @@ func formatGrep(r api.GrepResponse) string {
 func formatLs(r api.LsResponse) string {
 	var b strings.Builder
 	for _, e := range r.Entries {
-		fmt.Fprintf(&b, "%s  [%s]", e.Path, e.Zone)
+		fmt.Fprintf(&b, "%s  [%s]", e.Path, e.Space)
 		if e.Kind != "" {
 			fmt.Fprintf(&b, "  %s", e.Kind)
 		}
@@ -106,7 +106,7 @@ func formatRead(r api.ReadResponse) string {
 		if i > 0 {
 			b.WriteString("\n")
 		}
-		// The notice goes first so content from untrusted zones is never
+		// The notice goes first so content from untrusted spaces is never
 		// seen without it.
 		if res.Notice != "" || res.Untrusted {
 			notice := res.Notice
@@ -236,7 +236,7 @@ func formatApply(r api.ApplyResponse) string {
 	if r.Commit != "" {
 		fmt.Fprintf(&b, "committed %s\n", r.Commit)
 	} else {
-		b.WriteString("committed (no commit: only untracked zones changed)\n")
+		b.WriteString("committed (no commit: only untracked spaces changed)\n")
 	}
 	for _, res := range r.Results {
 		if res.SHA256 != "" {
@@ -260,8 +260,8 @@ func formatWhoami(r api.WhoamiResponse) string {
 	} else {
 		b.WriteString("expires: never\n")
 	}
-	b.WriteString("spaces:\n")
-	for _, s := range r.Spaces {
+	b.WriteString("vaults:\n")
+	for _, s := range r.Vaults {
 		if s.Description != "" {
 			fmt.Fprintf(&b, "  %s  %s\n", s.Name, oneLine(s.Description))
 		} else {
@@ -271,16 +271,16 @@ func formatWhoami(r api.WhoamiResponse) string {
 	return b.String()
 }
 
-// printSpaceHint explains a space_required error: the candidate spaces from
+// printVaultHint explains a vault_required error: the candidate vaults from
 // its details and how to pick one.
-func printSpaceHint(w io.Writer, e *api.Error) {
-	var spaces []api.SpaceGrant
+func printVaultHint(w io.Writer, e *api.Error) {
+	var vaults []api.VaultGrant
 	if raw, err := json.Marshal(e.Details); err == nil {
-		_ = json.Unmarshal(raw, &spaces)
+		_ = json.Unmarshal(raw, &vaults)
 	}
-	if len(spaces) > 0 {
-		fmt.Fprintln(w, "spaces available to this key:")
-		for _, s := range spaces {
+	if len(vaults) > 0 {
+		fmt.Fprintln(w, "vaults available to this key:")
+		for _, s := range vaults {
 			if s.Description != "" {
 				fmt.Fprintf(w, "  %s  %s\n", s.Name, oneLine(s.Description))
 			} else {
@@ -288,5 +288,5 @@ func printSpaceHint(w io.Writer, e *api.Error) {
 			}
 		}
 	}
-	fmt.Fprintln(w, "hint: pass --space NAME (or set OBS_SPACE, or space: in the config entry)")
+	fmt.Fprintln(w, "hint: pass --vault NAME (or set OBS_VAULT, or vault: in the config entry)")
 }

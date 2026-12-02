@@ -1,5 +1,5 @@
 // Package config loads obs-srv settings from environment variables and an
-// optional YAML file (callers, zones, allowed hosts).
+// optional YAML file (callers, spaces, allowed hosts).
 package config
 
 import (
@@ -18,28 +18,29 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// DefaultSpace is the name of the single space of a config without "spaces".
-const DefaultSpace = "default"
+// DefaultVault is the name of the single vault of a config without "vaults".
+const DefaultVault = "default"
 
 var (
 	nameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`) // users and keys
 	hexRE  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
-// Space is one configured space: an independent vault.
-type Space struct {
-	Name        string      `yaml:"name"`
-	Description string      `yaml:"description,omitempty"`
-	Dir         string      `yaml:"dir,omitempty"`   // default <OBS_VAULT_DIR>/<name>
-	Zones       []zone.Zone `yaml:"zones,omitempty"` // default: the top-level zones
+// Vault is one configured vault: a directory of notes with its own git
+// repository, index and spaces.
+type Vault struct {
+	Name        string        `yaml:"name"`
+	Description string        `yaml:"description,omitempty"`
+	Dir         string        `yaml:"dir,omitempty"`    // default <OBS_DATA_DIR>/<name>
+	Spaces      []space.Space `yaml:"spaces,omitempty"` // default: the top-level spaces
 }
 
 // Admin is one admin key: it authenticates on the admin listener only and
-// has no access to any space. Only its SHA-256 is stored. Expires is required.
+// has no access to any vault. Only its SHA-256 is stored. Expires is required.
 type Admin struct {
 	Name    string `yaml:"name"`
 	SHA256  string `yaml:"sha256"`
@@ -63,7 +64,7 @@ const MaxAdminLifetime = 365 * 24 * time.Hour
 type Key struct {
 	Name    string   `yaml:"name"`
 	SHA256  string   `yaml:"sha256"`
-	Spaces  []string `yaml:"spaces"`
+	Vaults  []string `yaml:"vaults"`
 	Expires string   `yaml:"expires,omitempty"` // YYYY-MM-DD (midnight UTC) or RFC 3339
 }
 
@@ -82,7 +83,7 @@ type Caller struct {
 
 // Config is the full runtime configuration.
 type Config struct {
-	VaultDir      string        `yaml:"-"`
+	DataDir       string        `yaml:"-"`
 	Listen        string        `yaml:"-"`
 	ConfigFile    string        `yaml:"-"`
 	ReadOnly      bool          `yaml:"-"`
@@ -107,14 +108,14 @@ type Config struct {
 	// ConfigHash is the SHA-256 (hex) of the config file this value was read from.
 	ConfigHash string `yaml:"-"`
 
-	Callers        []Caller       `yaml:"callers,omitempty"` // legacy: each is a user and key of the same name, bound to every space
+	Callers        []Caller       `yaml:"callers,omitempty"` // legacy: each is a user and key of the same name, bound to every vault
 	Users          []User         `yaml:"users,omitempty"`
-	Spaces         []Space        `yaml:"spaces,omitempty"`         // empty = one space "default" at OBS_VAULT_DIR
+	Vaults         []Vault        `yaml:"vaults,omitempty"`         // empty = one vault "default" at OBS_DATA_DIR
 	Admins         []Admin        `yaml:"admins,omitempty"`         // admin keys; only the local `obs-srv admin-key` command changes them
 	AdminAccounts  []AdminAccount `yaml:"admin_accounts,omitempty"` // admin logins; changed by `obs-cli admin passwd` and `obs-srv admin-password`
 	AllowedHosts   []string       `yaml:"allowed_hosts"`            // optional Host allow-list (host[:port] or host); empty = any Host
 	AllowedOrigins []string       `yaml:"allowed_origins"`          // optional Origin allow-list; empty = any Origin
-	Zones          []zone.Zone    `yaml:"zones"`                    // empty = zone.Default()
+	Spaces         []space.Space  `yaml:"spaces"`                   // empty = space.Default()
 	MaxReadBytes   int            `yaml:"max_read_bytes"`           // per read result; default 256 KiB
 	ExternalAuthor string         `yaml:"external_author"`          // author for commits of out-of-band edits; default "external"
 	Timezone       string         `yaml:"timezone"`                 // IANA name (e.g. "Asia/Shanghai") for "today" in daily notes and template dates; default: the process's local zone (OBS_TZ overrides)
@@ -122,7 +123,7 @@ type Config struct {
 
 // Defaults.
 const (
-	DefaultVaultDir       = "/vault"
+	DefaultDataDir        = "/vault"
 	DefaultListen         = "0.0.0.0:8080"
 	DefaultImportMaxBytes = 2 << 30 // 2 GiB extracted
 	DefaultImportMaxFiles = 200_000
@@ -134,18 +135,19 @@ const (
 	DefaultMaxReadBytes   = 256 << 10
 )
 
-// Load reads env vars (OBS_VAULT_DIR, OBS_LISTEN, OBS_CONFIG, OBS_READONLY,
-// OBS_SCAN_INTERVAL, OBS_EXTERNAL_QUIET) and the YAML file they point to.
+// Load reads env vars (OBS_DATA_DIR, or its former name OBS_VAULT_DIR,
+// OBS_LISTEN, OBS_CONFIG, OBS_READONLY, OBS_SCAN_INTERVAL, OBS_EXTERNAL_QUIET)
+// and the YAML file they point to.
 func Load() (*Config, error) { return LoadFile(env("OBS_CONFIG", DefaultConfigFile)) }
 
 // LoadFile is Load for the config file at path instead of OBS_CONFIG. It has
 // no side effects: nothing is created, written or listened on, so it can
 // validate a file before it is put in place (`obs-srv check-config`). Paths
 // are judged as given, so check a file where it will live: a config file
-// inside a space directory is refused.
+// inside a vault directory is refused.
 func LoadFile(path string) (*Config, error) {
 	c := &Config{
-		VaultDir:      env("OBS_VAULT_DIR", DefaultVaultDir),
+		DataDir:       env("OBS_DATA_DIR", env("OBS_VAULT_DIR", DefaultDataDir)),
 		Listen:        env("OBS_LISTEN", DefaultListen),
 		AdminListen:   env("OBS_ADMIN_LISTEN", DefaultAdminListen),
 		ConfigFile:    path,
@@ -231,7 +233,7 @@ func Reload(base *Config) (*Config, error) {
 // returns the result. c is not modified.
 func (c *Config) Parse(raw []byte) (*Config, error) {
 	n := &Config{
-		VaultDir: c.VaultDir, Listen: c.Listen, AdminListen: c.AdminListen, AdminAllowPublished: c.AdminAllowPublished, ImportMaxBytes: c.ImportMaxBytes, ImportMaxFiles: c.ImportMaxFiles, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
+		DataDir: c.DataDir, Listen: c.Listen, AdminListen: c.AdminListen, AdminAllowPublished: c.AdminAllowPublished, ImportMaxBytes: c.ImportMaxBytes, ImportMaxFiles: c.ImportMaxFiles, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
 		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet, MetricsListen: c.MetricsListen,
 	}
 	return n.parse(raw)
@@ -241,9 +243,67 @@ func (c *Config) parse(raw []byte) (*Config, error) {
 	if err := yaml.Unmarshal(raw, c); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", c.ConfigFile, err)
 	}
+	if err := checkRenamedKeys(raw); err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256(raw)
 	c.ConfigHash = hex.EncodeToString(sum[:])
 	return c, c.finish()
+}
+
+// checkRenamedKeys refuses a config written before the vault list was called
+// vaults and the in-vault partitions spaces. Such a file has its vault list
+// under spaces (entries with a name but no prefix), partitions under zones,
+// or key bindings under spaces. Read with the current names, the vault list
+// would turn into partitions and the zones would be ignored, so the file is
+// refused instead of being served differently.
+func checkRenamedKeys(raw []byte) error {
+	var doc struct {
+		Zones  any              `yaml:"zones"`
+		Spaces []map[string]any `yaml:"spaces"`
+		Vaults []struct {
+			Name   string           `yaml:"name"`
+			Zones  any              `yaml:"zones"`
+			Spaces []map[string]any `yaml:"spaces"`
+		} `yaml:"vaults"`
+		Users []struct {
+			Name string           `yaml:"name"`
+			Keys []map[string]any `yaml:"keys"`
+		} `yaml:"users"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil // not this shape; the typed decode and validation report it
+	}
+	spaces := func(where string, list []map[string]any) error {
+		for i, e := range list {
+			if _, ok := e["prefix"]; !ok {
+				return fmt.Errorf("config: %s entry %d (name %v) has no prefix. The vault list is now `vaults:`; `spaces:` entries are in-vault partitions and need a prefix (\"\" for the root space)", where, i+1, e["name"])
+			}
+		}
+		return nil
+	}
+	if doc.Zones != nil {
+		return fmt.Errorf("config: `zones:` is now `spaces:` (the in-vault partitions); rename the key")
+	}
+	if err := spaces("spaces:", doc.Spaces); err != nil {
+		return err
+	}
+	for _, v := range doc.Vaults {
+		if v.Zones != nil {
+			return fmt.Errorf("config: vault %q: `zones:` is now `spaces:` (the in-vault partitions); rename the key", v.Name)
+		}
+		if err := spaces(fmt.Sprintf("vault %q: spaces:", v.Name), v.Spaces); err != nil {
+			return err
+		}
+	}
+	for _, u := range doc.Users {
+		for _, k := range u.Keys {
+			if _, ok := k["spaces"]; ok {
+				return fmt.Errorf("config: key %s/%v: the vaults a key is bound to are now listed under `vaults:`, not `spaces:`", u.Name, k["name"])
+			}
+		}
+	}
+	return nil
 }
 
 // Hash returns the hex SHA-256 of raw, the form stored in ConfigHash.
@@ -256,13 +316,13 @@ func (c *Config) finish() error {
 	if len(c.Callers)+len(c.Users) == 0 {
 		return fmt.Errorf("config: at least one caller or user key is required")
 	}
-	if len(c.Zones) == 0 {
-		c.Zones = zone.Default()
+	if len(c.Spaces) == 0 {
+		c.Spaces = space.Default()
 	}
-	if _, err := zone.NewSet(c.Zones); err != nil {
-		return fmt.Errorf("config: zones: %w", err)
+	if _, err := space.NewSet(c.Spaces); err != nil {
+		return fmt.Errorf("config: spaces: %w", err)
 	}
-	if err := c.validateSpaces(); err != nil {
+	if err := c.validateVaults(); err != nil {
 		return err
 	}
 	if err := c.validateUsers(); err != nil {
@@ -291,26 +351,26 @@ func (c *Config) finish() error {
 	return nil
 }
 
-func (c *Config) validateSpaces() error {
+func (c *Config) validateVaults() error {
 	seen := map[string]bool{}
 	dirs := map[string]string{}
-	for _, sp := range c.SpaceSpecs() {
-		if !api.ValidSpaceName(sp.Name) {
-			return fmt.Errorf("config: invalid space name %q (want %s)", sp.Name, "^[a-z0-9][a-z0-9-]{0,31}$")
+	for _, sp := range c.VaultSpecs() {
+		if !api.ValidVaultName(sp.Name) {
+			return fmt.Errorf("config: invalid vault name %q (want %s)", sp.Name, "^[a-z0-9][a-z0-9-]{0,31}$")
 		}
 		if seen[sp.Name] {
-			return fmt.Errorf("config: duplicate space %q", sp.Name)
+			return fmt.Errorf("config: duplicate vault %q", sp.Name)
 		}
 		seen[sp.Name] = true
-		if _, err := zone.NewSet(sp.Zones); err != nil {
-			return fmt.Errorf("config: space %q zones: %w", sp.Name, err)
+		if _, err := space.NewSet(sp.Spaces); err != nil {
+			return fmt.Errorf("config: vault %q spaces: %w", sp.Name, err)
 		}
 		if c.ConfigFile != "" && DirsOverlap(sp.Dir, c.ConfigFile) {
-			return fmt.Errorf("config: the config file %s lies inside space %q (%s); it holds key hashes and would be committed with the notes. Keep it in its own directory", c.ConfigFile, sp.Name, sp.Dir)
+			return fmt.Errorf("config: the config file %s lies inside vault %q (%s); it holds key hashes and would be committed with the notes. Keep it in its own directory", c.ConfigFile, sp.Name, sp.Dir)
 		}
 		for other, od := range dirs {
 			if DirsOverlap(sp.Dir, od) {
-				return fmt.Errorf("config: spaces %q and %q have equal or nested directories", other, sp.Name)
+				return fmt.Errorf("config: vaults %q and %q have equal or nested directories", other, sp.Name)
 			}
 		}
 		dirs[sp.Name] = sp.Dir
@@ -407,9 +467,9 @@ func (c *Config) validateAdmins(now time.Time) error {
 func (c *Config) validateUsers() error {
 	names := map[string]bool{}
 	hashes := map[string]string{}
-	spaces := map[string]bool{}
-	for _, sp := range c.SpaceSpecs() {
-		spaces[sp.Name] = true
+	vaults := map[string]bool{}
+	for _, sp := range c.VaultSpecs() {
+		vaults[sp.Name] = true
 	}
 	addHash := func(owner, h string) error {
 		if !hexRE.MatchString(h) {
@@ -422,8 +482,8 @@ func (c *Config) validateUsers() error {
 		hashes[h] = owner
 		return nil
 	}
-	if len(c.Callers) > 0 && !spaces[DefaultSpace] {
-		return fmt.Errorf("config: callers are bound to the space %q, which is not configured; add it to spaces or move the callers to users", DefaultSpace)
+	if len(c.Callers) > 0 && !vaults[DefaultVault] {
+		return fmt.Errorf("config: callers are bound to the vault %q, which is not configured; add it to vaults or move the callers to users", DefaultVault)
 	}
 	for _, cl := range c.Callers {
 		if cl.Name == "" { // legacy callers keep their historical, looser name rule
@@ -458,16 +518,16 @@ func (c *Config) validateUsers() error {
 			if err := addHash(owner, k.SHA256); err != nil {
 				return err
 			}
-			if len(k.Spaces) == 0 {
-				return fmt.Errorf("config: %s is bound to no space", owner)
+			if len(k.Vaults) == 0 {
+				return fmt.Errorf("config: %s is bound to no vault", owner)
 			}
 			bound := map[string]bool{}
-			for _, sn := range k.Spaces {
-				if !spaces[sn] {
-					return fmt.Errorf("config: %s is bound to unknown space %q", owner, sn)
+			for _, sn := range k.Vaults {
+				if !vaults[sn] {
+					return fmt.Errorf("config: %s is bound to unknown vault %q", owner, sn)
 				}
 				if bound[sn] {
-					return fmt.Errorf("config: %s binds space %q twice", owner, sn)
+					return fmt.Errorf("config: %s binds vault %q twice", owner, sn)
 				}
 				bound[sn] = true
 			}
@@ -497,31 +557,31 @@ func ParseExpires(s string) (*time.Time, error) {
 	return &t, nil
 }
 
-// SpaceSpec is a resolved space.
-type SpaceSpec struct {
+// VaultSpec is a resolved vault.
+type VaultSpec struct {
 	Name, Description, Dir string
-	Zones                  []zone.Zone
+	Spaces                 []space.Space
 }
 
-// SpaceSpecs returns the configured spaces with defaults applied: no "spaces"
-// yields the single space "default" at VaultDir; otherwise dir defaults to
-// <VaultDir>/<name> and zones to the top-level zones. Sorted by name.
-func (c *Config) SpaceSpecs() []SpaceSpec {
-	top := c.Zones
+// VaultSpecs returns the configured vaults with defaults applied: no "vaults"
+// yields the single vault "default" at DataDir; otherwise dir defaults to
+// <DataDir>/<name> and spaces to the top-level spaces. Sorted by name.
+func (c *Config) VaultSpecs() []VaultSpec {
+	top := c.Spaces
 	if len(top) == 0 {
-		top = zone.Default()
+		top = space.Default()
 	}
-	if len(c.Spaces) == 0 {
-		return []SpaceSpec{{Name: DefaultSpace, Dir: c.VaultDir, Zones: top}}
+	if len(c.Vaults) == 0 {
+		return []VaultSpec{{Name: DefaultVault, Dir: c.DataDir, Spaces: top}}
 	}
-	out := make([]SpaceSpec, 0, len(c.Spaces))
-	for _, sp := range c.Spaces {
-		s := SpaceSpec(sp)
+	out := make([]VaultSpec, 0, len(c.Vaults))
+	for _, sp := range c.Vaults {
+		s := VaultSpec(sp)
 		if s.Dir == "" {
-			s.Dir = filepath.Join(c.VaultDir, sp.Name)
+			s.Dir = filepath.Join(c.DataDir, sp.Name)
 		}
-		if len(s.Zones) == 0 {
-			s.Zones = top
+		if len(s.Spaces) == 0 {
+			s.Spaces = top
 		}
 		out = append(out, s)
 	}
@@ -532,25 +592,25 @@ func (c *Config) SpaceSpecs() []SpaceSpec {
 // KeySpec is a resolved API key.
 type KeySpec struct {
 	User, Key, SHA256 string
-	Spaces            []string // sorted
+	Vaults            []string // sorted
 	Expires           *time.Time
 	Disabled          bool
 }
 
 // KeySpecs returns every key: those of users, plus one per legacy caller
-// (user and key of the same name, bound to the space "default" only). Call it on a
+// (user and key of the same name, bound to the vault "default" only). Call it on a
 // validated config.
 func (c *Config) KeySpecs() []KeySpec {
 	var out []KeySpec
 	for _, cl := range c.Callers {
-		out = append(out, KeySpec{User: cl.Name, Key: cl.Name, SHA256: strings.ToLower(cl.TokenSHA256), Spaces: []string{DefaultSpace}})
+		out = append(out, KeySpec{User: cl.Name, Key: cl.Name, SHA256: strings.ToLower(cl.TokenSHA256), Vaults: []string{DefaultVault}})
 	}
 	for _, u := range c.Users {
 		for _, k := range u.Keys {
 			exp, _ := ParseExpires(k.Expires)
-			sp := append([]string(nil), k.Spaces...)
+			sp := append([]string(nil), k.Vaults...)
 			sort.Strings(sp)
-			out = append(out, KeySpec{User: u.Name, Key: k.Name, SHA256: strings.ToLower(k.SHA256), Spaces: sp, Expires: exp, Disabled: u.Disabled})
+			out = append(out, KeySpec{User: u.Name, Key: k.Name, SHA256: strings.ToLower(k.SHA256), Vaults: sp, Expires: exp, Disabled: u.Disabled})
 		}
 	}
 	return out

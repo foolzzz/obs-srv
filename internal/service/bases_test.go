@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -77,7 +77,7 @@ func basesService(t *testing.T, extra map[string]string) *Service {
 			t.Fatal(err)
 		}
 	}
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func basesService(t *testing.T, extra map[string]string) *Service {
 	if err := ix.Rebuild(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return newFixture(t, func(d *Deps) { d.Index, d.Zones, d.Root = ix, zs, root }).svc
+	return newFixture(t, func(d *Deps) { d.Index, d.Spaces, d.Root = ix, zs, root }).svc
 }
 
 func TestBasesListsBaseFilesSorted(t *testing.T) {

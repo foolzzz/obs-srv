@@ -1,4 +1,4 @@
-package zone
+package space
 
 import (
 	"testing"
@@ -76,12 +76,12 @@ func TestFilter(t *testing.T) {
 		t.Errorf("default filter = %v", def)
 	}
 	if _, err := s.Filter([]string{"nope"}); !api.IsCode(err, api.CodeBadRequest) {
-		t.Errorf("unknown zone: %v", err)
+		t.Errorf("unknown space: %v", err)
 	}
 }
 
 func TestNewSetErrors(t *testing.T) {
-	bad := [][]Zone{
+	bad := [][]Space{
 		{{Name: "", Prefix: "a/"}},
 		{{Name: "a", Prefix: "a/"}, {Name: "a", Prefix: "b/"}},
 		{{Name: "a", Prefix: "a/", Write: WriteFlag}},

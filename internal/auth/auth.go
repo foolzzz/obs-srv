@@ -74,7 +74,7 @@ func (f *Failure) Error() string { return "authentication failed: " + f.Reason }
 type Entry struct {
 	User, Key string
 	SHA256    string // lowercase hex
-	Spaces    []string
+	Vaults    []string
 	Expires   *time.Time
 	Disabled  bool // the owning user is disabled
 }
@@ -82,17 +82,17 @@ type Entry struct {
 // Principal is an authenticated key with its bindings as of the lookup.
 type Principal struct {
 	User, Key string
-	Spaces    []string // bound spaces, sorted
+	Vaults    []string // bound vaults, sorted
 	Expires   *time.Time
 }
 
 // Caller converts p to the identity the service layer uses.
 func (p Principal) Caller() Caller { return Caller{Name: p.User, Key: p.Key} }
 
-// Binds reports whether the key is bound to space.
-func (p Principal) Binds(space string) bool {
-	i := sort.SearchStrings(p.Spaces, space)
-	return i < len(p.Spaces) && p.Spaces[i] == space
+// Binds reports whether the key is bound to vault.
+func (p Principal) Binds(vault string) bool {
+	i := sort.SearchStrings(p.Vaults, vault)
+	return i < len(p.Vaults) && p.Vaults[i] == vault
 }
 
 // Registry is an immutable set of keys.
@@ -106,8 +106,8 @@ func NewRegistry(entries []Entry) *Registry {
 	r := &Registry{entries: make([]Entry, len(entries)), byID: make(map[[2]string]int, len(entries))}
 	for i, e := range entries {
 		e.SHA256 = strings.ToLower(e.SHA256)
-		e.Spaces = append([]string(nil), e.Spaces...)
-		sort.Strings(e.Spaces)
+		e.Vaults = append([]string(nil), e.Vaults...)
+		sort.Strings(e.Vaults)
 		r.entries[i] = e
 		r.byID[[2]string{e.User, e.Key}] = i
 	}
@@ -150,7 +150,7 @@ func (r *Registry) principal(e Entry, now time.Time) (Principal, error) {
 	case e.Expires != nil && !now.Before(*e.Expires):
 		return Principal{}, &Failure{Reason: ReasonExpired}
 	}
-	return Principal{User: e.User, Key: e.Key, Spaces: e.Spaces, Expires: e.Expires}, nil
+	return Principal{User: e.User, Key: e.Key, Vaults: e.Vaults, Expires: e.Expires}, nil
 }
 
 // FailureReason extracts the reason from err, defaulting to unknown.

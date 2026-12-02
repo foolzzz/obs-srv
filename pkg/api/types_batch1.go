@@ -35,7 +35,7 @@ type OutlineResponse struct {
 // ---- aliases ----
 
 type AliasesRequest struct {
-	Zones []string `json:"zones,omitempty"` // empty = all zones
+	Spaces []string `json:"spaces,omitempty"` // empty = all spaces
 }
 
 type AliasEntry struct {
@@ -51,8 +51,8 @@ type AliasesResponse struct {
 
 // GraphRequest selects files for link-graph listings.
 type GraphRequest struct {
-	Zones []string `json:"zones,omitempty"` // empty = all zones
-	All   bool     `json:"all,omitempty"`   // include non-markdown files (attachments)
+	Spaces []string `json:"spaces,omitempty"` // empty = all spaces
+	All    bool     `json:"all,omitempty"`    // include non-markdown files (attachments)
 }
 
 // PathsResponse is a sorted list of vault paths.
@@ -64,7 +64,7 @@ type PathsResponse struct {
 
 type FoldersRequest struct {
 	Prefix string   `json:"prefix,omitempty"` // only folders under this path
-	Zones  []string `json:"zones,omitempty"`
+	Spaces []string `json:"spaces,omitempty"`
 }
 
 type FolderInfo struct {
@@ -80,8 +80,8 @@ type FoldersResponse struct {
 // ---- properties ----
 
 type PropertiesRequest struct {
-	Zones []string `json:"zones,omitempty"`
-	Name  string   `json:"name,omitempty"` // when set, also return each note's value of this property
+	Spaces []string `json:"spaces,omitempty"`
+	Name   string   `json:"name,omitempty"` // when set, also return each note's value of this property
 }
 
 type PropertyInfo struct {
@@ -103,7 +103,7 @@ type PropertiesResponse struct {
 // ---- tasks ----
 
 type TasksRequest struct {
-	Zones    []string `json:"zones,omitempty"`
+	Spaces   []string `json:"spaces,omitempty"`
 	PathGlob string   `json:"path_glob,omitempty"`
 	Status   string   `json:"status,omitempty"` // "todo", "done" or "" (all)
 	Limit    int      `json:"limit,omitempty"`  // default 500, max 5000

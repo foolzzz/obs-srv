@@ -13,7 +13,7 @@ import (
 )
 
 // Obsidian-parity queries. Like the other queries they are policy-free:
-// zones is a membership set (nil = all zones) and input is validated by the
+// spaces is a membership set (nil = all spaces) and input is validated by the
 // service layer, except where noted.
 
 // isMarkdown reports whether the file at p is a markdown note.
@@ -42,13 +42,13 @@ func (s *Snapshot) Outline(p string) []api.Heading {
 
 // Aliases lists every frontmatter alias with its note, sorted by lowercase
 // alias, then path.
-func (s *Snapshot) Aliases(zones map[string]bool) []api.AliasEntry {
+func (s *Snapshot) Aliases(spaces map[string]bool) []api.AliasEntry {
 	out := []api.AliasEntry{}
 	if s == nil {
 		return out
 	}
 	for p, n := range s.Notes {
-		if n == nil || !inZones(n.Zone, zones) {
+		if n == nil || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		for _, a := range n.Aliases {
@@ -93,25 +93,25 @@ func (s *Snapshot) hasOutgoingLink(p string) bool {
 }
 
 // Orphans lists files nothing else links to. Markdown only unless all.
-func (s *Snapshot) Orphans(zones map[string]bool, all bool) []string {
-	return s.filterFiles(zones, all, func(p string) bool { return !s.hasIncomingLink(p) })
+func (s *Snapshot) Orphans(spaces map[string]bool, all bool) []string {
+	return s.filterFiles(spaces, all, func(p string) bool { return !s.hasIncomingLink(p) })
 }
 
 // Deadends lists markdown notes with no link to another existing file; with
 // all, non-markdown files (which never link anywhere) are listed too.
-func (s *Snapshot) Deadends(zones map[string]bool, all bool) []string {
-	return s.filterFiles(zones, all, func(p string) bool {
+func (s *Snapshot) Deadends(spaces map[string]bool, all bool) []string {
+	return s.filterFiles(spaces, all, func(p string) bool {
 		return !s.isMarkdown(p) || !s.hasOutgoingLink(p)
 	})
 }
 
-func (s *Snapshot) filterFiles(zones map[string]bool, all bool, keep func(p string) bool) []string {
+func (s *Snapshot) filterFiles(spaces map[string]bool, all bool, keep func(p string) bool) []string {
 	out := []string{}
 	if s == nil {
 		return out
 	}
 	for p, f := range s.Files {
-		if f == nil || !inZones(f.Zone, zones) {
+		if f == nil || !inSpaces(f.Space, spaces) {
 			continue
 		}
 		if !all && !s.isMarkdown(p) {
@@ -142,8 +142,8 @@ func folderMatchesPrefix(folder, prefix string) bool {
 
 // Folders lists non-hidden folders (not the vault root) that hold files
 // directly or in descendants, with counts of files and notes directly inside.
-// zoneOf maps a folder path to its zone name.
-func (s *Snapshot) Folders(prefix string, zones map[string]bool, zoneOf func(folder string) string) []api.FolderInfo {
+// spaceOf maps a folder path to its space name.
+func (s *Snapshot) Folders(prefix string, spaces map[string]bool, spaceOf func(folder string) string) []api.FolderInfo {
 	out := []api.FolderInfo{}
 	if s == nil {
 		return out
@@ -175,7 +175,7 @@ func (s *Snapshot) Folders(prefix string, zones map[string]bool, zoneOf func(fol
 		}
 	}
 	for dir, fi := range counts {
-		if !folderMatchesPrefix(dir, prefix) || !inZones(zoneOf(dir), zones) {
+		if !folderMatchesPrefix(dir, prefix) || !inSpaces(spaceOf(dir), spaces) {
 			continue
 		}
 		out = append(out, *fi)
@@ -242,7 +242,7 @@ func jsonSafe(v any) any {
 
 // Properties aggregates top-level frontmatter keys across notes. When name is
 // set, each note's value of that key is returned as well.
-func (s *Snapshot) Properties(zones map[string]bool, name string) ([]api.PropertyInfo, []api.PropertyValue) {
+func (s *Snapshot) Properties(spaces map[string]bool, name string) ([]api.PropertyInfo, []api.PropertyValue) {
 	infos := []api.PropertyInfo{}
 	var values []api.PropertyValue
 	if s == nil {
@@ -254,7 +254,7 @@ func (s *Snapshot) Properties(zones map[string]bool, name string) ([]api.Propert
 	}
 	byName := map[string]*agg{}
 	for p, n := range s.Notes {
-		if n == nil || !inZones(n.Zone, zones) {
+		if n == nil || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		for k, v := range n.Frontmatter {
@@ -288,7 +288,7 @@ func (s *Snapshot) Properties(zones map[string]bool, name string) ([]api.Propert
 
 // Tasks lists checkbox tasks. req.Status must be "", "todo" or "done" and
 // req.Limit positive (0 = unlimited); the service normalizes both.
-func (s *Snapshot) Tasks(req api.TasksRequest, zones map[string]bool) (api.TasksResponse, error) {
+func (s *Snapshot) Tasks(req api.TasksRequest, spaces map[string]bool) (api.TasksResponse, error) {
 	resp := api.TasksResponse{Tasks: []api.Task{}}
 	if req.PathGlob != "" && !doublestar.ValidatePattern(req.PathGlob) {
 		return resp, api.Errorf(api.CodeBadRequest, "invalid glob %q", req.PathGlob)
@@ -298,7 +298,7 @@ func (s *Snapshot) Tasks(req api.TasksRequest, zones map[string]bool) (api.Tasks
 	}
 	paths := make([]string, 0, len(s.Notes))
 	for p, n := range s.Notes {
-		if n == nil || len(n.Tasks) == 0 || !inZones(n.Zone, zones) {
+		if n == nil || len(n.Tasks) == 0 || !inSpaces(n.Space, spaces) {
 			continue
 		}
 		if req.PathGlob != "" {
@@ -349,14 +349,14 @@ func suspiciousTagReason(tag string) string {
 
 // suspiciousTags groups suspicious tags case-insensitively. The first
 // spelling in path order is reported.
-func (s *Snapshot) suspiciousTags(zones map[string]bool) []api.SuspiciousTag {
+func (s *Snapshot) suspiciousTags(spaces map[string]bool) []api.SuspiciousTag {
 	out := []api.SuspiciousTag{}
 	if s == nil {
 		return out
 	}
 	paths := make([]string, 0, len(s.Notes))
 	for p, n := range s.Notes {
-		if n != nil && inZones(n.Zone, zones) {
+		if n != nil && inSpaces(n.Space, spaces) {
 			paths = append(paths, p)
 		}
 	}

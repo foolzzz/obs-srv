@@ -21,7 +21,7 @@ const (
 type Client struct {
 	BaseURL string // e.g. "http://127.0.0.1:8080"
 	Token   string
-	Space   string       // sent as HeaderSpace when set; see HeaderSpace for what an empty value means
+	Vault   string       // sent as HeaderVault when set; see HeaderVault for what an empty value means
 	HTTP    *http.Client // nil = a client with a 30s timeout
 }
 
@@ -258,8 +258,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if c.Token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.Token)
 	}
-	if c.Space != "" && path != PathWhoami {
-		httpReq.Header.Set(HeaderSpace, c.Space)
+	if c.Vault != "" && path != PathWhoami {
+		httpReq.Header.Set(HeaderVault, c.Vault)
 	}
 	resp, err := c.httpClient().Do(httpReq)
 	if err != nil {

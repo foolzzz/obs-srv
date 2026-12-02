@@ -263,7 +263,7 @@ func startSrv(ctx context.Context, o Options, copyDir, tmp string) (string, func
 	addr := ln.Addr().String()
 	ln.Close()
 	cmd := exec.Command(o.SrvBin, "serve")
-	cmd.Env = append(os.Environ(), "OBS_VAULT_DIR="+copyDir, "OBS_LISTEN="+addr, "OBS_CONFIG="+o.ConfigFile)
+	cmd.Env = append(os.Environ(), "OBS_DATA_DIR="+copyDir, "OBS_LISTEN="+addr, "OBS_CONFIG="+o.ConfigFile)
 	logf, err := os.Create(filepath.Join(tmp, "srv.log"))
 	if err != nil {
 		return "", nil, err

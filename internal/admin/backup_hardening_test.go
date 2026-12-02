@@ -20,8 +20,8 @@ func backupTestHandler(t *testing.T, dir string) *handler {
 	t.Helper()
 	return New(Deps{
 		Config: &config.Config{},
-		Space: func(name string) (SpaceData, bool) {
-			return SpaceData{Dir: dir}, name == "alpha"
+		Vault: func(name string) (VaultData, bool) {
+			return VaultData{Dir: dir}, name == "alpha"
 		},
 	}).(*handler)
 }
@@ -51,11 +51,11 @@ func tarNames(t *testing.T, path string) map[string]bool {
 	}
 }
 
-// A space whose directory is a symbolic link (a hand-written `dir:`, or
-// OBS_VAULT_DIR pointing at a link in the single-space layout) must archive
+// A vault whose directory is a symbolic link (a hand-written `dir:`, or
+// OBS_DATA_DIR pointing at a link in the single-vault layout) must archive
 // the files of the directory the link points at. WalkDir does not follow a
 // symlinked root, so the archive comes back empty and the call succeeds.
-func TestArchiveOfSymlinkedSpaceDir(t *testing.T) {
+func TestArchiveOfSymlinkedVaultDir(t *testing.T) {
 	real := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(real, "codex-mem"), 0o755); err != nil {
 		t.Fatal(err)
@@ -63,12 +63,12 @@ func TestArchiveOfSymlinkedSpaceDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(real, "codex-mem", "a.md"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(t.TempDir(), "space")
+	link := filepath.Join(t.TempDir(), "vault")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
 	h := backupTestHandler(t, link)
-	req := httptest.NewRequest("GET", "/admin/v1/archive?space=alpha", nil)
+	req := httptest.NewRequest("GET", "/admin/v1/archive?vault=alpha", nil)
 	resp, err := h.archive(context.Background(), req)
 	if err != nil {
 		t.Fatalf("archive: %v", err)
@@ -77,7 +77,7 @@ func TestArchiveOfSymlinkedSpaceDir(t *testing.T) {
 	defer d.remove()
 	names := tarNames(t, d.path)
 	if !names["codex-mem/a.md"] {
-		t.Fatalf("the archive of a space whose directory is a symlink lacks its files; entries: %v", names)
+		t.Fatalf("the archive of a vault whose directory is a symlink lacks its files; entries: %v", names)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestCancelledBackupLeavesNoTempFiles(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
 	start := time.Now()
-	resp, err := h.backup(ctx, httptest.NewRequest("GET", "/admin/v1/backup?space=alpha", nil))
+	resp, err := h.backup(ctx, httptest.NewRequest("GET", "/admin/v1/backup?vault=alpha", nil))
 	t.Logf("backup returned after %v: %v", time.Since(start), err)
 	if err == nil {
 		// The snapshot is not tied to the client; whoever would have sent the
@@ -129,7 +129,7 @@ func TestCancelledBackupLeavesNoTempFiles(t *testing.T) {
 	}
 }
 
-// The snapshot is a private copy of the space; it must stay 0600 while it
+// The snapshot is a private copy of the vault; it must stay 0600 while it
 // waits in the temp directory. CreateTemp makes it 0600, but `git bundle
 // create` writes <file>.lock with 0666&^umask and renames it over the file.
 func TestBundleSnapshotIsPrivate(t *testing.T) {
@@ -141,7 +141,7 @@ func TestBundleSnapshotIsPrivate(t *testing.T) {
 		}
 	}
 	h := backupTestHandler(t, repo)
-	resp, err := h.backup(context.Background(), httptest.NewRequest("GET", "/admin/v1/backup?space=alpha", nil))
+	resp, err := h.backup(context.Background(), httptest.NewRequest("GET", "/admin/v1/backup?vault=alpha", nil))
 	if err != nil {
 		t.Fatal(err)
 	}

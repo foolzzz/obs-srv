@@ -10,7 +10,7 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -38,7 +38,7 @@ func newSampleEnv(t *testing.T) (*env, *index.Index) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func newSampleEnv(t *testing.T) (*env, *index.Index) {
 	if err := ix.Rebuild(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, root: root, st: st, git: g, zones: zs}, ix
+	return &env{t: t, root: root, st: st, git: g, spaces: zs}, ix
 }
 
 func TestSampleVaultMoveRewritesBacklinksAndIndexFollows(t *testing.T) {

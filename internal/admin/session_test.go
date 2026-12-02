@@ -122,7 +122,7 @@ func TestSessionEndsWhenTheAccountIsRemovedOrItsPasswordChanged(t *testing.T) {
 func TestMustChangeIsReadFromTheLiveAccount(t *testing.T) {
 	e := newClockEnv(t, "initial-password-123", true)
 	r := e.login(t, "initial-password-123")
-	if code, body := e.do("GET", api.PathAdminSpaces, r.Token, ""); code != 403 || !strings.Contains(body, "password_change_required") {
+	if code, body := e.do("GET", api.PathAdminVaults, r.Token, ""); code != 403 || !strings.Contains(body, "password_change_required") {
 		t.Errorf("gated call: %d %s", code, body)
 	}
 	if code, _ := e.do("GET", api.PathAdminWhoami, r.Token, ""); code != 200 {

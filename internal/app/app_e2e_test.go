@@ -19,7 +19,7 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/config"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -73,12 +73,12 @@ func startApp(t *testing.T) (dir, base, metricsBase string) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		VaultDir:       dir,
+		DataDir:        dir,
 		Listen:         ln.Addr().String(),
 		ScanInterval:   50 * time.Millisecond,
 		ExternalQuiet:  200 * time.Millisecond,
 		Callers:        []config.Caller{{Name: "alice", TokenSHA256: auth.HashToken(e2eToken)}},
-		Zones:          zone.Default(),
+		Spaces:         space.Default(),
 		MaxReadBytes:   config.DefaultMaxReadBytes,
 		ExternalAuthor: "external",
 	}
