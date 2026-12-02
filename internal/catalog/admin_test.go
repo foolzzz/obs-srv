@@ -39,7 +39,17 @@ func TestInitialAdmin(t *testing.T) {
 	if created, err := c.EnsureInitialAdmin(ctx, "admin", "other", testBcrypt); err != nil || created {
 		t.Fatalf("second: %v %v", created, err)
 	}
-	// Changing the password removes the file.
+	// Another account's password change or reset keeps the file.
+	if _, err := c.SetAdminPassword(ctx, Local, "admin-password.reset", PasswordChange{Name: "ops", PasswordBcrypt: testBcrypt, Create: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetAdminPassword(ctx, Actor{Name: "ops", Source: "127.0.0.1"}, "admin.passwd", PasswordChange{Name: "ops", PasswordBcrypt: testBcrypt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("another account's password change removed the initial password file: %v", err)
+	}
+	// Changing the initial account's password removes the file.
 	if _, err := c.SetAdminPassword(ctx, Actor{Name: "admin", Source: "127.0.0.1"}, "admin.passwd", PasswordChange{Name: "admin", PasswordBcrypt: testBcrypt}); err != nil {
 		t.Fatal(err)
 	}
