@@ -352,6 +352,11 @@ func TestRecoverInterruptedImports(t *testing.T) {
 	mk("kept/note.md", "live")
 	mk(".kept.replaced-20260101T000000.000000001Z/note.md", "kept")
 	mk(".kept.import-failed-9/x.md", "stale")
+	mk(".kept.import-young/x.md", "an import that may still be running")
+	old := time.Now().Add(-time.Hour)
+	for _, d := range []string{".died.import-123", ".kept.import-failed-9"} {
+		os.Chtimes(filepath.Join(root, d), old, old)
+	}
 	recoverInterruptedImports(cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 
 	if b, err := os.ReadFile(filepath.Join(root, "died", "note.md")); err != nil || string(b) != "old newest" {
@@ -371,6 +376,19 @@ func TestRecoverInterruptedImports(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".kept.import-failed-9")); !os.IsNotExist(err) {
 		t.Error("a stale staging directory was not removed")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".kept.import-young")); err != nil {
+		t.Error("a young staging directory was removed")
+	}
+	// A read-only server changes nothing.
+	ro := t.TempDir()
+	os.MkdirAll(filepath.Join(ro, ".r.replaced-20260101T000000.000000001Z"), 0o755)
+	os.MkdirAll(filepath.Join(ro, ".r.import-1"), 0o755)
+	roCfg := &config.Config{VaultDir: ro, ReadOnly: true, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	roCfg, _ = roCfg.Parse([]byte("spaces:\n  - {name: r}\ncallers:\n  - {name: a, token_sha256: " + auth.HashToken("x") + "}\n"))
+	recoverInterruptedImports(roCfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if _, err := os.Stat(filepath.Join(ro, "r")); !os.IsNotExist(err) {
+		t.Error("a read-only server restored a space")
 	}
 	if _, err := os.Stat(filepath.Join(root, ".kept.replaced-20260101T000000.000000001Z")); err != nil {
 		t.Error("a kept replaced directory next to a live space was removed")
@@ -409,5 +427,49 @@ func TestImportStalledUploadIsGivenUp(t *testing.T) {
 	}
 	if left := stagingLeftovers(t, e.root); len(left) > 0 {
 		t.Errorf("staging left: %v", left)
+	}
+}
+
+// Every spelling git (or a case-folding / HFS+ / NTFS file system) takes for
+// .git is refused below the top level, as a directory or as a gitdir file;
+// a top-level .GIT is refused too.
+func TestImportRejectsDotGitVariants(t *testing.T) {
+	e := startAdmin(t)
+	e.freshSpace(t, "fresh")
+	for _, name := range []string{
+		"a/.git/config", "a/.GIT/config", "a/.Git/HEAD", "a/.git./config", "a/.git /config",
+		"a/.g\u200cit/config", "a/git~1/config", "a/b/c/.git", ".GIT/config", "a/.git",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := e.importTar(t, "fresh", false, makeTarGz(t, tarFile{name: "ok.md", body: "x"}, tarFile{name: name, body: "gitdir: ../.git/evil\n"}))
+			wantCode(t, err, api.CodeBadRequest)
+		})
+	}
+}
+
+// Directories made implicitly count toward the entry cap even when the path
+// stays under the depth limit.
+func TestImportCountsImplicitDirectoriesShallow(t *testing.T) {
+	e := startAdmin(t) // cap 50
+	e.freshSpace(t, "fresh")
+	var files []tarFile
+	for i := 0; i < 10; i++ {
+		files = append(files, tarFile{name: fmt.Sprintf("d%d/", i) + strings.Repeat("a/", 20) + "x.md", body: "x"})
+	}
+	_, err := e.importTar(t, "fresh", false, makeTarGz(t, files...))
+	wantCode(t, err, api.CodeTooLarge)
+}
+
+// A tar that lists a directory after its contents (or twice) was accepted
+// before the fix; it is valid tar.
+func TestImportDirectoryEntryAfterItsContents(t *testing.T) {
+	e := startAdmin(t)
+	e.freshSpace(t, "fresh")
+	_, err := e.importTar(t, "fresh", false, makeTarGz(t,
+		tarFile{name: "codex-mem/topic/a.md", body: noteBody},
+		tarFile{name: "codex-mem/", typeflag: tar.TypeDir, mode: 0o755},
+	))
+	if err != nil {
+		t.Fatalf("a directory entry after its contents is refused: %v", err)
 	}
 }

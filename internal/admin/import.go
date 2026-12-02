@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -119,7 +118,7 @@ const maxPathDepth = 64
 func ExtractTarGz(r io.Reader, dst string, lim Limits) (ExtractStats, error) {
 	lim = lim.withDefaults()
 	var st ExtractStats
-	gz, err := gzip.NewReader(r)
+	gz, err := gzip.NewReader(&bodyReader{r: r})
 	if err != nil {
 		return st, uploadErr(err, "the upload is not a gzip stream")
 	}
@@ -165,15 +164,19 @@ func ExtractTarGz(r io.Reader, dst string, lim Limits) (ExtractStats, error) {
 		if err != nil {
 			return st, err
 		}
-		if skip {
+		if skip { // the root entry "./" is an entry like any other for the cap
+			entries++
+			if entries > lim.MaxFiles {
+				return st, api.Errorf(api.CodeTooLarge, "the archive has more than %d entries and directories (OBS_IMPORT_MAX_FILES)", lim.MaxFiles)
+			}
 			continue
 		}
 		target := filepath.Join(dst, filepath.FromSlash(rel))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if seenDirs[rel] {
-				return st, badf("the archive lists the directory %q twice or conflicts with another entry", rel)
-			}
+			// A directory entry may come after its contents, or twice: if it is
+			// there already only its mode is set (no file is ever overwritten:
+			// files are created with O_EXCL).
 			if err := mkdir(rel, dirMode(hdr.Mode), true); err != nil {
 				return st, err
 			}
@@ -242,18 +245,36 @@ func uploadErr(err error, what string) error {
 		errors.Is(err, gzip.ErrChecksum), errors.Is(err, gzip.ErrHeader), errors.Is(err, tar.ErrHeader):
 		return badf("%s: the upload is truncated or corrupt (%v)", what, err)
 	case errors.Is(err, syscall.ENAMETOOLONG), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.EISDIR),
-		errors.Is(err, syscall.EEXIST), errors.Is(err, syscall.ENOTEMPTY), errors.Is(err, syscall.EINVAL):
-		return badf("%s: %v", what, err)
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), isNetErr(err):
+		errors.Is(err, syscall.EEXIST), errors.Is(err, syscall.ENOTEMPTY):
+		return badf("%s: %v", what, err) // the archive's own structure: a file where a directory must go
+	case isBodyErr(err):
 		return badf("%s: the upload was interrupted (%v)", what, err)
 	}
+	// Anything else came from the server's own disk (ENOSPC, EIO, EACCES, EROFS...).
 	return fmt.Errorf("%s: %w", what, err)
 }
 
-func isNetErr(err error) bool {
-	var ne net.Error
-	var oe *net.OpError
-	return errors.As(err, &ne) || errors.As(err, &oe)
+// bodyError marks an error that came from reading the upload (the client or the
+// network), as opposed to one from writing the staging directory.
+type bodyError struct{ err error }
+
+func (e *bodyError) Error() string { return e.err.Error() }
+func (e *bodyError) Unwrap() error { return e.err }
+
+func isBodyErr(err error) bool {
+	var be *bodyError
+	return errors.As(err, &be)
+}
+
+// bodyReader wraps the errors of the upload's reader in *bodyError.
+type bodyReader struct{ r io.Reader }
+
+func (b *bodyReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF {
+		err = &bodyError{err}
+	}
+	return n, err
 }
 
 // cleanEntryName turns a tar name into a clean relative slash path. skip is
@@ -356,6 +377,10 @@ func repoFormat(cfg string) (string, error) {
 			object = strings.ToLower(val)
 		case "extensions.refstorage":
 			refs = strings.ToLower(val)
+		default:
+			if strings.HasPrefix(strings.ToLower(key), "extensions.") {
+				return "", badf("the imported repository uses the extension %q, which this server does not support (only objectformat and refstorage)", key)
+			}
 		}
 	}
 	if version != "0" && version != "1" {

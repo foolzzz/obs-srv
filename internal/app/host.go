@@ -266,6 +266,11 @@ func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (r
 	// Nanoseconds in the name: two imports in one second never share it.
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	backup := filepath.Join(filepath.Dir(dir), "."+name+".replaced-"+stamp)
+	// The staging directory was made 0700; a space directory is 0755. Do it
+	// before the first rename, so no failure can leave the swap half done.
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return restoreOld(fmt.Errorf("set the mode of the staged space: %w", err))
+	}
 	swapErr := old.app.store.WithWriteLock(ctx, func() error {
 		if err := os.Rename(dir, backup); err != nil {
 			return fmt.Errorf("move the current space aside: %w", err)
@@ -276,8 +281,7 @@ func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (r
 			}
 			return fmt.Errorf("move the import into place: %w", err)
 		}
-		// The staging directory was made 0700; a space directory is 0755.
-		return os.Chmod(dir, 0o755)
+		return nil
 	})
 	if swapErr != nil {
 		return restoreOld(swapErr)
@@ -398,6 +402,10 @@ func (c *Control) Reload() error {
 	return c.h.reload(true)
 }
 
+// staleStaging is how old a staging directory must be before startup removes
+// it.
+const staleStaging = 5 * time.Minute
+
 // probeRepo checks that the git repository in dir works: when it has any ref,
 // HEAD must resolve to a commit, and status must run.
 func probeRepo(ctx context.Context, dir string) error {
@@ -424,6 +432,9 @@ func probeRepo(ctx context.Context, dir string) error {
 // removes staging directories (".<space>.import-*", ".<space>.import-failed-*")
 // that an interrupted import left.
 func recoverInterruptedImports(cfg *config.Config, log *slog.Logger) {
+	if cfg.ReadOnly {
+		return // a read-only server changes nothing on disk
+	}
 	for _, sp := range cfg.SpaceSpecs() {
 		parent := filepath.Dir(sp.Dir)
 		staging, _ := filepath.Glob(filepath.Join(parent, "."+sp.Name+".import-*"))
@@ -444,9 +455,14 @@ func recoverInterruptedImports(cfg *config.Config, log *slog.Logger) {
 				}
 			}
 		}
+		// Staging leftovers are garbage once they are old enough that no import of a
+		// sibling process can still be using them.
 		for _, pat := range []string{".import-*", ".import-failed-*"} {
 			left, _ := filepath.Glob(filepath.Join(parent, "."+sp.Name+pat))
 			for _, p := range left {
+				if st, err := os.Stat(p); err != nil || time.Since(st.ModTime()) < staleStaging {
+					continue
+				}
 				if err := os.RemoveAll(p); err == nil {
 					log.Warn("removed a staging directory left by an interrupted import", "path", p)
 				}

@@ -353,6 +353,8 @@ func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 		{"nested .git file", makeTarGz(t, tarFile{name: "a/.git", body: "gitdir: /etc"}), api.CodeBadRequest},
 		{"nested .git with an invisible character", makeTarGz(t, tarFile{name: "a/.g\u200cit/config", body: "x"}), api.CodeBadRequest},
 		{"top-level .git in another case", makeTarGz(t, tarFile{name: ".GIT/config", body: "x"}), api.CodeBadRequest},
+		{"an unsupported repository extension", makeTarGz(t, tarFile{name: ".git/config", body: "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialclone = origin\n"}, tarFile{name: ".git/HEAD", body: "ref: refs/heads/main\n"}), api.CodeBadRequest},
+		{"root entries count toward the cap", makeTarGz(t, rootEntries(60)...), api.CodeTooLarge},
 		{"too deep", makeTarGz(t, tarFile{name: strings.Repeat("d/", 70) + "x.md", body: "1"}), api.CodeBadRequest},
 		{".git as a file", makeTarGz(t, tarFile{name: ".git", body: "gitdir: /etc"}), api.CodeBadRequest},
 		{"empty archive", makeTarGz(t), api.CodeBadRequest},
@@ -570,4 +572,13 @@ func TestAdminImportRefusesTheLegacyVaultDirectorySpace(t *testing.T) {
 	if !strings.Contains(err.Error(), "spaces") {
 		t.Errorf("the refusal does not explain: %v", err)
 	}
+}
+
+// rootEntries is n "./" directory entries.
+func rootEntries(n int) []tarFile {
+	var out []tarFile
+	for i := 0; i < n; i++ {
+		out = append(out, tarFile{name: "./", typeflag: tar.TypeDir, mode: 0o755})
+	}
+	return out
 }
