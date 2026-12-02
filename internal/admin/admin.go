@@ -65,17 +65,18 @@ type Deps struct {
 }
 
 type handler struct {
-	d       Deps
-	log     *slog.Logger
-	now     func() time.Time
-	hist    *History
-	snapMu  sync.Mutex
-	snaps   map[string]int // running backups and archives per space
-	limiter *limiter
-	sess    *sessions
-	dummy   string        // bcrypt hash compared when a login names no such account
-	sem     chan struct{} // bounds concurrent bcrypt checks
-	mux     *http.ServeMux
+	d        Deps
+	log      *slog.Logger
+	now      func() time.Time
+	hist     *History
+	importMu sync.Mutex // one import extraction at a time
+	snapMu   sync.Mutex
+	snaps    map[string]int // running backups and archives per space
+	limiter  *limiter
+	sess     *sessions
+	dummy    string        // bcrypt hash compared when a login names no such account
+	sem      chan struct{} // bounds concurrent bcrypt checks
+	mux      *http.ServeMux
 }
 
 // New returns the admin handler.

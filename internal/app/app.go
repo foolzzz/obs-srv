@@ -78,6 +78,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		}
 		return err
 	}
+	recoverInterruptedImports(cfg, log)
 	if cfg.ConfigFile != "" && (opts.AdminListener != nil || (cfg.AdminListen != "" && cfg.AdminListen != "off")) {
 		// A fresh config: start with the account admin and a random initial
 		// password (in a file next to the config), changed at the first login.

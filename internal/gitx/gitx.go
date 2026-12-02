@@ -55,6 +55,13 @@ func (g *Git) run(ctx context.Context, stdin []byte, extraEnv []string, args ...
 		"-c", "core.quotepath=off",
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "commit.gpgsign=false",
+		// Defence in depth against a repository inside the vault that names a
+		// program to run: a nested repository is a gitlink, and git status
+		// would otherwise run git status inside it, honouring its
+		// core.fsmonitor. These keep git from looking into one at all.
+		"-c", "core.fsmonitor=false",
+		"-c", "diff.ignoreSubmodules=all",
+		"-c", "submodule.recurse=false",
 	}, args...)
 	cmd := exec.CommandContext(ctx, bin, full...)
 	env := append(os.Environ(),
@@ -325,7 +332,7 @@ func (g *Git) CommitEmpty(ctx context.Context, author, message string) (string, 
 		"GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 	}
-	if _, err := g.run(mctx, nil, env, "commit", "-q", "--allow-empty", "-m", message); err != nil {
+	if _, err := g.run(mctx, nil, env, "commit", "-q", "--allow-empty", "--only", "-m", message); err != nil {
 		return "", err
 	}
 	return g.Head(ctx)

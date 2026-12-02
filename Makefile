@@ -21,8 +21,11 @@ build:
 
 # dist builds release archives for linux and darwin (amd64, arm64) into dist/.
 # Usage: make dist VERSION=vX.Y.Z. Each archive holds one directory with
-# obs-srv, obs-cli, README.md, LICENSE, skills/ and deploy/ (compose files, config
-# example, Kubernetes manifests; not the Dockerfile or the build override). dist/SHA256SUMS lists their hashes.
+# obs-srv, obs-cli, README.md, LICENSE, skills/, docs/ and deploy/ (compose files,
+# config example, Kubernetes manifests; not the Dockerfile or the build override),
+# everything (the binaries too) built and copied from `git archive HEAD`, so
+# untracked files never ship and the binaries match the archived files. The
+# release overlay in the archive names this release's image tag. dist/SHA256SUMS lists their hashes.
 DIST_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 dist:
@@ -30,18 +33,19 @@ dist:
 	case "$(VERSION)" in v[0-9]*) ;; *) echo "dist: VERSION must look like vX.Y.Z (got '$(VERSION)')" >&2; exit 1;; esac; \
 	rm -rf dist; mkdir -p dist; \
 	ver="$(VERSION)"; ver="$${ver#v}"; \
+	src=$$(mktemp -d); trap 'rm -rf "$$src"' EXIT; \
+	git archive HEAD | tar -x -C "$$src"; \
 	for p in $(DIST_PLATFORMS); do \
 		os="$${p%/*}"; arch="$${p#*/}"; \
 		name="obs-srv_$${ver}_$${os}_$${arch}"; \
 		echo "dist: $$name"; \
 		mkdir -p "dist/$$name"; \
 		for c in obs-srv obs-cli; do \
-			CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "dist/$$name/$$c" "./cmd/$$c"; \
+			(cd "$$src" && CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "$(CURDIR)/dist/$$name/$$c" "./cmd/$$c"); \
 		done; \
-		cp README.md LICENSE "dist/$$name/"; \
-		cp -R skills "dist/$$name/skills"; \
-		cp -R deploy "dist/$$name/deploy"; \
+		for f in README.md LICENSE skills deploy docs; do cp -R "$$src/$$f" "dist/$$name/$$f"; done; \
 		rm -rf "dist/$$name/deploy/docker" "dist/$$name/$(COMPOSE_BUILD_FILE)"; \
+		sed "s|newTag: latest|newTag: $(VERSION)|" "$$src/deploy/k8s/overlays/release/kustomization.yaml" > "dist/$$name/deploy/k8s/overlays/release/kustomization.yaml"; \
 		tar -C dist -czf "dist/$$name.tar.gz" "$$name"; \
 		rm -rf "dist/$$name"; \
 	done; \
