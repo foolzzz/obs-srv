@@ -187,6 +187,24 @@ allowed_origins: [https://a.example]
 	}
 }
 
+// With an applier, a change runs its function twice (a dry run, then the
+// commit); the seed result and its audit detail count each object once.
+func TestSeedCountsWithAnApplier(t *testing.T) {
+	c, _ := newCatalog(t)
+	withApplier(t, c)
+	res, err := importSeed(t, c, "callers:\n  - name: a\n    token_sha256: \""+hashOf("a")+"\"\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Vaults != 1 || res.Spaces != 4 || res.Users != 1 || res.Keys != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	entries := must[[]AuditEntry](t)(c.ListAudit(context.Background(), 10, 0))
+	if len(entries) != 1 || !strings.Contains(entries[0].Detail, `"vaults":1,`) || !strings.Contains(entries[0].Detail, `"keys":1,`) {
+		t.Fatalf("audit = %+v", entries)
+	}
+}
+
 // An explicit empty spaces list means no spaces; leaving the key out means
 // the four built-in ones of earlier versions.
 func TestSeedExplicitlyNoSpaces(t *testing.T) {

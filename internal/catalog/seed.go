@@ -284,6 +284,7 @@ func (t *Tx) seedable() (bool, error) {
 func (c *Catalog) Import(ctx context.Context, s *Seed, history []AuditEntry) (SeedResult, error) {
 	res := SeedResult{Path: s.path, SHA256: s.SHA256()}
 	_, err := c.Change(ctx, Actor{Name: SeedActor, Source: LocalActor}, "seed", s.path, func(t *Tx) (any, error) {
+		res = SeedResult{Path: s.path, SHA256: s.SHA256()} // fn may run more than once (see Change)
 		ok, err := t.seedable()
 		if err != nil {
 			return nil, err
