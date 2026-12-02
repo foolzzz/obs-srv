@@ -213,3 +213,35 @@ func TestStaleBackupsRemovedOnOpen(t *testing.T) {
 		t.Fatalf("a recent backup directory was removed: %v", err)
 	}
 }
+
+// A dry run that wrote the initial password file, followed by a real run that
+// finds an admin credential (made by another process in between), leaves no
+// password file behind.
+func TestInitialAdminDryRunFileRemovedWhenTheChangeIsDropped(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newCatalog(t)
+	a := withApplier(t, c)
+	other := openAt(t, c.DataDir(), newClock().Now)
+	var once sync.Once
+	a.mu.Lock()
+	a.prepareFn = func(_, _ *Snapshot) error {
+		// Between the dry run and the real write: another process adds an admin key.
+		once.Do(func() {
+			if _, err := other.PutAdminKey(ctx, Local, "k", hashOf("k"), other.now().Add(time.Hour)); err != nil {
+				t.Error(err)
+			}
+		})
+		return nil
+	}
+	a.mu.Unlock()
+	created, err := c.EnsureInitialAdmin(ctx, "admin", "pw", testBcrypt)
+	if err != nil || created {
+		t.Fatalf("created %v %v", created, err)
+	}
+	if _, err := os.Stat(c.InitialPasswordPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the dry run's password file was left behind: %v", err)
+	}
+	if s := must[*Snapshot](t)(c.Load(ctx)); len(s.AdminAccounts) != 0 {
+		t.Fatalf("accounts = %+v", s.AdminAccounts)
+	}
+}
