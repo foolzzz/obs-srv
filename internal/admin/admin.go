@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
@@ -56,6 +57,8 @@ type handler struct {
 	log     *slog.Logger
 	now     func() time.Time
 	hist    *History
+	snapMu  sync.Mutex
+	snaps   map[string]int // running backups and archives per space
 	limiter *limiter
 	mux     *http.ServeMux
 }
@@ -72,6 +75,8 @@ func New(d Deps) http.Handler {
 	if h.hist == nil {
 		h.hist = NewHistory(d.Config.ConfigFile)
 	}
+	h.snaps = map[string]int{}
+	sweepSnapshots(h.log)
 	h.limiter = newLimiter(h.now)
 	h.mux = http.NewServeMux()
 	h.routes()
@@ -81,6 +86,7 @@ func New(d Deps) http.Handler {
 // reqInfo is filled in by the handlers for the access log and metrics.
 type reqInfo struct {
 	op, admin, result string
+	w                 http.ResponseWriter // for handlers that tune the connection (downloads)
 }
 
 type infoKey struct{}
@@ -102,6 +108,8 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
@@ -111,8 +119,8 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := h.now()
-	info := &reqInfo{op: "unknown", admin: "-", result: "ok"}
 	sw := &statusWriter{ResponseWriter: w}
+	info := &reqInfo{op: "unknown", admin: "-", result: "ok", w: sw}
 	r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
 	w.Header().Set("Cache-Control", "no-store")
 	if e := h.checkOrigin(r); e != nil {
@@ -169,12 +177,8 @@ func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
 		return h.whoami(c)
 	})
-	h.route(http.MethodGet, api.PathAdminBackup, "backup", func(ctx context.Context, r *http.Request, _ call) (any, error) {
-		return h.backup(ctx, r)
-	})
-	h.route(http.MethodGet, api.PathAdminArchive, "archive", func(ctx context.Context, r *http.Request, _ call) (any, error) {
-		return h.archive(ctx, r)
-	})
+	h.route(http.MethodGet, api.PathAdminBackup, "backup", h.audited("space.backup", h.backup))
+	h.route(http.MethodGet, api.PathAdminArchive, "archive", h.audited("space.archive", h.archive))
 	h.route(http.MethodGet, api.PathAdminAudit, "audit", func(ctx context.Context, r *http.Request, _ call) (any, error) {
 		return h.audit(ctx, r)
 	})

@@ -68,6 +68,8 @@ func TestAdminWhoami(t *testing.T) {
 }
 
 func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // the snapshots go here, so leftovers are this test's own
 	e := startAdmin(t)
 	ctx := context.Background()
 	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n\nalpha-only-words\n")
@@ -151,14 +153,36 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 	if !strings.Contains(log, `"admin download"`) || strings.Contains(log, adminTok) || strings.Contains(log, auth.HashToken(adminTok)) || strings.Contains(log, "alpha-only-words") {
 		t.Errorf("log: %s", log)
 	}
-	if _, err := os.Stat(filepath.Join(e.cfgDir, ".git")); err == nil {
-		if h := git(t, e.cfgDir, "log", "--format=%s"); strings.Contains(h, "backup") || strings.Contains(h, "archive") {
-			t.Errorf("a backup reached the config history:\n%s", h)
+	// Every successful backup and archive is audited (an admin credential can
+	// read any space through them): one empty commit each, by the admin key,
+	// with the source address; the failed calls above left nothing.
+	audit, err := e.admin.Audit(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads []string
+	for _, en := range audit.Entries {
+		if strings.HasPrefix(en.Op, "space.backup") || strings.HasPrefix(en.Op, "space.archive") {
+			reads = append(reads, en.Op+" "+en.Target+" by "+en.Admin+" from "+en.Source)
 		}
 	}
-	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "obs-srv-snapshot-*")); len(left) > 0 {
-		t.Errorf("snapshot files left behind: %v", left)
+	if len(reads) != 2 {
+		t.Errorf("audit lists %v, want one backup and one archive", reads)
 	}
+	for _, r := range reads {
+		if !strings.HasSuffix(r, " alpha by root from 127.0.0.1") {
+			t.Errorf("audit entry %q", r)
+		}
+	}
+	if h := git(t, e.cfgDir, "log", "--format=%an|%s"); !strings.Contains(h, "root|space.backup alpha") || !strings.Contains(h, "root|space.archive alpha") {
+		t.Errorf("history:\n%s", h)
+	}
+	// The handler removes the snapshot right after the last byte is sent,
+	// which can be just after the client has returned.
+	waitFor(t, 5*time.Second, "snapshot files removed", func() bool {
+		left, _ := filepath.Glob(filepath.Join(tmp, "obs-srv-snapshot-*"))
+		return len(left) == 0
+	})
 }
 
 func keys(m map[string]string) []string {
@@ -251,5 +275,46 @@ func TestAdminNonLoopbackRefusedWithoutTheSwitch(t *testing.T) {
 	err := Run(context.Background(), cfg, "e2e")
 	if err == nil || !strings.Contains(err.Error(), "OBS_ADMIN_ALLOW_PUBLISHED") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// If the audit record cannot be written, the call fails before any data is
+// sent and nothing is left behind.
+func TestAdminBackupFailsWhenTheAuditCannotBeWritten(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	e := startAdmin(t)
+	ctx := context.Background()
+	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n")
+	if _, err := e.admin.SpaceUpdate(ctx, api.AdminSpaceRequest{Name: "alpha", Description: "Alpha notes"}); err != nil { // creates the history
+		t.Fatal(err)
+	}
+	headBefore := git(t, e.cfgDir, "rev-parse", "HEAD")
+	lock := filepath.Join(e.cfgDir, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	n, err := e.admin.Backup(ctx, "alpha", &buf)
+	wantCode(t, err, api.CodeInternal)
+	if n != 0 || buf.Len() != 0 {
+		t.Errorf("%d bytes were sent although the audit failed", n)
+	}
+	_, err = e.admin.Archive(ctx, "alpha", &buf)
+	wantCode(t, err, api.CodeInternal)
+	os.Remove(lock)
+	waitFor(t, 5*time.Second, "snapshot files removed", func() bool {
+		left, _ := filepath.Glob(filepath.Join(tmp, "obs-srv-snapshot-*"))
+		return len(left) == 0
+	})
+	if got := git(t, e.cfgDir, "rev-parse", "HEAD"); got != headBefore {
+		t.Error("a failed call left a commit")
+	}
+	// And it works once the history can be written again.
+	if _, err := e.admin.Backup(ctx, "alpha", io.Discard); err != nil {
+		t.Fatalf("backup after the lock is gone: %v", err)
+	}
+	if h := git(t, e.cfgDir, "log", "--format=%s", "-1"); !strings.HasPrefix(h, "space.backup alpha") {
+		t.Errorf("last commit %q", h)
 	}
 }

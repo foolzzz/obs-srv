@@ -20,8 +20,10 @@
 # published on 127.0.0.1:${OBS_ADMIN_PORT:-6066} of the host ONLY, so a plain
 # `obs-cli admin ...` on the host reaches it. Never publish it on all
 # interfaces: OBS_ADMIN_ALLOW_PUBLISHED lets the server listen on a non-loopback
-# address inside the container, which is only safe because Docker forwards
-# nothing to it except from the host's loopback.
+# address inside the container. From outside, only the host's loopback reaches
+# it; but any other container on this compose network can also reach port 6066
+# (and its admin key is then the only protection), so do not attach other
+# services to this network that you do not trust.
 #
 # A fresh named volume is owned by root. The image runs as uid 10001 and
 # must be able to write /vault and the config directory. vault-init chowns

@@ -298,7 +298,7 @@ sleep 7
 admin_forward
 # login verifies the key with the admin whoami call, then saves it (0600).
 printf '%s\n' "$adminkey" | adm login --url "$OBS_ADMIN_URL" --api-key-stdin >/dev/null || fail "admin login failed"
-[ "$(stat -c %a "$work/xdg/obs-cli/admin.key" 2>/dev/null || stat -f %Lp "$work/xdg/obs-cli/admin.key")" = 600 ] || fail "admin.key is not mode 0600"
+[ "$(stat -c %a "$work/xdg/obs-cli/.admin.key" 2>/dev/null || stat -f %Lp "$work/xdg/obs-cli/.admin.key")" = 600 ] || fail "admin.key is not mode 0600"
 unset OBS_ADMIN_URL
 whoami_out=$(adm whoami)
 grep -q 'e2e-admin' <<<"$whoami_out" || fail "admin whoami does not name the key"
@@ -336,7 +336,8 @@ done
 [ -n "$revoked" ] || fail "the revoked key still works after 10s"
 audit=$(adm audit)
 grep -q 'key.revoke' <<<"$audit" || fail "audit lacks the revoke"
-if grep -q 'backup\|archive' <<<"$audit"; then fail "a backup is in the config history"; fi
+grep -q 'space.backup' <<<"$audit" || fail "audit lacks the backup"
+grep -q 'space.archive' <<<"$audit" || fail "audit lacks the archive"
 adm key add --user e2e-bot --name k2 --space default >/dev/null
 # The config lives on the volume: a restart keeps it and the seed does not overwrite it.
 kill "$apf_pid" 2>/dev/null || true
@@ -356,6 +357,6 @@ grep -q 'e2e-bot' <<<"$list" || fail "the admin change was lost across a pod res
 audit=$(adm audit)
 grep -q 'key.add' <<<"$audit" || fail "the config history was lost across a pod restart"
 adm logout >/dev/null || fail "admin logout failed"
-[ ! -e "$work/xdg/obs-cli/admin.key" ] || fail "logout left the admin key file"
+[ ! -e "$work/xdg/obs-cli/.admin.key" ] || fail "logout left the admin key file"
 
 log "all checks passed"

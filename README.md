@@ -229,9 +229,9 @@ Give every agent its own key. Commits then name the agent's user and key, each k
 1. Create a key per agent (each command prints its key once; see [Administration](#administration) for the admin key):
 
    ```bash
-   make admin ARGS="user add me"
-   make admin ARGS="key add --user me --name claude-code --space default"
-   make admin ARGS="key add --user me --name codex --space default"
+   obs-cli admin user add me
+   obs-cli admin key add --user me --name claude-code --space default
+   obs-cli admin key add --user me --name codex --space default
    ```
 
 2. Store each key under its own obs-cli entry; paste the matching key at the prompt:
@@ -295,7 +295,7 @@ make build
 bin/obs-srv admin-key gen --name me --config deploy/compose/config/config.yaml
 ```
 
-On Linux use the first form: the config directory is owned by uid 10001 and `obs-srv admin-key` refuses to run as another user. The server accepts the new key within 5 seconds. Then log in once (the key is typed without echo, checked against the server, and only then saved to `~/.config/obs-cli/admin.key` with mode 0600):
+On Linux use the first form: the config directory is owned by uid 10001 and `obs-srv admin-key` refuses to run as another user. The server accepts the new key within 5 seconds. Then log in once (the key is typed without echo, checked against the server, and only then saved to `~/.config/obs-cli/.admin.key` with mode 0600):
 
 ```bash
 obs-cli admin login
@@ -313,7 +313,7 @@ obs-cli admin audit                                              # who changed w
 
 The commands are `login`, `logout`, `whoami`, `space add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list`, `audit`, `backup` and `archive` (`obs-cli admin help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. Removing a space stops serving it and leaves its data on disk. A config without a `spaces:` list serves one vault and cannot gain spaces until you list them in the file ([config keys](#configuration)). Legacy `callers` stay bound to the space named `default` only; a new space is never granted to them, and a config with `callers` needs a space named `default`.
 
-**Backups.** `obs-cli admin backup --space default` downloads a git bundle of every ref of that space (`obs-srv-default-YYYY-MM-DD.bundle` in the current directory, or `-o FILE`), and `obs-cli admin archive --space default` a tar.gz of its directory, including the files git does not track (`inbox/`, `generated/`). Both are consistent: the server takes the space's write lock, writes the snapshot to a temporary file, releases the lock and then sends the file, so a slow download never blocks writers. Together they are a complete backup; copy them off the machine. They are logged and counted (`obs_admin_requests_total{op="backup"}`, `op="archive"`), and never enter the config history.
+**Backups.** `obs-cli admin backup --space default` downloads a git bundle of every ref of that space (`obs-srv-default-YYYY-MM-DD.bundle` in the current directory, or `-o FILE`), and `obs-cli admin archive --space default` a tar.gz of its directory, including the files git does not track (`inbox/`, `generated/`). Both are consistent: the server takes the space's write lock, writes the snapshot to a temporary file, releases the lock and then sends the file, so a slow download never blocks writers. Together they are a complete backup; copy them off the machine. Each successful call is logged, counted (`obs_admin_requests_total{op="backup"}`, `op="archive"`) and audited: it adds an empty commit `space.backup <space>` or `space.archive <space>` to the config history (author the admin key, with the source address), so it shows in `obs-cli admin audit`; if that record cannot be written the call fails before any data is sent. An admin credential can read every space through these two calls, so treat it like the keys it can create. At most two backups or archives run per space at once (a third gets 429), and a download that stalls for 30 seconds is dropped.
 
 The config directory (`deploy/compose/config`) is a git repository the first admin change creates: one commit per change, authored by the admin key's name, with the operation, the target and the source address in the message, never a key or a hash. `obs-cli admin audit` reads it, and `git log -p` in that directory shows the diffs; restore an older file with `git checkout`. Failed attempts are only logged and counted (`obs_admin_requests_total`, `obs_admin_auth_failures_total`). Three failed admin logins from one address in a minute block that address for five minutes.
 
