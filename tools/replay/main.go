@@ -41,7 +41,7 @@ func run(args []string) error {
 	fs.StringVar(&o.Vault, "vault", "", "pristine vault directory, a git repository (required)")
 	fs.StringVar(&o.SrvBin, "obs-srv-bin", "", "obs-srv binary (obs mode)")
 	fs.StringVar(&o.CLIBin, "obs-cli-bin", "", "obs-cli binary (obs mode)")
-	fs.StringVar(&o.ConfigFile, "config", "", "obs-srv config file with callers (obs mode)")
+	fs.StringVar(&o.ConfigFile, "config", "", "obs-srv seed (old config format) listing the caller of --token-file (obs mode)")
 	fs.StringVar(&o.TokenFile, "token-file", "", "file holding one caller's token (obs mode)")
 	fs.StringVar(&o.SkillFile, "skill", "", "skills/obs-cli/SKILL.md (obs mode)")
 	fs.StringVar(&o.ClaudeBin, "claude-bin", "claude", "claude CLI binary")
