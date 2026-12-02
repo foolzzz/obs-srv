@@ -250,7 +250,11 @@ kubectl apply -k deploy/k8s/base
 
 The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file and mounted at `/etc/obs-srv`. Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
 
-The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Load or push an image under that name, or edit the manifest, before the Pod can start.
+The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or push it to a registry and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
+
+The claim uses the cluster's default StorageClass. With no default, apply `deploy/k8s/overlays/storage-class` after naming a class in it ([details](docs/deploy.md#storage-class)).
+
+In-cluster clients send the Service name as `Host`, and each name must be in `allowed_hosts`: `obs-srv` is listed, and `obs-srv.<namespace>.svc` is the usual one to add. Ports are ignored. `obs-srv.<namespace>.svc.cluster.local` is a different name and gets 403 unless listed ([details](docs/deploy.md#in-cluster-access)).
 
 The ingress overlay publishes `https://notes.example.com` and terminates TLS with Secret `obs-srv-tls` (a certificate for that host; the overlay does not create it). Before applying it, add `notes.example.com` to `allowed_hosts`. The base list does not include that host, and a `Host` header that is not listed is rejected.
 
@@ -263,7 +267,7 @@ kubectl apply -k deploy/k8s/overlays/ingress
 
 Leave the overlay off to keep the Service inside the cluster.
 
-Importing a tree into the claim, and taking a git bundle back out, are in [Deploying obs-srv](docs/deploy.md).
+`make k8s-vault-import SRC=<dir>` imports a tree into the claim while the server is stopped (`FORCE=1` replaces an existing vault). `make k8s-vault-backup` and `make k8s-vault-archive` write a git bundle and a tar of the vault. All three take `NS=<namespace>`. `make k8s-e2e` deploys the base to a kind cluster and checks it. See [Deploying obs-srv](docs/deploy.md#kubernetes).
 
 ## Configuration
 
@@ -304,7 +308,7 @@ The image runs `git config --system --add safe.directory /vault` so git accepts 
 
 ## Make
 
-From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `k8s-render`, `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`.
+From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `k8s-render`, `k8s-e2e`, `k8s-vault-import` (`SRC`, optional `FORCE=1`, `NS`), `k8s-vault-backup` and `k8s-vault-archive` (optional `OUT`, `NS`), `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`.
 
 ## Further reading
 
