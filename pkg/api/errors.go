@@ -10,22 +10,23 @@ import (
 type ErrorCode string
 
 const (
-	CodeBadRequest   ErrorCode = "bad_request"
-	CodeUnauthorized ErrorCode = "unauthorized"
-	CodeForbidden    ErrorCode = "forbidden"
-	CodeNotFound     ErrorCode = "not_found"
-	CodeConflict     ErrorCode = "conflict" // sha256 mismatch, file exists, case clash
-	CodeTooLarge     ErrorCode = "too_large"
-	CodeRateLimited  ErrorCode = "rate_limited"
-	CodeReadOnly     ErrorCode = "read_only"
-	CodeNotReady     ErrorCode = "not_ready"
-	CodeInternal     ErrorCode = "internal"
+	CodeBadRequest    ErrorCode = "bad_request"
+	CodeSpaceRequired ErrorCode = "space_required" // the call must name a space; Details lists the candidates as []SpaceGrant
+	CodeUnauthorized  ErrorCode = "unauthorized"
+	CodeForbidden     ErrorCode = "forbidden"
+	CodeNotFound      ErrorCode = "not_found"
+	CodeConflict      ErrorCode = "conflict" // sha256 mismatch, file exists, case clash
+	CodeTooLarge      ErrorCode = "too_large"
+	CodeRateLimited   ErrorCode = "rate_limited"
+	CodeReadOnly      ErrorCode = "read_only"
+	CodeNotReady      ErrorCode = "not_ready"
+	CodeInternal      ErrorCode = "internal"
 )
 
 // HTTPStatus maps a code to its HTTP status.
 func (c ErrorCode) HTTPStatus() int {
 	switch c {
-	case CodeBadRequest:
+	case CodeBadRequest, CodeSpaceRequired:
 		return http.StatusBadRequest
 	case CodeUnauthorized:
 		return http.StatusUnauthorized

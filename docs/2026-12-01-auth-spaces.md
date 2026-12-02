@@ -1,0 +1,260 @@
+# obs-srv 鉴权设计：user、api-key、space
+
+状态：设计稿，待确认后开发。
+
+## 1. 背景
+
+现在的鉴权是一张 `callers` 表：一个名字对应一个 token。所有 token 权限相同，都能读写整个 vault，名字只用来做 git 提交的作者。
+
+要解决的问题：
+
+- 不同的 agent 应该能看到不同范围的知识。例如某个项目的知识只给相关的 agent。
+- 多个 agent 要能共用一部分知识，同时各自有自己的知识和记忆。
+- key 的签发、绑定、吊销不应该要重启服务。
+
+## 2. 目标与非目标
+
+目标：
+
+1. 引入 user、api-key、space 三个概念，由 api-key 决定能访问哪些 space。
+2. 写入时由 agent 明确选择 space，服务提供每个 space 的规则说明供它判断。
+3. 配置热生效，可以用命令行管理。
+4. 现有部署和现有客户端不改配置也能继续用。
+
+非目标（这一期不做）：
+
+- space 之间的链接解析。
+- 只读的 key，以及 space 内按分区授权。
+- 管理接口对外网开放。
+- OAuth、SSO。
+
+## 3. 概念
+
+| 概念 | 定义 |
+|---|---|
+| space | 一个独立的 vault：自己的目录、git 仓库、索引、分区规则。带一段说明，写明这里放什么。必须事先创建 |
+| user | 人或系统。名字记为 git 提交的作者 |
+| api-key | 属于一个 user，绑定若干 space。绑定了的 space 可读可写，没绑定的 space 完全不可见 |
+| admin key | 只能调用管理接口，不能访问任何 space 的内容 |
+
+命名规则：
+
+- space：`^[a-z0-9][a-z0-9-]{0,31}$`
+- user、key：`^[A-Za-z0-9._-]{1,64}$`。key 的名字在同一个 user 内唯一。
+
+space 之间互相隔离：链接、反链、断链、标签、搜索索引、git 历史都只在 space 内部。每个 space 内部的结果和 Obsidian 对同一个目录的结果一致。
+
+## 4. 配置
+
+```yaml
+spaces:
+  - name: default
+    description: 不属于其他 space 的通用知识和记忆
+  - name: recipes
+    description: 和菜谱有关的笔记
+    # dir: /vault/recipes   # 省略时是 <OBS_VAULT_DIR>/<name>
+    # zones: [...]          # 省略时用顶层 zones，再省略用内置分区
+
+users:
+  - name: alice
+    keys:
+      - name: laptop-agent
+        sha256: "<64 位十六进制>"
+        spaces: [default, recipes]
+        expires: 2027-06-30        # 可选
+  - name: bot
+    disabled: false
+    keys:
+      - name: main
+        sha256: "<64 位十六进制>"
+        spaces: [default]
+```
+
+校验规则，任何一条不满足，整份配置不生效：
+
+- 名字格式不合法，或 space、user、同一 user 下的 key 重名。
+- key 绑定了不存在的 space，或一个 space 都没绑定。
+- `sha256` 不是 64 位十六进制，或同一个哈希出现两次。
+- 两个 space 的目录相同或互相嵌套。
+- `expires` 解析失败。
+
+兼容旧配置：
+
+- 没有 `spaces` 时，只有一个 space，名字是 `default`，目录就是 `OBS_VAULT_DIR`。现有部署不用搬数据。
+- `callers` 仍然可用。每个 caller 视为同名的 user，带一个同名的 key，绑定全部 space。`callers` 和 `users` 可以同时存在，名字不能冲突。
+
+配置文件是唯一的数据来源。手工编辑和通过管理接口修改等价。
+
+## 5. 请求处理
+
+### 5.1 认证
+
+1. 从 `Authorization: Bearer <key>` 取出 key，计算 SHA-256，和所有已配置的哈希做常数时间比较。
+2. 未知的 key、已过期的 key、所属 user 被禁用，都返回 401，对外的错误信息相同。真实原因只写进日志和指标。
+3. 认证失败按来源地址限流，沿用现有机制。
+
+### 5.2 选择 space
+
+请求头 `Obs-Space: <name>` 指明 space。
+
+| 情况 | 结果 |
+|---|---|
+| 带了请求头，key 绑定了这个 space | 在这个 space 上执行 |
+| 带了请求头，space 不存在或 key 没绑定 | 403 `forbidden`。两种情况错误信息相同，不暴露有哪些 space |
+| 请求头格式不合法 | 400 `bad_request` |
+| 没带请求头，key 只绑定了一个 space | 在那个 space 上执行 |
+| 没带请求头，key 绑定了多个 space，接口是搜索或 grep | 在全部已绑定的 space 上执行，每条结果带 `space` 字段 |
+| 没带请求头，key 绑定了多个 space，其他接口（包括写入） | 400 `space_required`，`details` 里列出这个 key 绑定的 space 和说明 |
+
+写入没有默认 space。绑定了多个 space 的 key 每次写入都要明确选择。
+
+跨 space 搜索的合并规则：各 space 分别搜索，按分数从高到低合并，分数相同时按 space 名字、再按路径排序，`limit` 作用于合并后的结果，`total` 是各 space 之和。
+
+### 5.3 不需要 space 的接口
+
+- `/healthz`、`/readyz`、`/metrics`：不变。`/readyz` 在所有 space 都就绪时才返回成功，否则指出是哪个 space。
+- `GET /v1/whoami`：返回当前 key 的信息。
+
+```json
+{
+  "user": "alice",
+  "key": "laptop-agent",
+  "spaces": [
+    {"name": "default", "description": "不属于其他 space 的通用知识和记忆"},
+    {"name": "recipes", "description": "和菜谱有关的笔记"}
+  ],
+  "expires": "2027-06-30T00:00:00Z"
+}
+```
+
+`whoami` 只列出这个 key 绑定的 space。
+
+## 6. agent 怎么选 space
+
+- agent 通过 `whoami` 拿到自己能用的 space 和每个 space 的说明。
+- MCP 连接建立时，服务在给客户端的说明里直接附上这份列表，agent 不用先调一次 `whoami`。
+- 写入前，agent 对照说明选 space：内容符合某个 space 的说明就写那里。都不符合时写说明里标为兜底的那个 space（例如 `default`）。拿不准就问用户，不要猜。这条规则写进 skill。
+- 读取时，agent 从搜索结果里拿到 `space`，后续的读、反链、编辑原样带上。
+
+## 7. MCP
+
+- 每个工具增加可选参数 `space`，规则和请求头相同。两者都给时以工具参数为准。
+- 新增工具 `whoami`。
+- 每次工具调用都按当前 key 的最新配置判断权限，不在会话里缓存。key 被吊销后，已建立的会话在下一次调用时失效。
+
+## 8. 客户端
+
+- `pkg/api` 的 `Client` 增加 `Space` 字段和 `Whoami` 方法。
+- obs-cli：增加全局参数 `--space`、环境变量 `OBS_SPACE`、配置文件里每个条目的 `space`。优先级是参数、环境变量、配置文件。新增 `obs-cli whoami`。
+- 只绑定一个 space 的 key，客户端什么都不用改。
+
+## 9. 配置热生效
+
+- 服务每 5 秒检查一次配置文件的内容哈希，也响应 `SIGHUP`。
+- 新配置通过全部校验才替换旧配置，替换是原子的。校验失败时继续用旧配置，写错误日志，指标 `obs_config_reload_total{result="error"}` 加一。
+- 热生效的范围：user 和 key 的增删改、key 绑定的 space、过期时间、space 的说明、新增 space、移除 space。
+- 新增 space：创建目录（不存在时），初始化 git，建索引，就绪后开始提供服务。其他 space 不受影响。
+- 移除 space：停止提供服务，停止后台扫描。磁盘上的数据不动。
+- 修改已有 space 的 `dir` 或 `zones` 不热生效，要重启。服务在日志里提示。
+- 本机 Docker 改为挂载配置文件所在的目录。只挂单个文件时，编辑器保存后容器里可能看不到新内容。
+
+## 10. 管理接口
+
+### 10.1 形态
+
+管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，默认 `127.0.0.1:8081`。只允许绑定回环地址；配置成其他地址时服务拒绝启动。
+
+- 本机 Docker：只映射到宿主机的 `127.0.0.1`。
+- k8s：不放进 Service 和 Ingress，用 `kubectl port-forward` 访问。
+
+接口修改的就是配置文件：读入、修改、校验、原子写回，然后走第 9 节的热生效流程。配置文件要放在可写的位置：
+
+- 本机 Docker：配置目录以可写方式挂进容器。
+- k8s：配置放在数据卷上的独立目录里，和 space 的数据分开，不进任何 space 的 git。首次启动时从 Secret 里的初始配置复制一份。
+
+### 10.2 命令
+
+```bash
+obs-cli admin space add recipes --description "和菜谱有关的笔记"
+obs-cli admin space update recipes --description "..."
+obs-cli admin space remove recipes        # 只停用，不删数据
+obs-cli admin space list
+
+obs-cli admin user add bot
+obs-cli admin user disable bot
+obs-cli admin user list
+
+obs-cli admin key add --user alice --name laptop-agent --space default --space recipes [--expires 2027-06-30]
+obs-cli admin key bind   --user alice --name laptop-agent --space recipes
+obs-cli admin key unbind --user alice --name laptop-agent --space recipes
+obs-cli admin key revoke --user alice --name laptop-agent
+obs-cli admin key list
+
+obs-cli admin audit [--limit 50]
+```
+
+`key add` 返回 key 明文，只返回这一次。key 的格式是 `obs_` 加 32 字节随机数的 base64url 编码。服务端只存 SHA-256；key 是高熵随机数，不需要慢哈希。
+
+### 10.3 安全措施
+
+| 措施 | 说明 |
+|---|---|
+| 凭证分离 | admin key 只能调管理接口，不能访问任何 space 的内容。普通 key 调不了管理接口 |
+| admin key 只能在本机生成 | `obs-srv admin-key gen` 在服务所在的机器或容器里运行。管理接口不能创建、修改、列出 admin key |
+| 强制过期 | admin key 必须带过期时间，默认 90 天，最长 365 天 |
+| 只监听回环地址 | 见 10.1 |
+| 审计 | 每次管理操作记一条：时间、admin key 的名字、来源地址、操作、对象、结果。key 明文和哈希都不记录 |
+| 配置有历史 | 配置目录是一个独立的 git 仓库，每次经接口的修改提交一次，可以查看和回滚 |
+| 不能删数据 | 管理接口只能停用 space。删除数据要在本机手工操作 |
+| 限流 | 管理接口上的认证失败按来源地址限流，1 分钟内 3 次失败封禁 5 分钟 |
+
+剩余风险：admin key 泄露，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
+
+## 11. 存储与运维
+
+- 每个 space 一套：目录、git 仓库、索引、后台扫描、外部改动提交、git 维护。
+- git 作者：名字是 user，邮箱是 `<key 名>@obs-srv.local`。历史接口的返回值增加 `key` 字段。外部改动的作者不变。
+- Makefile 的 `vault-*` 目标增加 `SPACE=`。有值时操作 `/vault/<SPACE>`，没值时操作卷的根目录（单 space 的旧部署）。k8s 的对应目标相同。
+- 备份按 space 做。配置目录单独备份。
+
+## 12. 可观测
+
+指标：
+
+- 请求计数和延迟增加 `space` 标签。取值由配置限定，跨 space 搜索记为 `*`。
+- `obs_auth_failures_total{reason}`：`unknown`、`expired`、`disabled`。
+- `obs_config_reload_total{result}`：`ok`、`error`。
+- `obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total`。
+- 索引类指标增加 `space` 标签。
+
+日志：访问日志增加 `user`、`key`、`space`。从不记录 key 明文。
+
+告警：
+
+| 条件 | 级别 |
+|---|---|
+| 管理接口出现认证失败 | P2 |
+| 配置热加载失败 | P2 |
+| 5 分钟内认证失败超过 20 次 | P3 |
+| 任何 space 未就绪超过 2 分钟 | P1 |
+
+## 13. 测试
+
+- 配置：每条校验规则；`callers` 兼容；没有 `spaces` 时的兼容。
+- 认证：未知、过期、禁用都返回 401 且错误信息相同。
+- 选择 space：第 5.2 节表格里的每一行。不存在和未绑定的 space 返回相同的 403。
+- 隔离（两个 space 的端到端测试）：在一个 space 写入的笔记，用只绑定另一个 space 的 key 做搜索、读取、反链、标签、历史都看不到；两个 space 里相同的路径互不影响。
+- 跨 space 搜索：结果带 `space`，合并顺序和 `limit` 正确。
+- 热生效：新增 key 后可用；吊销后 401；新增 space 后可读写；移除后 403 且数据还在；写入非法配置后旧配置继续生效。
+- 管理接口：普通 key 被拒；admin key 调不了 `/v1/*`；绑定非回环地址时启动失败；每个命令的结果；审计记录；key 明文不出现在日志、审计和配置里。
+- MCP：`space` 参数、`whoami`、吊销后下一次调用失败。
+
+## 14. 实施顺序
+
+1. 接口契约：`pkg/api` 的类型、请求头、错误码。
+2. 服务端：配置和校验、认证、多 space、选择 space、`whoami`、跨 space 搜索、MCP。
+3. 热生效。
+4. 管理接口和 `obs-cli admin`。
+5. obs-cli 的 `--space`、skill、Makefile、部署文档。
+
+第 2 步完成后，单 space 的部署就可以切换使用；第 3 到 5 步是增量。
