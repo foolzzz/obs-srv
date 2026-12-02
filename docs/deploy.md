@@ -11,7 +11,7 @@ The compose file is `deploy/compose/docker-compose.yaml`. The project name is `o
 The server listens on `127.0.0.1:${OBS_PORT:-8080}` only. The config DIRECTORY is bind-mounted read-write at `/etc/obs-srv` (`deploy/compose/config`, holding `config.yaml`): the admin interface edits that file and keeps its history in a git repository in that directory. A single-file mount would not do, because an editor that saves by rename leaves the container looking at the old file. The process is the image user, uid 10001. A one-shot `vault-init` container chowns the volume and the config directory to `10001:10001` before `obs-srv` starts, because a new named volume is owned by root and the process must write both. On Linux this makes the directory, `config.yaml` (mode 0600, written that way by the server) and the `.git` directory inside it (mode 0700) owned by uid 10001, so your own user cannot read them. Use the admin interface, or reach the files as root:
 
 ```bash
-sudoedit deploy/compose/config/config.yaml          # edit in place; allowed_hosts and zones need a restart
+sudoedit deploy/compose/config/config.yaml          # edit in place; zones (and allowed_hosts, if set) need a restart
 sudo git -C deploy/compose/config log -p            # the history
 sudo chown -R "$(id -u)" deploy/compose/config      # take the directory over (the next `up` chowns it back)
 ```
@@ -192,16 +192,9 @@ Kubernetes does not allow changing `volumeClaimTemplates` on an existing Statefu
 
 ### In-cluster access
 
-The server checks the `Host` header against `allowed_hosts`. The check compares the host name only: the port is ignored, case is ignored, and there are no wildcards. A client that calls the Service sends the name in its URL as `Host`, so each name it may use must be listed.
+By default the server does not restrict the `Host` header, so a client can use any name that resolves to the Service: `obs-srv` (same namespace only), `obs-srv.<namespace>`, `obs-srv.<namespace>.svc`, or `obs-srv.<namespace>.svc.cluster.local`. Every data endpoint needs an API key, and the unauthenticated endpoints reveal nothing, so the key is the protection.
 
-| URL host | Works when listed |
-| --- | --- |
-| `obs-srv` (same namespace only) | `obs-srv` (in the base config) |
-| `obs-srv.<namespace>` | `obs-srv.<namespace>` |
-| `obs-srv.<namespace>.svc` | `obs-srv.<namespace>.svc` |
-| `obs-srv.<namespace>.svc.cluster.local` | `obs-srv.<namespace>.svc.cluster.local` |
-
-An unlisted name gets `403 host not allowed`, even with a valid token. For a new install, add the names your clients use to `allowed_hosts` in `deploy/k8s/base/config.yaml` before the first apply. The Secret is only the seed, so changing it later does not change a volume that already has a config. On a running install, edit the live file and restart the pod (`allowed_hosts` is read at startup; users, keys and spaces reload without a restart):
+`allowed_hosts` and `allowed_origins` are optional hardening. When `allowed_hosts` is set, the server compares the host name only (port and case ignored, no wildcards) and an unlisted name gets `403 host not allowed`, even with a valid token. Set `allowed_hosts` in `deploy/k8s/base/config.yaml` before the first apply. The Secret is only the seed, so on a running install edit the live file and restart the pod (`allowed_hosts` is read at startup; users, keys and spaces reload without a restart):
 
 ```bash
 kubectl cp obs-srv-0:/vault/.obs-srv/config.yaml config.yaml
@@ -212,9 +205,7 @@ kubectl rollout restart statefulset/obs-srv
 
 The next admin change records an edit made this way as a snapshot commit authored by `local`.
 
-`kubectl port-forward` clients use `localhost` or `127.0.0.1`, which the base config allows.
-
-`/healthz` and `/readyz` skip the `Host` check. `/metrics` is not on the API port: it is served on `OBS_METRICS_LISTEN` (default `off`; compose sets `127.0.0.1:9464` inside the container and the StatefulSet `0.0.0.0:9464`). The probes in the StatefulSet send `Host: obs-srv` anyway.
+`/healthz` and `/readyz` skip the optional `Host` check. `/metrics` is not on the API port: it is served on `OBS_METRICS_LISTEN` (default `off`; compose sets `127.0.0.1:9464` inside the container and the StatefulSet `0.0.0.0:9464`).
 
 ### Admin interface
 
@@ -314,7 +305,7 @@ kind load docker-image obs-srv:e2e --name obs-srv-e2e
 make k8s-e2e
 ```
 
-The script builds a temporary overlay (image `IMAGE`, a freshly generated token, the space `default`, `obs-srv.<namespace>.svc` in `allowed_hosts`) and applies it to namespace `obs-e2e` (`NS`). It checks:
+The script builds a temporary overlay (image `IMAGE`, a freshly generated token, the space `default`, no `allowed_hosts`) and applies it to namespace `obs-e2e` (`NS`). It checks:
 
 - The pod becomes Ready and the claim binds, and the config was seeded onto the volume.
 - A note can be written, read, and found by search through `kubectl port-forward` (local port 18181, or `PORT`), and the write is a git commit in the pod.
@@ -322,7 +313,7 @@ The script builds a temporary overlay (image `IMAGE`, a freshly generated token,
 - Import refuses a non-empty vault without `FORCE=1`, and `testdata/vault` imports with its `.git`; the API note count matches the local count.
 - The backup bundle clones and the archive extracts.
 - The admin interface: an admin key created in the pod, a user and key added through `make k8s-admin`, the new key working over the main port at once, an admin key refused on the main port and an API key refused on the admin interface, revoke giving 401 within 10 seconds, the audit listing it, the Service not carrying port 8081, and the config and its history surviving a pod restart without being re-seeded.
-- A pod in the namespace gets 200 from `obs-srv` and `obs-srv.<namespace>.svc`, and 403 from `obs-srv.<namespace>.svc.cluster.local`, which is not listed. This step pulls `curlimages/curl` (`CURL_IMAGE` to override).
+- A pod in the namespace gets 200 from `obs-srv`, `obs-srv.<namespace>.svc` and `obs-srv.<namespace>.svc.cluster.local` (no `allowed_hosts`). Rejection of an unlisted `Host` when the list is set is a Go test (`TestHostCheck`). This step pulls `curlimages/curl` (`CURL_IMAGE` to override).
 
 The namespace is deleted on exit unless `KEEP=1`. The files under `deploy/k8s` are not changed.
 
