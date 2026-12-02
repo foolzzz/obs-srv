@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/foolzzz/obs-srv/internal/gitx"
 )
 
 func writeSeed(t *testing.T, body string) string {
@@ -291,5 +293,53 @@ func TestFindSeed(t *testing.T) {
 	}
 	if _, err := FindSeed([]string{dir}); err == nil {
 		t.Fatal("a directory as seed")
+	}
+}
+
+// The audit trail an earlier version kept in the config directory's git
+// repository comes along with the seed.
+func TestConfigHistory(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	if got, err := ConfigHistory(ctx, cfg); err != nil || got != nil {
+		t.Fatalf("no repository: %v %v", got, err)
+	}
+	g := gitx.New(dir)
+	if _, err := g.Run(ctx, "init", "-q"); err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+	body := "callers:\n  - name: a\n    token_sha256: \"" + hashOf("a") + "\"\n"
+	for i, c := range []struct{ author, msg string }{
+		{"local", "snapshot config.yaml\n\nsource: local"},
+		{"me", "user.add alice\n\nsource: 127.0.0.1"},
+	} {
+		if err := os.WriteFile(cfg, []byte(body+strings.Repeat("#\n", i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.Commit(ctx, []string{"config.yaml"}, c.author, c.msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hist, err := ConfigHistory(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist) != 2 || hist[0].Op != "snapshot" || hist[1].Op != "user.add" || hist[1].Target != "alice" ||
+		hist[1].Actor != "me" || hist[1].Source != "127.0.0.1" || !strings.Contains(hist[1].Detail, `"commit"`) {
+		t.Fatalf("history = %+v", hist)
+	}
+	c, _ := newCatalog(t)
+	s, err := ReadSeed(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Import(ctx, s, hist)
+	if err != nil || res.History != 2 {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+	entries := must[[]AuditEntry](t)(c.ListAudit(ctx, 10, 0))
+	if len(entries) != 3 || entries[1].Op != "user.add" || entries[2].Op != "snapshot" {
+		t.Fatalf("audit = %+v", entries)
 	}
 }
