@@ -671,6 +671,9 @@ func (t *Tx) PutAdminKey(name, sha256hex string, expires time.Time) (replaced bo
 	if _, err := t.exec(`INSERT INTO admin_keys (name, sha256, expires_at, created_at) VALUES (?, ?, ?, ?)`, name, h, fmtTime(expires), t.ts()); err != nil {
 		return false, err
 	}
+	if err := t.setMeta(metaHadAdminCredential, "1"); err != nil {
+		return false, err
+	}
 	return old != 0, nil
 }
 
@@ -710,6 +713,9 @@ func (t *Tx) AddAdminAccount(name, passwordBcrypt string, mustChange bool) (Admi
 	}
 	if _, err := t.exec(`INSERT INTO admin_accounts (name, password_bcrypt, must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
 		name, passwordBcrypt, mustChange, t.ts(), t.ts()); err != nil {
+		return AdminAccount{}, err
+	}
+	if err := t.setMeta(metaHadAdminCredential, "1"); err != nil {
 		return AdminAccount{}, err
 	}
 	return AdminAccount{Name: name, PasswordBcrypt: passwordBcrypt, MustChangePassword: mustChange, CreatedAt: t.now, UpdatedAt: t.now}, nil
@@ -988,9 +994,14 @@ func (t *Tx) AdminAccount(name string) (AdminAccount, error) {
 const InitialAdminPasswordFile = "initial-admin-password"
 
 // metaInitialAdmin records the name of the initial admin account once it was
-// created, so it is never created again (for example after the operator
-// removed every account on purpose).
+// created.
 const metaInitialAdmin = "initial_admin"
+
+// metaHadAdminCredential records that an admin key or account existed once.
+// The initial admin account is only made for a catalog that never had one:
+// an operator who revoked the last credential on purpose does not get an
+// account back at the next start.
+const metaHadAdminCredential = "had_admin_credential"
 
 func (t *Tx) meta(key string) (string, error) {
 	var v string
@@ -1022,7 +1033,7 @@ func (c *Catalog) removeInitialPassword() {
 
 // EnsureInitialAdmin creates the admin account name, which must change its
 // password at first login, when the catalog has no admin key and no admin
-// account and never had an initial admin (op admin-account.initial). The
+// account and never had one (op admin-account.initial). The
 // password (random, chosen by the caller, who also passes its bcrypt hash) is
 // written to InitialPasswordPath (0600) before the account is committed and
 // removed again if the commit fails, so a committed account always has its
@@ -1033,10 +1044,12 @@ func (c *Catalog) EnsureInitialAdmin(ctx context.Context, name, password, passwo
 	}
 	wrote := false
 	_, err := c.Change(ctx, Local, "admin-account.initial", name, func(t *Tx) (any, error) {
-		if v, err := t.meta(metaInitialAdmin); err != nil {
-			return nil, err
-		} else if v != "" {
-			return nil, errNoChange
+		for _, k := range []string{metaInitialAdmin, metaHadAdminCredential} {
+			if v, err := t.meta(k); err != nil {
+				return nil, err
+			} else if v != "" {
+				return nil, errNoChange
+			}
 		}
 		has, err := t.HasAdminCredential()
 		if err != nil {
