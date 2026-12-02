@@ -187,6 +187,23 @@ allowed_origins: [https://a.example]
 	}
 }
 
+// An explicit empty spaces list means no spaces; leaving the key out means
+// the four built-in ones of earlier versions.
+func TestSeedExplicitlyNoSpaces(t *testing.T) {
+	c, _ := newCatalog(t)
+	res, err := importSeed(t, c, "spaces: []\nvaults:\n  - name: plain\n  - name: own\n    spaces:\n      - {name: n, prefix: n/}\n  - name: none\n    spaces: []\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := must[*Snapshot](t)(c.Load(context.Background()))
+	plain, _ := s.Vault("plain")
+	own, _ := s.Vault("own")
+	none, _ := s.Vault("none")
+	if res.Spaces != 1 || len(plain.Spaces) != 0 || len(own.Spaces) != 1 || len(none.Spaces) != 0 {
+		t.Fatalf("spaces: plain %v own %v none %v (%+v)", plain.Spaces, own.Spaces, none.Spaces, res)
+	}
+}
+
 // A bad seed imports nothing at all.
 func TestSeedRefused(t *testing.T) {
 	future := time.Now().Add(24 * time.Hour).Format("2006-01-02")
