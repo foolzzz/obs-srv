@@ -18,48 +18,124 @@ type Doc struct {
 	Spaces  []Space  `yaml:"spaces,omitempty"`
 }
 
+// InvalidError means an edit produced a configuration that fails validation.
+// The file was not touched.
+type InvalidError struct{ Err error }
+
+func (e *InvalidError) Error() string { return e.Err.Error() }
+func (e *InvalidError) Unwrap() error { return e.Err }
+
+// Change is the result of an edit: the file content before it and the
+// validated configuration written.
+type Change struct {
+	Prev []byte
+	Next *Config
+}
+
 var editMu sync.Mutex
 
 // Edit reads the config file, lets fn change the Doc, validates the whole
 // result (the same rules as Load and a hot reload) and writes it back
 // atomically (temp file in the same directory, then rename). It returns the
-// validated new Config. If fn or validation fails, the file is not touched.
+// validated new Config. If fn or validation fails, the file is not touched;
+// a validation failure is an *InvalidError.
 //
 // Only the callers, users and spaces entries are rewritten (their comments are
-// lost); all other keys and comments are preserved. The running server picks
-// the change up on its next poll, or at once via app.Control.Reload.
-// Edit does not apply Dir/Zones changes of existing spaces; the server only
-// logs those until restart.
+// lost); all other keys and comments, the admin keys included, are preserved
+// as written. The running server picks the change up on its next poll, or at
+// once via app.Control.Reload. Edit does not apply Dir/Zones changes of
+// existing spaces; the server only logs those until restart.
 func (c *Config) Edit(fn func(*Doc) error) (*Config, error) {
+	ch, err := c.EditChange(fn)
+	if err != nil {
+		return nil, err
+	}
+	return ch.Next, nil
+}
+
+// EditChange is Edit that also returns the previous file content, so a caller
+// whose follow-up step fails can put it back with Restore.
+func (c *Config) EditChange(fn func(*Doc) error) (Change, error) {
+	return c.edit(func(raw []byte) ([]byte, error) {
+		var doc Doc
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("parse config %s: %w", c.ConfigFile, err)
+		}
+		if err := fn(&doc); err != nil {
+			return nil, err
+		}
+		return replaceSections(raw, []section{
+			{"callers", doc.Callers, len(doc.Callers) > 0},
+			{"users", doc.Users, len(doc.Users) > 0},
+			{"spaces", doc.Spaces, len(doc.Spaces) > 0},
+		})
+	})
+}
+
+// EditAdmins is Edit for the admin keys, which only the local admin-key
+// command changes. Nothing else in the file is rewritten.
+func (c *Config) EditAdmins(fn func(*[]Admin) error) (Change, error) {
+	return c.edit(func(raw []byte) ([]byte, error) {
+		var doc struct {
+			Admins []Admin `yaml:"admins"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("parse config %s: %w", c.ConfigFile, err)
+		}
+		if err := fn(&doc.Admins); err != nil {
+			return nil, err
+		}
+		return replaceSections(raw, []section{{"admins", doc.Admins, len(doc.Admins) > 0}})
+	})
+}
+
+func (c *Config) edit(mutate func(raw []byte) ([]byte, error)) (Change, error) {
 	editMu.Lock()
 	defer editMu.Unlock()
+	unlock, err := lockFile(c.ConfigFile + ".lock")
+	if err != nil {
+		return Change{}, fmt.Errorf("lock config: %w", err)
+	}
+	defer unlock()
 	raw, err := os.ReadFile(c.ConfigFile)
 	if err != nil {
-		return nil, fmt.Errorf("read config %s: %w", c.ConfigFile, err)
+		return Change{}, fmt.Errorf("read config %s: %w", c.ConfigFile, err)
 	}
-	var doc Doc
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("parse config %s: %w", c.ConfigFile, err)
-	}
-	if err := fn(&doc); err != nil {
-		return nil, err
-	}
-	out, err := replaceDoc(raw, doc)
+	out, err := mutate(raw)
 	if err != nil {
-		return nil, err
+		return Change{}, err
 	}
 	next, err := c.Parse(out)
 	if err != nil {
-		return nil, err
+		return Change{}, &InvalidError{Err: err}
 	}
 	if err := writeAtomic(c.ConfigFile, out); err != nil {
-		return nil, err
+		return Change{}, err
 	}
-	return next, nil
+	return Change{Prev: raw, Next: next}, nil
 }
 
-// replaceDoc re-encodes raw with the three identity sections replaced.
-func replaceDoc(raw []byte, doc Doc) ([]byte, error) {
+// Restore writes prev (from Change.Prev) back as the config file.
+func (c *Config) Restore(prev []byte) error {
+	editMu.Lock()
+	defer editMu.Unlock()
+	unlock, err := lockFile(c.ConfigFile + ".lock")
+	if err != nil {
+		return fmt.Errorf("lock config: %w", err)
+	}
+	defer unlock()
+	return writeAtomic(c.ConfigFile, prev)
+}
+
+// section is one top-level key of the config file that is rewritten.
+type section struct {
+	key string
+	val any
+	set bool // false removes the key
+}
+
+// replaceSections re-encodes raw with the given top-level keys replaced.
+func replaceSections(raw []byte, sections []section) ([]byte, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(raw, &root); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -70,15 +146,6 @@ func replaceDoc(raw []byte, doc Doc) ([]byte, error) {
 	m := root.Content[0]
 	if m.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("config: top level is not a mapping")
-	}
-	sections := []struct {
-		key string
-		val any
-		set bool
-	}{
-		{"callers", doc.Callers, len(doc.Callers) > 0},
-		{"users", doc.Users, len(doc.Users) > 0},
-		{"spaces", doc.Spaces, len(doc.Spaces) > 0},
 	}
 	for _, s := range sections {
 		idx := -1

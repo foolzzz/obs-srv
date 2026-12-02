@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,17 @@ type Space struct {
 	Dir         string      `yaml:"dir,omitempty"`   // default <OBS_VAULT_DIR>/<name>
 	Zones       []zone.Zone `yaml:"zones,omitempty"` // default: the top-level zones
 }
+
+// Admin is one admin key: it authenticates on the admin listener only and
+// has no access to any space. Only its SHA-256 is stored. Expires is required.
+type Admin struct {
+	Name    string `yaml:"name"`
+	SHA256  string `yaml:"sha256"`
+	Expires string `yaml:"expires"` // YYYY-MM-DD (midnight UTC) or RFC 3339; at most MaxAdminLifetime ahead
+}
+
+// MaxAdminLifetime is how far ahead an admin key may expire.
+const MaxAdminLifetime = 365 * 24 * time.Hour
 
 // Key is one API key of a user. Only its SHA-256 is stored.
 type Key struct {
@@ -66,12 +78,17 @@ type Config struct {
 	ScanInterval  time.Duration `yaml:"-"`
 	ExternalQuiet time.Duration `yaml:"-"`
 
+	// AdminListen is the address of the admin listener (OBS_ADMIN_LISTEN):
+	// loopback only; "off" or empty disables it.
+	AdminListen string `yaml:"-"`
+
 	// ConfigHash is the SHA-256 (hex) of the config file this value was read from.
 	ConfigHash string `yaml:"-"`
 
 	Callers        []Caller    `yaml:"callers,omitempty"` // legacy: each is a user and key of the same name, bound to every space
 	Users          []User      `yaml:"users,omitempty"`
 	Spaces         []Space     `yaml:"spaces,omitempty"` // empty = one space "default" at OBS_VAULT_DIR
+	Admins         []Admin     `yaml:"admins,omitempty"` // admin keys; only the local `obs-srv admin-key` command changes them
 	AllowedHosts   []string    `yaml:"allowed_hosts"`    // Host header allow-list (host[:port] or host); empty = localhost names only
 	AllowedOrigins []string    `yaml:"allowed_origins"`  // Origin header allow-list; requests with other Origins are rejected
 	Zones          []zone.Zone `yaml:"zones"`            // empty = zone.Default()
@@ -84,6 +101,7 @@ type Config struct {
 const (
 	DefaultVaultDir      = "/vault"
 	DefaultListen        = "0.0.0.0:8080"
+	DefaultAdminListen   = "127.0.0.1:8081"
 	DefaultConfigFile    = "/etc/obs-srv/config.yaml"
 	DefaultScanInterval  = 2 * time.Second
 	DefaultExternalQuiet = 60 * time.Second
@@ -96,6 +114,7 @@ func Load() (*Config, error) {
 	c := &Config{
 		VaultDir:      env("OBS_VAULT_DIR", DefaultVaultDir),
 		Listen:        env("OBS_LISTEN", DefaultListen),
+		AdminListen:   env("OBS_ADMIN_LISTEN", DefaultAdminListen),
 		ConfigFile:    env("OBS_CONFIG", DefaultConfigFile),
 		ScanInterval:  DefaultScanInterval,
 		ExternalQuiet: DefaultExternalQuiet,
@@ -112,11 +131,34 @@ func Load() (*Config, error) {
 	if c.ExternalQuiet, err = envDuration("OBS_EXTERNAL_QUIET", DefaultExternalQuiet); err != nil {
 		return nil, err
 	}
+	if err := ValidateAdminListen(c.AdminListen); err != nil {
+		return nil, err
+	}
 	raw, err := os.ReadFile(c.ConfigFile)
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", c.ConfigFile, err)
 	}
 	return c.parse(raw)
+}
+
+// ValidateAdminListen accepts "off", "" and host:port where host is a loopback
+// IP (127.0.0.0/8, ::1) or "localhost". The admin interface can change who
+// may read the vault, so it never listens on a routable address.
+func ValidateAdminListen(addr string) error {
+	if addr == "" || addr == "off" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return fmt.Errorf("OBS_ADMIN_LISTEN %q: want host:port or off", addr)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("OBS_ADMIN_LISTEN %q: the admin interface listens on loopback only (127.0.0.0/8, ::1, localhost)", addr)
 }
 
 // Reload re-reads base.ConfigFile and returns a fully validated Config that
@@ -133,7 +175,7 @@ func Reload(base *Config) (*Config, error) {
 // returns the result. c is not modified.
 func (c *Config) Parse(raw []byte) (*Config, error) {
 	n := &Config{
-		VaultDir: c.VaultDir, Listen: c.Listen, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
+		VaultDir: c.VaultDir, Listen: c.Listen, AdminListen: c.AdminListen, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
 		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet,
 	}
 	return n.parse(raw)
@@ -168,6 +210,9 @@ func (c *Config) finish() error {
 		return err
 	}
 	if err := c.validateUsers(); err != nil {
+		return err
+	}
+	if err := c.validateAdmins(time.Now()); err != nil {
 		return err
 	}
 	if c.MaxReadBytes <= 0 {
@@ -205,6 +250,9 @@ func (c *Config) validateSpaces() error {
 			return fmt.Errorf("config: space %q zones: %w", sp.Name, err)
 		}
 		dir := filepath.Clean(sp.Dir)
+		if c.ConfigFile != "" && within(resolvePath(dir), resolvePath(c.ConfigFile)) {
+			return fmt.Errorf("config: the config file %s lies inside space %q (%s); it holds key hashes and would be committed with the notes. Keep it in its own directory", c.ConfigFile, sp.Name, sp.Dir)
+		}
 		for other, od := range dirs {
 			if nested(dir, od) {
 				return fmt.Errorf("config: spaces %q and %q have equal or nested directories", other, sp.Name)
@@ -216,12 +264,71 @@ func (c *Config) validateSpaces() error {
 }
 
 // nested reports whether a and b are the same directory or one contains the other.
-func nested(a, b string) bool {
-	within := func(parent, child string) bool {
-		rel, err := filepath.Rel(parent, child)
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+func nested(a, b string) bool { return within(a, b) || within(b, a) }
+
+// within reports whether child is parent or lies below it.
+func within(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolvePath returns p absolute with symlinks resolved as far as it exists.
+func resolvePath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
 	}
-	return within(a, b) || within(b, a)
+	// Resolve the longest existing prefix; the rest may not exist yet.
+	rest := ""
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if filepath.Dir(cur) == cur {
+			return abs
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+	}
+}
+
+// ValidName reports whether s is a well-formed user or key name.
+func ValidName(s string) bool { return nameRE.MatchString(s) }
+
+func (c *Config) validateAdmins(now time.Time) error {
+	userHashes := map[string]bool{}
+	for _, k := range c.KeySpecs() {
+		userHashes[k.SHA256] = true
+	}
+	names := map[string]bool{}
+	hashes := map[string]bool{}
+	for _, a := range c.Admins {
+		if !nameRE.MatchString(a.Name) {
+			return fmt.Errorf("config: invalid admin key name %q (want %s)", a.Name, nameRE)
+		}
+		if names[a.Name] {
+			return fmt.Errorf("config: duplicate admin key %q", a.Name)
+		}
+		names[a.Name] = true
+		if !hexRE.MatchString(a.SHA256) {
+			return fmt.Errorf("config: admin key %s needs a 64-hex sha256", a.Name)
+		}
+		h := strings.ToLower(a.SHA256)
+		if hashes[h] || userHashes[h] {
+			return fmt.Errorf("config: admin key %s has the same sha256 as another key", a.Name)
+		}
+		hashes[h] = true
+		exp, err := ParseExpires(a.Expires)
+		if err != nil {
+			return fmt.Errorf("config: admin key %s: %w", a.Name, err)
+		}
+		if exp == nil {
+			return fmt.Errorf("config: admin key %s needs an expires value", a.Name)
+		}
+		if exp.After(now.Add(MaxAdminLifetime)) {
+			return fmt.Errorf("config: admin key %s expires more than 365 days ahead", a.Name)
+		}
+	}
+	return nil
 }
 
 func (c *Config) validateUsers() error {

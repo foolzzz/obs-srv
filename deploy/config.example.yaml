@@ -45,3 +45,12 @@ allowed_origins: []
 
 # Git author recorded on commits of edits made outside the API.
 # external_author: external
+
+# Admin keys (see docs/deploy.md, "Admin interface"). Do not write them here:
+# `obs-srv admin-key gen --name NAME` creates one on the machine that holds
+# this file and prints it once. Each entry stores only a SHA-256 and a
+# required expiry of at most 365 days:
+# admins:
+#   - name: me
+#     sha256: "<sha256>"
+#     expires: 2027-03-01

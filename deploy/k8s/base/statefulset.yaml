@@ -18,6 +18,43 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+      initContainers:
+        # The Secret is only the seed of the config. The live config is a file
+        # on the volume, outside every space, because the admin interface edits
+        # it (a Secret mount is read-only) and keeps its history in git. The
+        # seed is copied once; an existing config is never overwritten, so a
+        # later change of the Secret does not take effect. Change the config
+        # through the admin interface, or edit /vault/.obs-srv/config.yaml.
+        - name: seed-config
+          image: obs-srv:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              umask 077
+              dir=/vault/.obs-srv
+              mkdir -p "$dir"
+              if [ -f "$dir/config.yaml" ]; then
+                echo "config exists, seed ignored"
+              else
+                cp /etc/obs-srv-seed/config.yaml "$dir/config.yaml.tmp"
+                mv "$dir/config.yaml.tmp" "$dir/config.yaml"
+                echo "config seeded"
+              fi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: vault
+              mountPath: /vault
+            - name: config-seed
+              mountPath: /etc/obs-srv-seed
+              readOnly: true
       containers:
         - name: obs-srv
           image: obs-srv:latest
@@ -31,6 +68,14 @@ spec:
           env:
             - name: OBS_VAULT_DIR
               value: /vault
+            # Each space lives in /vault/<name>; the config directory is a
+            # sibling of the spaces, never inside one.
+            - name: OBS_CONFIG
+              value: /vault/.obs-srv/config.yaml
+            # Loopback of the pod, never published: no Service port, no
+            # Ingress. Reach it with `kubectl exec` or `kubectl port-forward`.
+            - name: OBS_ADMIN_LISTEN
+              value: 127.0.0.1:8081
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
@@ -40,9 +85,6 @@ spec:
           volumeMounts:
             - name: vault
               mountPath: /vault
-            - name: config
-              mountPath: /etc/obs-srv
-              readOnly: true
             - name: tmp
               mountPath: /tmp
           # Dial the pod IP. Do not set httpGet.host to the Service name:
@@ -73,7 +115,7 @@ spec:
               cpu: "1"
               memory: 512Mi
       volumes:
-        - name: config
+        - name: config-seed
           secret:
             secretName: obs-srv-config
         - name: tmp

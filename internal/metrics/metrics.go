@@ -26,6 +26,8 @@ type Metrics struct {
 	rebuildSeconds  *prometheus.GaugeVec
 	authFailures    *prometheus.CounterVec
 	configReloads   *prometheus.CounterVec
+	adminRequests   *prometheus.CounterVec
+	adminAuthFails  prometheus.Counter
 	gitErrors       *prometheus.CounterVec
 	writePhase      *prometheus.HistogramVec
 }
@@ -67,6 +69,11 @@ func New() *Metrics {
 	m.configReloads = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_config_reload_total", Help: "Config reload attempts by result (ok, error)."},
 		[]string{"result"})
+	m.adminRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "obs_admin_requests_total", Help: "Admin interface requests by operation and result (ok, an error code, unauthorized, rate_limited)."},
+		[]string{"op", "result"})
+	m.adminAuthFails = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "obs_admin_auth_failures_total", Help: "Rejected credentials on the admin interface."})
 	m.gitErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_srv_git_errors_total", Help: "Failed git operations."},
 		[]string{"op"})
@@ -75,7 +82,7 @@ func New() *Metrics {
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}},
 		[]string{"phase"})
 	m.reg.MustRegister(m.writePhase, m.requests, m.duration, m.denied, m.writes, m.externalCommits,
-		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors, m.authFailures, m.configReloads,
+		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors, m.authFailures, m.configReloads, m.adminRequests, m.adminAuthFails,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -176,6 +183,22 @@ func (m *Metrics) ConfigReload(result string) {
 		return
 	}
 	m.configReloads.WithLabelValues(result).Inc()
+}
+
+// AdminRequest counts one admin interface request.
+func (m *Metrics) AdminRequest(op, result string) {
+	if m == nil {
+		return
+	}
+	m.adminRequests.WithLabelValues(op, result).Inc()
+}
+
+// AdminAuthFailure counts one rejected admin credential.
+func (m *Metrics) AdminAuthFailure() {
+	if m == nil {
+		return
+	}
+	m.adminAuthFails.Inc()
 }
 
 // WritePhase records the duration of one phase of a write.

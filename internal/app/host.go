@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
@@ -28,6 +29,7 @@ type host struct {
 	log     *slog.Logger
 	metrics *metrics.Metrics
 	hub     *spaces.Hub
+	admins  atomic.Pointer[auth.Registry] // admin keys; they authenticate on the admin listener only
 	loopCtx context.Context
 
 	reloadMu sync.Mutex // one reload at a time, so an older file never lands after a newer one
@@ -46,12 +48,14 @@ type runner struct {
 }
 
 func newHost(loopCtx context.Context, base *config.Config, version string, log *slog.Logger, m *metrics.Metrics) *host {
-	return &host{
+	h := &host{
 		base: base, version: version, log: log, metrics: m, loopCtx: loopCtx,
 		hub:      spaces.NewHub(&spaces.State{Auth: auth.NewRegistry(nil), Spaces: map[string]*spaces.Space{}}),
 		running:  map[string]*runner{},
 		lastHash: base.ConfigHash,
 	}
+	h.admins.Store(auth.NewRegistry(nil))
+	return h
 }
 
 func (h *host) start(spec config.SpaceSpec, cfg *config.Config) (*runner, error) {
@@ -132,6 +136,12 @@ func (h *host) apply(cfg *config.Config) error {
 		entries = append(entries, auth.Entry{User: k.User, Key: k.Key, SHA256: k.SHA256, Spaces: k.Spaces, Expires: k.Expires, Disabled: k.Disabled})
 	}
 	h.hub.Swap(&spaces.State{Auth: auth.NewRegistry(entries), Spaces: served})
+	admins := make([]auth.Entry, 0, len(cfg.Admins))
+	for _, a := range cfg.Admins {
+		exp, _ := config.ParseExpires(a.Expires)
+		admins = append(admins, auth.Entry{User: "admin", Key: a.Name, SHA256: a.SHA256, Expires: exp})
+	}
+	h.admins.Store(auth.NewRegistry(admins))
 
 	// Copies share the original's done channel and cancel func, so the removed
 	// ones are looked up in the old map.

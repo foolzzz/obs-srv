@@ -75,6 +75,8 @@ func topUsage() string {
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %s\n", c.usage)
 	}
+	b.WriteString("\nServer administration (spaces, users, API keys; needs an admin key, see obs-cli admin help):\n")
+	b.WriteString(adminUsageLines())
 	b.WriteString("\nConnection: --url/--token, else OBS_URL/OBS_TOKEN, else ~/.config/obs-cli/config.yaml (--vault picks an entry).\n")
 	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage, 3 conflict (re-read and retry), 4 not found.\n")
 	return b.String()

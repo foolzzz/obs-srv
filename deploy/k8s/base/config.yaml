@@ -1,8 +1,19 @@
 # In-cluster obs-srv configuration. secretGenerator turns this file into
-# Secret obs-srv-config, mounted at /etc/obs-srv/config.yaml.
+# Secret obs-srv-config. It is only the seed: on first start an init container
+# copies it to /vault/.obs-srv/config.yaml on the volume, and the server runs
+# on that copy, which the admin interface edits. Changing the Secret later has
+# no effect on a volume that already has a config.
 # Replace the token_sha256 value before you apply the base. The hash below is
 # a placeholder. It is not the hash of any real token.
 # Generate a token with `obs-srv gen-token` and store only the SHA-256.
+
+# Each space is an independent vault in /vault/<name> (override with dir:).
+# The config file lives in /vault/.obs-srv, outside every space. The server
+# refuses a config file inside a space: it holds key hashes and would be
+# committed with the notes.
+spaces:
+  - name: default
+    description: General knowledge and memory
 
 # One caller per client: give each agent CLI or service its own token, so a
 # leaked token can be removed on its own. The caller name is recorded as the

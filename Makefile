@@ -6,7 +6,12 @@ COMPOSE := docker compose -f $(COMPOSE_FILE)
 HELPER_IMAGE := alpine:3.20
 VAULT_OWNER := 10001:10001
 
+# SPACE=<name> makes the vault-* and k8s-vault-* targets act on /vault/<name>,
+# one space; without it they act on the volume root (a single-vault install).
+VAULT_PATH = /vault$(if $(SPACE),/$(SPACE))
+
 .PHONY: all build test vet lint fmt-check docker compose-up compose-down k8s-render \
+	admin admin-key k8s-admin k8s-admin-key \
 	k8s-e2e k8s-vault-import k8s-vault-backup k8s-vault-archive \
 	vault-import vault-export vault-backup vault-archive vault-status
 
@@ -38,6 +43,26 @@ compose-up:
 compose-down:
 	$(COMPOSE) down
 
+# The admin interface listens on the container's loopback only and is never
+# published, so these targets run the commands inside the container.
+#   make admin-key NAME=me [EXPIRES=90d|YYYY-MM-DD]   create an admin key (printed once)
+#   make admin ARGS="key list"                        any `obs-cli admin` command
+# `admin` reads the admin key from OBS_ADMIN_TOKEN, or from the file named by
+# OBS_ADMIN_TOKEN_FILE. It reaches the container through the environment, not
+# the command line, so it does not show in a process list.
+admin-key:
+	@set -eu; \
+	if [ -z "$(NAME)" ]; then echo "admin-key: NAME is required (make admin-key NAME=me)" >&2; exit 1; fi; \
+	$(COMPOSE) exec -T obs-srv obs-srv admin-key gen --name "$(NAME)" $(if $(EXPIRES),--expires "$(EXPIRES)")
+
+admin:
+	@set -eu; \
+	if [ -z "$(ARGS)" ]; then echo 'admin: ARGS is required (make admin ARGS="key list")' >&2; exit 1; fi; \
+	tok="$${OBS_ADMIN_TOKEN:-}"; \
+	if [ -z "$$tok" ] && [ -n "$${OBS_ADMIN_TOKEN_FILE:-}" ]; then tok=$$(cat "$$OBS_ADMIN_TOKEN_FILE"); fi; \
+	if [ -z "$$tok" ]; then echo "admin: set OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE to an admin key (make admin-key NAME=me creates one)" >&2; exit 1; fi; \
+	OBS_ADMIN_TOKEN="$$tok" $(COMPOSE) exec -T -e OBS_ADMIN_TOKEN obs-srv obs-cli admin $(ARGS)
+
 k8s-render:
 	kubectl kustomize deploy/k8s/base
 	kubectl kustomize deploy/k8s/overlays/ingress
@@ -53,6 +78,30 @@ k8s-e2e:
 # They use the StatefulSet obs-srv and its claim vault-obs-srv-0.
 KUBECTL = kubectl $(if $(NS),-n $(NS))
 K8S_IMPORT_POD := deploy/k8s/tools/import-pod.yaml
+
+# SPACE=<name> makes the vault targets act on /vault/<name>, one space of the
+# claim. Without it they act on the claim root, which holds every space and
+# the config directory /vault/.obs-srv; the root-level import leaves that
+# directory alone.
+K8S_VAULT = $(VAULT_PATH)
+
+# k8s-admin-key creates an admin key in the pod (printed once); k8s-admin runs
+# an `obs-cli admin` command there. The admin key is read from OBS_ADMIN_TOKEN
+# or OBS_ADMIN_TOKEN_FILE and travels over stdin, not the command line.
+#   make k8s-admin-key NAME=me [EXPIRES=90d]
+#   make k8s-admin ARGS="key list"
+k8s-admin-key:
+	@set -eu; \
+	if [ -z "$(NAME)" ]; then echo "k8s-admin-key: NAME is required (make k8s-admin-key NAME=me)" >&2; exit 1; fi; \
+	$(KUBECTL) exec obs-srv-0 -- obs-srv admin-key gen --name "$(NAME)" $(if $(EXPIRES),--expires "$(EXPIRES)")
+
+k8s-admin:
+	@set -eu; \
+	if [ -z "$(ARGS)" ]; then echo 'k8s-admin: ARGS is required (make k8s-admin ARGS="key list")' >&2; exit 1; fi; \
+	tok="$${OBS_ADMIN_TOKEN:-}"; \
+	if [ -z "$$tok" ] && [ -n "$${OBS_ADMIN_TOKEN_FILE:-}" ]; then tok=$$(cat "$$OBS_ADMIN_TOKEN_FILE"); fi; \
+	if [ -z "$$tok" ]; then echo "k8s-admin: set OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE to an admin key (make k8s-admin-key NAME=me creates one)" >&2; exit 1; fi; \
+	printf '%s' "$$tok" | $(KUBECTL) exec -i obs-srv-0 -- sh -c 'OBS_ADMIN_TOKEN=$$(cat) exec obs-cli admin "$$@"' sh $(ARGS)
 
 # k8s-vault-import stops the server (scale 0), copies SRC into the claim
 # through a helper pod, then starts the server and waits until it is Ready.
@@ -81,21 +130,21 @@ k8s-vault-import:
 	trap cleanup EXIT; \
 	sed "s|__IMAGE__|$$image|" $(K8S_IMPORT_POD) | $(KUBECTL) apply -f -; \
 	$(KUBECTL) wait --for=condition=Ready pod/obs-srv-import --timeout=180s; \
-	have=$$($(KUBECTL) exec obs-srv-import -- sh -c 'ls -A /vault | head -n 1'); \
+	have=$$($(KUBECTL) exec obs-srv-import -- sh -c 'mkdir -p "$$1" && ls -A "$$1" | grep -v "^[.]obs-srv$$" | head -n 1' sh "$(K8S_VAULT)"); \
 	if [ -n "$$have" ]; then \
 		if [ "$(FORCE)" != "1" ]; then \
 			echo "k8s-vault-import: the claim already has content; re-run with FORCE=1 to replace it" >&2; \
 			exit 1; \
 		fi; \
-		echo "k8s-vault-import: emptying /vault"; \
-		$(KUBECTL) exec obs-srv-import -- sh -c 'find /vault -mindepth 1 -maxdepth 1 -exec rm -rf {} +'; \
+		echo "k8s-vault-import: emptying $(K8S_VAULT)"; \
+		$(KUBECTL) exec obs-srv-import -- sh -c 'find "$$1" -mindepth 1 -maxdepth 1 ! -name .obs-srv -exec rm -rf {} +' sh "$(K8S_VAULT)"; \
 	fi; \
 	echo "k8s-vault-import: copying $$src"; \
-	$(KUBECTL) cp "$$src/." obs-srv-import:/vault/; \
+	$(KUBECTL) cp "$$src/." "obs-srv-import:$(K8S_VAULT)/"; \
 	want=$$(cd "$$src" && find . -mindepth 1 -maxdepth 1 | wc -l | tr -d ' '); \
-	got=$$($(KUBECTL) exec obs-srv-import -- sh -c 'ls -A /vault | wc -l' | tr -d ' '); \
+	got=$$($(KUBECTL) exec obs-srv-import -- sh -c 'ls -A "$$1" | grep -v "^[.]obs-srv$$" | wc -l' sh "$(K8S_VAULT)" | tr -d ' '); \
 	if [ "$$want" != "$$got" ]; then \
-		echo "k8s-vault-import: top-level entries differ: $$want in SRC, $$got in /vault" >&2; \
+		echo "k8s-vault-import: top-level entries differ: $$want in SRC, $$got in $(K8S_VAULT)" >&2; \
 		exit 1; \
 	fi; \
 	trap - EXIT; \
@@ -113,11 +162,11 @@ k8s-vault-backup:
 	tmp="$$out.tmp"; \
 	trap 'rm -f "$$tmp"' EXIT; \
 	echo "k8s-vault-backup: writing $$out"; \
-	$(KUBECTL) exec obs-srv-0 -- git -c 'safe.directory=*' -C /vault bundle create - --all > "$$tmp"; \
+	$(KUBECTL) exec obs-srv-0 -- git -c 'safe.directory=*' -C $(K8S_VAULT) bundle create - --all > "$$tmp"; \
 	mv "$$tmp" "$$out"; \
 	trap - EXIT; \
 	echo "k8s-vault-backup: wrote $$out"; \
-	echo "restore: git clone $$out <dir> && make k8s-vault-import SRC=<dir> FORCE=1"
+	echo "restore: git clone $$out <dir> && make k8s-vault-import SRC=<dir> FORCE=1$(if $(SPACE), SPACE=$(SPACE))"
 
 # k8s-vault-archive writes a gzip tar of the whole vault, including the
 # files git does not track. Default OUT is obs-srv-YYYY-MM-DD.tar.gz.
@@ -128,11 +177,11 @@ k8s-vault-archive:
 	tmp="$$out.tmp"; \
 	trap 'rm -f "$$tmp"' EXIT; \
 	echo "k8s-vault-archive: writing $$out"; \
-	$(KUBECTL) exec obs-srv-0 -- tar -C /vault -czf - . > "$$tmp"; \
+	$(KUBECTL) exec obs-srv-0 -- tar -C $(K8S_VAULT) -czf - . > "$$tmp"; \
 	mv "$$tmp" "$$out"; \
 	trap - EXIT; \
 	echo "k8s-vault-archive: wrote $$out"; \
-	echo "restore: mkdir <dir> && tar -C <dir> -xzf $$out && make k8s-vault-import SRC=<dir> FORCE=1"
+	echo "restore: mkdir <dir> && tar -C <dir> -xzf $$out && make k8s-vault-import SRC=<dir> FORCE=1$(if $(SPACE), SPACE=$(SPACE))"
 
 # Python one-liner: Docker name of the obs-srv-vault volume. Compose prefixes
 # the project name. Kept out of $(shell) so it does not run for every target.
@@ -158,7 +207,7 @@ vault-import:
 	src=$$(cd "$$src" && pwd); \
 	vol=$$($(COMPOSE) config --format json | python3 -c '$(volume_py)'); \
 	if docker volume inspect "$$vol" >/dev/null 2>&1; then \
-		none=$$(docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) sh -c 'ls -A /vault | head -n 1'); \
+		none=$$(docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) sh -c 'ls -A "$$1" 2>/dev/null | head -n 1' sh "$(VAULT_PATH)"); \
 		if [ -n "$$none" ] && [ "$(FORCE)" != "1" ]; then \
 			echo "vault-import: volume $$vol already has content; re-run with FORCE=1 to replace it" >&2; \
 			exit 1; \
@@ -179,8 +228,8 @@ vault-import:
 		-v "$$vol":/vault \
 		-v "$$src":"$$src":ro \
 		$(HELPER_IMAGE) \
-		sh -c 'find /vault -mindepth 1 -maxdepth 1 -exec rm -rf {} +; cp -a "$$1/." /vault/; chown -R $(VAULT_OWNER) /vault' \
-		sh "$$src"; \
+		sh -c 'mkdir -p "$$2" && find "$$2" -mindepth 1 -maxdepth 1 -exec rm -rf {} +; cp -a "$$1/." "$$2/"; chown -R $(VAULT_OWNER) "$$2"' \
+		sh "$$src" "$(VAULT_PATH)"; \
 	echo "vault-import: starting obs-srv"; \
 	$(COMPOSE) up -d; \
 	url="http://127.0.0.1:$${OBS_PORT:-8080}/readyz"; \
@@ -240,8 +289,8 @@ vault-export:
 		-v "$$vol":/vault:ro \
 		-v "$$dest":/export \
 		$(HELPER_IMAGE) \
-		sh -c 'cp -a /vault/. /export/ && chown -R "$$1:$$2" /export' \
-		sh "$$uid" "$$gid"; \
+		sh -c 'cp -a "$$3/." /export/ && chown -R "$$1:$$2" /export' \
+		sh "$$uid" "$$gid" "$(VAULT_PATH)"; \
 	echo "vault-export: wrote $$dest"
 
 # vault-backup writes a git bundle of every ref in the volume.
@@ -260,12 +309,12 @@ vault-backup:
 	rm -f "$$tmp"; \
 	echo "vault-backup: writing $$out from $$vol"; \
 	docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) \
-		sh -c 'apk add --no-cache git >/dev/null && git -c safe.directory="*" -C /vault bundle create - --all' \
+		sh -c 'apk add --no-cache git >/dev/null && git -c safe.directory="*" -C "$$1" bundle create - --all' sh "$(VAULT_PATH)" \
 		> "$$tmp"; \
 	mv "$$tmp" "$$out"; \
 	trap - EXIT; \
 	echo "vault-backup: wrote $$out"; \
-	echo "restore: git clone $$out <dir> && make vault-import SRC=<dir>"
+	echo "restore: git clone $$out <dir> && make vault-import SRC=<dir>$(if $(SPACE), SPACE=$(SPACE))"
 
 # vault-archive writes a gzip tar of the whole volume, including files git
 # does not track (the inbox and generated zones), which the vault-backup
@@ -282,11 +331,11 @@ vault-archive:
 	tmp="$$out.tmp"; \
 	trap 'rm -f "$$tmp"' EXIT; \
 	echo "vault-archive: writing $$out from $$vol"; \
-	docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) tar -C /vault -czf - . > "$$tmp"; \
+	docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) tar -C "$(VAULT_PATH)" -czf - . > "$$tmp"; \
 	mv "$$tmp" "$$out"; \
 	trap - EXIT; \
 	echo "vault-archive: wrote $$out"; \
-	echo "restore: mkdir <dir> && tar -C <dir> -xzf $$out && make vault-import SRC=<dir>"
+	echo "restore: mkdir <dir> && tar -C <dir> -xzf $$out && make vault-import SRC=<dir>$(if $(SPACE), SPACE=$(SPACE))"
 
 # vault-status prints the volume size and the last three commits.
 vault-status:
@@ -298,4 +347,4 @@ vault-status:
 	fi; \
 	echo "volume: $$vol"; \
 	docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) \
-		sh -c 'apk add --no-cache git >/dev/null && du -sh /vault && if git -c safe.directory="*" -C /vault rev-parse --is-inside-work-tree >/dev/null 2>&1; then git -c safe.directory="*" -C /vault log -3 --oneline; else echo "no commits"; fi'
+		sh -c 'apk add --no-cache git >/dev/null && du -sh "$$1" && if git -c safe.directory="*" -C "$$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then git -c safe.directory="*" -C "$$1" log -3 --oneline; else echo "no commits"; fi' sh "$(VAULT_PATH)"
