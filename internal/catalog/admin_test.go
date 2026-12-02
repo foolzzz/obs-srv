@@ -86,6 +86,20 @@ func TestInitialAdminSkippedWithCredentials(t *testing.T) {
 	}
 }
 
+// A catalog that had an admin key, now revoked, does not get the initial
+// account: the operator removed the last credential on purpose.
+func TestInitialAdminNotAfterTheLastKeyIsRevoked(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newCatalog(t)
+	must[bool](t)(c.PutAdminKey(ctx, Local, "k", hashOf("k"), c.now().Add(time.Hour)))
+	if err := c.RevokeAdminKey(ctx, Local, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := c.EnsureInitialAdmin(ctx, "admin", "pw", testBcrypt); err != nil || created {
+		t.Fatalf("created %v %v", created, err)
+	}
+}
+
 func TestInitialAdminCommitFailureRemovesFile(t *testing.T) {
 	c, _ := newCatalog(t)
 	commitHook = func() error { return errors.New("disk full") }
