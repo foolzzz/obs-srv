@@ -21,6 +21,10 @@ const (
 	CodeReadOnly      ErrorCode = "read_only"
 	CodeNotReady      ErrorCode = "not_ready"
 	CodeInternal      ErrorCode = "internal"
+
+	// CodePasswordChangeRequired: the admin account must change its password
+	// before anything else (HTTP 403).
+	CodePasswordChangeRequired ErrorCode = "password_change_required"
 )
 
 // HTTPStatus maps a code to its HTTP status.
@@ -30,7 +34,7 @@ func (c ErrorCode) HTTPStatus() int {
 		return http.StatusBadRequest
 	case CodeUnauthorized:
 		return http.StatusUnauthorized
-	case CodeForbidden, CodeReadOnly:
+	case CodeForbidden, CodeReadOnly, CodePasswordChangeRequired:
 		return http.StatusForbidden
 	case CodeNotFound:
 		return http.StatusNotFound

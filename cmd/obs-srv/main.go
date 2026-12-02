@@ -76,11 +76,13 @@ func run(cmd string, stdin io.Reader, stdout io.Writer, args ...string) error {
 		return nil
 	case "admin-key":
 		return adminKey(args, stdout)
+	case "admin-password":
+		return adminPassword(args, stdin, stdout)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (want serve, gen-token, hash-token, check-config, admin-key or version)", cmd)
+		return fmt.Errorf("unknown command %q (want serve, gen-token, hash-token, check-config, admin-key, admin-password or version)", cmd)
 	}
 }
 

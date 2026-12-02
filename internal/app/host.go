@@ -29,13 +29,14 @@ const DefaultReloadInterval = 5 * time.Second
 // applied as a whole: new spaces are started first, then the served state
 // (keys and spaces) is swapped atomically, then removed spaces are stopped.
 type host struct {
-	base    *config.Config // startup config: environment-derived settings never change
-	version string
-	log     *slog.Logger
-	metrics *metrics.Metrics
-	hub     *spaces.Hub
-	admins  atomic.Pointer[auth.Registry] // admin keys; they authenticate on the admin listener only
-	loopCtx context.Context
+	base     *config.Config // startup config: environment-derived settings never change
+	version  string
+	log      *slog.Logger
+	metrics  *metrics.Metrics
+	hub      *spaces.Hub
+	admins   atomic.Pointer[auth.Registry]         // admin keys; they authenticate on the admin listener only
+	accounts atomic.Pointer[[]config.AdminAccount] // admin accounts; same scope as admins
+	loopCtx  context.Context
 
 	reloadMu sync.Mutex // one reload at a time, so an older file never lands after a newer one
 	mu       sync.Mutex // serialises apply; guards the fields below
@@ -64,6 +65,7 @@ func newHost(loopCtx context.Context, base *config.Config, version string, log *
 		lastHash: base.ConfigHash,
 	}
 	h.admins.Store(auth.NewRegistry(nil))
+	h.accounts.Store(&[]config.AdminAccount{})
 	return h
 }
 
@@ -171,6 +173,8 @@ func (h *host) apply(cfg *config.Config) error {
 		admins = append(admins, auth.Entry{User: "admin", Key: a.Name, SHA256: a.SHA256, Expires: exp})
 	}
 	h.admins.Store(auth.NewRegistry(admins))
+	accts := append([]config.AdminAccount(nil), cfg.AdminAccounts...)
+	h.accounts.Store(&accts)
 
 	// Copies share the original's done channel and cancel func, so the removed
 	// ones are looked up in the old map.

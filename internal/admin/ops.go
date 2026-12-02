@@ -40,19 +40,24 @@ func (h *handler) apply(ctx context.Context, c call, op, target string, fn func(
 		},
 	})
 	if err != nil {
-		var inv *config.InvalidError
-		if errors.As(err, &inv) {
-			return nil, badf("%v", inv)
-		}
-		var ae *api.Error
-		if errors.As(err, &ae) {
-			return nil, ae
-		}
-		h.log.Error("admin change failed", "op", op, "err", err.Error())
-		return nil, api.Errorf(api.CodeInternal, "%v", err)
+		return nil, h.txError(op, err)
 	}
 	h.log.Info("admin change", "op", op, "target", target, "admin", c.admin, "remote", c.source)
 	return ch.Next, nil
+}
+
+// txError turns the error of a config transaction into the API error.
+func (h *handler) txError(op string, err error) error {
+	var inv *config.InvalidError
+	if errors.As(err, &inv) {
+		return badf("%v", inv)
+	}
+	var ae *api.Error
+	if errors.As(err, &ae) {
+		return ae
+	}
+	h.log.Error("admin change failed", "op", op, "err", err.Error())
+	return api.Errorf(api.CodeInternal, "%v", err)
 }
 
 // current reads and validates the config file as it is now.
@@ -471,6 +476,10 @@ func (h *handler) keyRevoke(ctx context.Context, c call, req api.AdminKeyRevokeR
 // ---- whoami ----
 
 func (h *handler) whoami(c call) (any, error) {
+	if c.sess != nil {
+		exp := c.sess.expires
+		return api.AdminWhoamiResponse{Account: c.admin, MustChangePassword: c.sess.mustChange, Expires: &exp}, nil
+	}
 	resp := api.AdminWhoamiResponse{Key: c.admin}
 	if h.d.Admins != nil {
 		if p, err := h.d.Admins().Lookup("admin", c.admin, h.now()); err == nil {

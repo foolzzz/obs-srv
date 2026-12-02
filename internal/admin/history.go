@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -56,16 +57,46 @@ func (h *History) Ensure(ctx context.Context) error {
 		if err := os.Chmod(filepath.Join(h.dir, ".git"), 0o700); err != nil {
 			return fmt.Errorf("config history: %w", err)
 		}
-		// The lock file and temp files of config edits are not history.
-		ex := filepath.Join(h.dir, ".git", "info", "exclude")
-		if err := os.MkdirAll(filepath.Dir(ex), 0o755); err == nil {
-			_ = os.WriteFile(ex, []byte("*.lock\n.config-*.tmp\n"), 0o644)
-		}
 	}
+	h.excludeLocalFiles()
 	if _, err := h.g.Commit(ctx, []string{h.file}, LocalAuthor, "snapshot "+h.file+"\n\nsource: "+LocalAuthor); err != nil {
 		return fmt.Errorf("config history: %w", err)
 	}
 	return nil
+}
+
+// excludeLocalFiles keeps what lives next to the config file but is not
+// history out of `git status`: the lock file, temp files of config edits and
+// the initial admin password (also never staged, since only the config file is
+// added by path). Repositories made before the password file existed get the
+// line too.
+func (h *History) excludeLocalFiles() {
+	ex := filepath.Join(h.dir, ".git", "info", "exclude")
+	cur, _ := os.ReadFile(ex)
+	want := []string{"*.lock", ".config-*.tmp", ".initial-*.tmp", config.InitialPasswordFileName}
+	have := map[string]bool{}
+	for _, l := range strings.Split(string(cur), "\n") {
+		have[strings.TrimSpace(l)] = true
+	}
+	var add string
+	for _, w := range want {
+		if !have[w] {
+			add += w + "\n"
+		}
+	}
+	if add == "" {
+		return
+	}
+	if len(cur) > 0 && !strings.HasSuffix(string(cur), "\n") {
+		add = "\n" + add
+	}
+	if err := os.MkdirAll(filepath.Dir(ex), 0o755); err != nil {
+		return
+	}
+	if f, err := os.OpenFile(ex, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		_, _ = f.WriteString(add)
+		f.Close()
+	}
 }
 
 // Record commits the current config file as one change. op and target must be

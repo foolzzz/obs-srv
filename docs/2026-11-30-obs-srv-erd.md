@@ -190,7 +190,7 @@ Markdown 解析用 goldmark 加 wikilink 扩展。已实测：它能跳过代码
 - key 绑定了的 space 可读可写，没绑定的完全不可见。
 - 请求带 `Authorization: Bearer <key>`，用请求头 `Obs-Space` 指明 space。key 只绑定一个 space 时可以省略。绑定多个时：搜索和 grep 覆盖全部并在结果里标明 space；其他操作（包括写入）必须指明，否则拒绝并列出可选的 space。
 - `whoami` 返回当前 key 绑定的 space 和说明，agent 据此决定写到哪里。
-- 配置文件里只存 key 的 SHA-256。配置热生效；也可以用 `obs-cli admin` 通过管理接口修改。管理接口只监听回环地址，用独立的 admin key。
+- 配置文件里只存 key 的 SHA-256。配置热生效；也可以用 `obs-cli admin` 通过管理接口修改。管理接口只监听回环地址，用独立的管理凭证：admin 账号（新部署创建 `admin`，随机初始密码写在配置文件旁边的 `initial-admin-password`，第一次登录强制改密，改完文件删除）或 admin key（自动化用）。
 - 主端口默认不限制 `Host` 和 `Origin`（服务会部署在任意域名之后）：每个数据接口都要 API key，不带 key 的接口（`/healthz`、`/readyz`）不泄露内容。`allowed_hosts` / `allowed_origins` 是可选加固，配置了就严格校验（`Host` 不在列表里、或带了不在列表里的 `Origin` 都返回 403），用于防止浏览器里的恶意网页通过 DNS 重绑定访问本机端口。
 - 同一来源连续 10 次鉴权失败后，该来源的失败请求限流 1 分钟（返回 429）；带有效 key 的请求始终放行，因此网页无法靠刷失败请求锁死共用 127.0.0.1 的其他本地客户端。
 
@@ -241,7 +241,7 @@ obs-cli apply changes.json -m "新增笔记并更新索引"
 - 首次使用运行 `obs-cli login`：输入服务地址和 API key（输入不回显），用 `whoami` 验证通过后保存。key 单独存成只有自己能读的文件，不出现在命令行参数和 shell 历史里。脚本用 `--api-key-stdin`。
 - 没有配置 API key 时：在终端里运行会询问是否现在配置；agent 或脚本运行（没有终端）时不提问，直接报错并提示运行 `obs-cli login`。
 - 服务地址和 API key 也可以从环境变量（`OBS_URL`、`OBS_API_KEY`）或配置文件（`api_key_file` 等）读取。旧名字 `OBS_TOKEN`、`token_file` 仍然有效。配置文件支持多个实例，用 `--vault <名字>` 切换；用 `--space`（或 `OBS_SPACE`）指明 space。
-- `obs-cli whoami` 查看当前 key 能用的 space；`obs-cli admin ...` 管理 space、user 和 key（`OBS_ADMIN_KEY`）。
+- `obs-cli whoami` 查看当前 key 能用的 space；`obs-cli admin ...` 管理 space、user 和 key（先 `obs-cli admin login`，或用 `OBS_ADMIN_KEY`）；`obs-cli admin passwd` 改密，忘记密码用 `obs-srv admin-password reset`。
 
 ### 10.2 skill
 
@@ -274,7 +274,7 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 | `OBS_METRICS_LISTEN` | 指标的监听地址，`off` 关闭。二进制默认关闭，compose 设为容器内 `127.0.0.1:9464`，k8s 设为 `0.0.0.0:9464` | `off` |
 | `OBS_IMPORT_MAX_BYTES` / `OBS_IMPORT_MAX_FILES` | 一次管理接口导入最多解压的字节数和条目数 | 2 GiB / 200000 |
 | `OBS_ADMIN_LISTEN` | 管理接口的监听地址，默认只允许回环地址，`off` 关闭。二进制默认关闭；compose 设为容器内的 `0.0.0.0:6066`（只发布到宿主机的 `127.0.0.1`），k8s 设为 `127.0.0.1:6066` | `off` |
-| `OBS_ADMIN_ALLOW_PUBLISHED` | 设为 `true` 才允许 `OBS_ADMIN_LISTEN` 是非回环地址（容器里端口要发布到宿主机回环时用），启动时打一条警告。风险：把端口发布到所有网卡会把管理接口暴露给网络，只剩 admin key 和失败限流在保护它 | `false` |
+| `OBS_ADMIN_ALLOW_PUBLISHED` | 设为 `true` 才允许 `OBS_ADMIN_LISTEN` 是非回环地址（容器里端口要发布到宿主机回环时用），启动时打一条警告。风险：把端口发布到所有网卡会把管理接口暴露给网络，只剩管理凭证和失败限流在保护它 | `false` |
 
 启动时的行为：
 
@@ -421,6 +421,8 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 | 数据只存在一个卷或一个 PVC 里，不同步到远端 | 存储损坏会丢失全部内容和历史 | `obs-cli admin backup`（git bundle）和 `obs-cli admin archive`（打包），备份文件要拷到别的机器；定期执行需要单独安排 |
 | 服务挂掉 | 所有 agent 都无法读写 vault | 容器自动重启；冷启动 < 5 秒；紧急情况下可以直接读文件 |
 | key 泄露 | 未授权读写它绑定的 space | 只存哈希；每个客户端独立的 key，可单独吊销并在几秒内生效；key 只能访问绑定的 space；本机只映射到回环地址 |
+| 初始密码文件在第一次改密前可读 | 能读配置目录的本机程序（包括 agent）能登录并给自己签发 key | 随机密码，不是公开默认值；第一次登录强制改密后文件删除；只在全新配置上创建；不进历史和日志；改密、重置都留审计记录 |
+| 失败登录触发限流 | 本机程序或网页可以把登录封 5 分钟 | admin key、已有 session 和本机 `admin-password reset` 不受影响 |
 | admin key 泄露 | 攻击者能访问回环端口时，可以给自己签发任意 key | 管理接口只监听回环地址；admin key 只能在本机生成并强制过期；管理操作全部审计 |
 | agent 把内容写错 space | 知识放错地方，或被不该看到的 agent 看到 | 写入必须明确指定 space；每个 space 有说明；key 只绑定必要的 space |
 | Docker 在 macOS 上挂载宿主机目录的写入性能 | 写入 P99 约 1.7 秒 | 本机用命名卷，P99 约 20 毫秒 |
