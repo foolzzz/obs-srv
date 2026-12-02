@@ -48,3 +48,9 @@ The design document is `docs/2026-11-30-obs-srv-erd.md` (Chinese).
 - Branch from `main`, one PR per coherent change, squash-merge.
 - Commit messages and PR descriptions in English, describing what changed and why.
 - Before opening a PR: rebase on `origin/main`, run `go mod tidy`, the full test suite, vet and staticcheck.
+
+## Releasing
+
+Push a `vX.Y.Z` tag on `main`. The `release` workflow runs the tests, builds the linux and darwin (amd64, arm64) archives with `make dist`, smoke-tests one archive on each OS, and creates the GitHub release with the archives and `SHA256SUMS`. A tag with a `-` (for example `v0.2.0-rc.1`) is published as a prerelease.
+
+To rehearse, run the workflow by hand: Actions, release, Run workflow, with a version such as `v0.0.0-dryrun`. It builds and tests but never creates a release; the archives stay in the run's artifacts. Locally, `make dist VERSION=vX.Y.Z` writes `dist/` (git-ignored).

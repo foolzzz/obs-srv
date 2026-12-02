@@ -1,0 +1,93 @@
+name: release
+
+# Push a vX.Y.Z tag to build the archives and publish a GitHub release.
+# Run the workflow by hand with a version to build and smoke-test only;
+# a manual run never creates a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, for example v0.0.0-dryrun'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+
+jobs:
+  dist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: test
+        run: go test ./...
+      - name: build archives
+        run: make dist VERSION="$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  smoke:
+    needs: dist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux_amd64
+          - runner: macos-latest
+            platform: darwin_arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: verify checksums and run the binaries
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          cd dist
+          grep "_${PLATFORM}.tar.gz" SHA256SUMS | shasum -a 256 -c -
+          archive=$(ls obs-srv_*_"${PLATFORM}".tar.gz)
+          tar -xzf "$archive"
+          dir="${archive%.tar.gz}"
+          test -f "$dir/README.md" && test -f "$dir/skills/obs-cli/SKILL.md"
+          got=$("$dir/obs-srv" version)
+          echo "obs-srv version: $got"
+          [ "$got" = "$VERSION" ]
+          "$dir/obs-cli" --help
+
+  release:
+    needs: smoke
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          flags=""
+          case "$VERSION" in *-*) flags="--prerelease";; esac
+          gh release create "$VERSION" --title "$VERSION" --generate-notes $flags \
+            dist/*.tar.gz dist/SHA256SUMS
