@@ -346,7 +346,18 @@ func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 		{"device", makeTarGz(t, tarFile{name: "dev", typeflag: tar.TypeChar}), api.CodeBadRequest},
 		{"fifo", makeTarGz(t, tarFile{name: "pipe", typeflag: tar.TypeFifo}), api.CodeBadRequest},
 		{"duplicate path", makeTarGz(t, tarFile{name: "a.md", body: "1"}, tarFile{name: "a.md", body: "2"}), api.CodeBadRequest},
-		{"file then directory of the same name", makeTarGz(t, tarFile{name: "a", body: "1"}, tarFile{name: "a/b.md", body: "2"}), api.CodeInternal},
+		{"file then directory of the same name", makeTarGz(t, tarFile{name: "a", body: "1"}, tarFile{name: "a/b.md", body: "2"}), api.CodeBadRequest},
+		{"a name too long for the file system", makeTarGz(t, tarFile{name: strings.Repeat("x", 300) + ".md", body: "1"}), api.CodeBadRequest},
+		{"nested repository", makeTarGz(t, tarFile{name: "codex-mem/sub/.git/config", body: "[core]\n\tfsmonitor = true\n"}), api.CodeBadRequest},
+		{"nested .git in another case", makeTarGz(t, tarFile{name: "a/.GIT/config", body: "x"}), api.CodeBadRequest},
+		{"nested .git with a trailing dot", makeTarGz(t, tarFile{name: "a/.git./config", body: "x"}), api.CodeBadRequest},
+		{"nested git~1", makeTarGz(t, tarFile{name: "a/git~1/config", body: "x"}), api.CodeBadRequest},
+		{"nested .git file", makeTarGz(t, tarFile{name: "a/.git", body: "gitdir: /etc"}), api.CodeBadRequest},
+		{"nested .git with an invisible character", makeTarGz(t, tarFile{name: "a/.g\u200cit/config", body: "x"}), api.CodeBadRequest},
+		{"top-level .git in another case", makeTarGz(t, tarFile{name: ".GIT/config", body: "x"}), api.CodeBadRequest},
+		{"an unsupported repository extension", makeTarGz(t, tarFile{name: ".git/config", body: "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialclone = origin\n"}, tarFile{name: ".git/HEAD", body: "ref: refs/heads/main\n"}), api.CodeBadRequest},
+		{"root entries count toward the cap", makeTarGz(t, rootEntries(60)...), api.CodeTooLarge},
+		{"too deep", makeTarGz(t, tarFile{name: strings.Repeat("d/", 70) + "x.md", body: "1"}), api.CodeBadRequest},
 		{".git as a file", makeTarGz(t, tarFile{name: ".git", body: "gitdir: /etc"}), api.CodeBadRequest},
 		{"empty archive", makeTarGz(t), api.CodeBadRequest},
 		{"not gzip", []byte("this is not an archive"), api.CodeBadRequest},
@@ -361,9 +372,7 @@ func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 			if err == nil {
 				t.Fatal("an unsafe archive was accepted")
 			}
-			if tc.code != api.CodeInternal { // that case only has to fail
-				wantCode(t, err, tc.code)
-			}
+			wantCode(t, err, tc.code)
 			// The vault is exactly as it was, still serving, nothing leaked out.
 			if b, rerr := os.ReadFile(filepath.Join(dir, "codex-mem", "topic", "keep.md")); rerr != nil || string(b) != noteBody {
 				t.Fatalf("the vault changed: %v", rerr)
@@ -553,4 +562,13 @@ func TestAdminImportDoesNotDisturbOtherVaults(t *testing.T) {
 	if r, err := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); err != nil || len(r.Hits) != 1 {
 		t.Fatalf("the imported vault does not serve afterwards: %+v %v", r, err)
 	}
+}
+
+// rootEntries is n "./" directory entries.
+func rootEntries(n int) []tarFile {
+	var out []tarFile
+	for i := 0; i < n; i++ {
+		out = append(out, tarFile{name: "./", typeflag: tar.TypeDir, mode: 0o755})
+	}
+	return out
 }

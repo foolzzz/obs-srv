@@ -92,6 +92,14 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	// it commits: a seed whose vaults cannot be served is never committed.
 	h := newHost(loopCtx, cfg, version, log, m)
 	cat.SetApplier(h)
+	// Before any vault starts: put back a vault an interrupted import left
+	// half swapped, and clear old staging directories.
+	snap, err := cat.Load(ctx)
+	if err != nil {
+		closeListeners()
+		return err
+	}
+	recoverInterruptedImports(cfg, snap.Vaults, log)
 	adminOn := opts.AdminListener != nil || cfg.AdminEnabled()
 	if err := Bootstrap(ctx, cfg, cat, log, true, adminOn); err != nil {
 		closeListeners()

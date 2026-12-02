@@ -817,7 +817,15 @@ func TestMCPCallsRecordTheirVault(t *testing.T) {
 	if _, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "obs_status", Arguments: map[string]any{"vault": "beta"}}); err != nil {
 		t.Fatal(err)
 	}
-	if m := e.metrics(t); !strings.Contains(m, `op="mcp",vault="beta"`) {
+	// The request's metric is recorded after its response has been written,
+	// so the scrape can run first: wait for it instead of reading once.
+	var m string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if m = e.metrics(t); strings.Contains(m, `op="mcp",vault="beta"`) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if !strings.Contains(m, `op="mcp",vault="beta"`) {
 		t.Errorf("no mcp request counted for vault beta:\n%s", grepLines(m, "op=\"mcp\""))
 	}
 }

@@ -613,6 +613,19 @@ func scanImportDir(dir string) (files int, size int64, err error) {
 		if werr != nil {
 			return werr
 		}
+		if rel, rerr := filepath.Rel(dir, p); rerr == nil && rel != "." {
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			if len(parts) > 64 {
+				return usageErrorf("%s is more than 64 directories deep", rel)
+			}
+			for i, part := range parts {
+				// Only the top-level .git can be imported: a repository nested in
+				// the profile would let its config name programs for git to run.
+				if api.IsDotGitName(part) && !(i == 0 && part == ".git") {
+					return usageErrorf("%s has a %q component: only the top-level .git of a profile can be imported, not a nested repository (move it out or remove its .git)", rel, part)
+				}
+			}
+		}
 		switch {
 		case d.IsDir():
 		case d.Type().IsRegular():
