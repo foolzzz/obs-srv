@@ -165,6 +165,10 @@ func ExtractTarGz(r io.Reader, dst string, lim Limits) (ExtractStats, error) {
 			return st, err
 		}
 		if skip { // the root entry "./" is an entry like any other for the cap
+			if hdr.Typeflag != tar.TypeDir {
+				// Its data would be read and thrown away uncounted.
+				return st, badf("the entry %q names the archive root but is not a directory", hdr.Name)
+			}
 			entries++
 			if entries > lim.MaxFiles {
 				return st, api.Errorf(api.CodeTooLarge, "the archive has more than %d entries and directories (OBS_IMPORT_MAX_FILES)", lim.MaxFiles)
