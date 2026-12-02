@@ -27,12 +27,14 @@ type Pending interface {
 	Abort()
 }
 
-// SetApplier sets the applier used by every later Change and Refresh. Call
-// Refresh afterwards to apply the current content for the first time.
+// SetApplier sets the applier used by every later Change and Refresh. The
+// new applier has applied nothing yet, so the applied snapshot is cleared:
+// call Refresh afterwards to apply the current content for the first time.
 func (c *Catalog) SetApplier(a Applier) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.applier = a
+	c.cur.Store(nil)
 }
 
 // errNoChange makes Change roll back quietly: the operation found nothing to do.
