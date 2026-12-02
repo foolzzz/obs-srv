@@ -248,16 +248,26 @@ unpacked=$(find "$work/unpacked" -name '.?*' -prune -o -name '*.md' -type f -pri
 log "6. in-cluster access by Service name"
 curl_img=${CURL_IMAGE:-curlimages/curl:8.11.1}
 # curl sends the Host header from the URL, so each call exercises one DNS name.
+# The first call pulls the curl image on a fresh cluster and can come back
+# empty or 000 (no answer yet); only a real HTTP status counts, so it retries.
 code() { # code <service-dns-name>
-	kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
-		--image="$curl_img" --command -- \
-		curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-		-H "Authorization: Bearer $token" \
-		"http://$1:8080/v1/status" 2>/dev/null || true
+	local out attempt
+	for attempt in 1 2 3; do
+		out=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
+			--image="$curl_img" --command -- \
+			curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+			-H "Authorization: Bearer $token" \
+			"http://$1:8080/v1/status" 2>/dev/null || true)
+		case "$out" in 000|"") sleep 3 ;; *) break ;; esac
+	done
+	printf '%s' "$out"
 }
-[ "$(code "obs-srv.$NS.svc")" = 200 ] || fail "obs-srv.$NS.svc is in allowed_hosts and should get 200"
-[ "$(code obs-srv)" = 200 ] || fail "short name obs-srv is in allowed_hosts and should get 200"
-[ "$(code "obs-srv.$NS.svc.cluster.local")" = 403 ] || fail "obs-srv.$NS.svc.cluster.local is not in allowed_hosts and should get 403"
+got=$(code "obs-srv.$NS.svc")
+[ "$got" = 200 ] || fail "obs-srv.$NS.svc is in allowed_hosts and should get 200 (got HTTP '$got')"
+got=$(code obs-srv)
+[ "$got" = 200 ] || fail "short name obs-srv is in allowed_hosts and should get 200 (got HTTP '$got')"
+got=$(code "obs-srv.$NS.svc.cluster.local")
+[ "$got" = 403 ] || fail "obs-srv.$NS.svc.cluster.local is not in allowed_hosts and should get 403 (got HTTP '$got')"
 
 # The admin port is the pod's loopback: the Service does not carry it.
 adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
