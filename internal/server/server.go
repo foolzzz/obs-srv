@@ -23,9 +23,21 @@ import (
 // MaxBodyBytes caps a JSON request body.
 const MaxBodyBytes = 8 << 20
 
+// Authenticator verifies a bearer token. The error is an *auth.Failure whose
+// reason is logged and counted but never sent to the client.
+type Authenticator interface {
+	Authenticate(token string) (auth.Principal, error)
+}
+
+// Whoamier is implemented by a service.API that can describe the calling key;
+// New mounts api.PathWhoami when svc has it.
+type Whoamier interface {
+	Whoami(ctx context.Context) (api.WhoamiResponse, error)
+}
+
 // Options configures the HTTP server.
 type Options struct {
-	Verifier       *auth.Verifier
+	Auth           Authenticator
 	AllowedHosts   []string              // empty = localhost, 127.0.0.1, ::1; "*" = any
 	AllowedOrigins []string              // an Origin header must match one of these; "*" = any
 	MCP            http.Handler          // mounted at api.PathMCP behind auth; may be nil
@@ -90,6 +102,12 @@ func New(svc service.API, opts Options) http.Handler {
 		resp, err := svc.Status(r.Context())
 		s.respond(w, resp, err)
 	}))
+	if w, ok := svc.(Whoamier); ok {
+		route(http.MethodGet, api.PathWhoami, "whoami", true, http.HandlerFunc(func(w2 http.ResponseWriter, r *http.Request) {
+			resp, err := w.Whoami(r.Context())
+			s.respond(w2, resp, err)
+		}))
+	}
 	route(http.MethodPost, api.PathSearch, "search", true, jsonHandler(s, svc.Search))
 	route(http.MethodPost, api.PathGrep, "grep", true, jsonHandler(s, svc.Grep))
 	route(http.MethodPost, api.PathLs, "ls", true, jsonHandler(s, svc.Ls))

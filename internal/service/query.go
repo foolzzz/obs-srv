@@ -50,6 +50,7 @@ func (s *Service) Search(ctx context.Context, req api.SearchRequest) (api.Search
 	}
 	for i := range resp.Hits {
 		resp.Hits[i].Untrusted = s.untrusted(resp.Hits[i].Zone)
+		resp.Hits[i].Space = s.Space
 	}
 	return resp, nil
 }
@@ -73,6 +74,9 @@ func (s *Service) Grep(ctx context.Context, req api.GrepRequest) (api.GrepRespon
 	}
 	if resp.Matches == nil {
 		resp.Matches = []api.GrepMatch{}
+	}
+	for i := range resp.Matches {
+		resp.Matches[i].Space = s.Space
 	}
 	return resp, nil
 }

@@ -71,6 +71,15 @@ func (s *Service) gitFail(op string, err error) error {
 	return s.fail(op, err)
 }
 
+// keyOf is the key name recorded in a commit's author email. Commits of
+// out-of-band edits carry no key.
+func (s *Service) keyOf(author, email string) string {
+	if author == s.ExternalAuthor {
+		return ""
+	}
+	return gitx.KeyOf(email)
+}
+
 func (s *Service) History(ctx context.Context, req api.HistoryRequest) (api.HistoryResponse, error) {
 	p, err := s.historyCleanPath(ctx, req.Path)
 	if err != nil {
@@ -94,6 +103,7 @@ func (s *Service) History(ctx context.Context, req api.HistoryRequest) (api.Hist
 			CommitInfo: api.CommitInfo{
 				Hash:    e.Hash,
 				Author:  e.Author,
+				Key:     s.keyOf(e.Author, e.Email),
 				Time:    e.Time,
 				Subject: e.Subject,
 			},

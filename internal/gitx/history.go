@@ -19,6 +19,7 @@ var ErrUnknownCommit = errors.New("unknown commit")
 type FileLogEntry struct {
 	Hash    string
 	Author  string
+	Email   string // author email; the local part is the key name
 	Time    time.Time
 	Subject string
 	Change  string // A, M, D or R
@@ -75,7 +76,7 @@ func (g *Git) FileLog(ctx context.Context, path string, limit int) ([]FileLogEnt
 	if limit > 0 {
 		args = append(args, "-n", strconv.Itoa(limit))
 	}
-	args = append(args, "--format=%H%x1f%an%x1f%aI%x1f%s", "--name-status", "--", path)
+	args = append(args, "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%ae", "--name-status", "--", path)
 	out, err := g.run(ctx, nil, nil, args...)
 	if err != nil {
 		return nil, err
@@ -90,7 +91,7 @@ func parseFileLog(out string) ([]FileLogEntry, error) {
 		if line == "" {
 			continue
 		}
-		if parts := strings.SplitN(line, "\x1f", 4); len(parts) == 4 && len(parts[0]) == 40 && ValidCommit(parts[0]) {
+		if parts := strings.SplitN(line, "\x1f", 5); len(parts) == 5 && len(parts[0]) == 40 && ValidCommit(parts[0]) {
 			t, err := time.Parse(time.RFC3339, parts[2])
 			if err != nil {
 				return nil, fmt.Errorf("git log: bad date %q: %w", parts[2], err)
@@ -98,6 +99,7 @@ func parseFileLog(out string) ([]FileLogEntry, error) {
 			entries = append(entries, FileLogEntry{
 				Hash:    parts[0],
 				Author:  parts[1],
+				Email:   parts[4],
 				Time:    t,
 				Subject: parts[3],
 			})

@@ -3,23 +3,64 @@ package auth
 import (
 	"context"
 	"testing"
+	"time"
 )
 
-func TestVerifier(t *testing.T) {
-	v := NewVerifier(map[string]string{"claude-code": HashToken("s3cret"), "looper": HashToken("other")})
-	if c, ok := v.Verify("s3cret"); !ok || c.Name != "claude-code" {
-		t.Errorf("Verify(s3cret) = %v, %v", c, ok)
+func TestRegistryVerify(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	r := NewRegistry([]Entry{
+		{User: "alice", Key: "laptop", SHA256: HashToken("s3cret"), Spaces: []string{"b", "a"}},
+		{User: "alice", Key: "old", SHA256: HashToken("old"), Spaces: []string{"a"}, Expires: &past},
+		{User: "alice", Key: "soon", SHA256: HashToken("soon"), Spaces: []string{"a"}, Expires: &future},
+		{User: "off", Key: "k", SHA256: HashToken("off"), Spaces: []string{"a"}, Disabled: true},
+	})
+	tests := []struct {
+		token  string
+		reason string // empty = accepted
+	}{
+		{"s3cret", ""},
+		{"soon", ""},
+		{"old", ReasonExpired},
+		{"off", ReasonDisabled},
+		{"", ReasonUnknown},
+		{"s3cre", ReasonUnknown},
+		{"S3CRET", ReasonUnknown},
 	}
-	for _, bad := range []string{"", "s3cre", "S3CRET"} {
-		if _, ok := v.Verify(bad); ok {
-			t.Errorf("Verify(%q) accepted", bad)
+	for _, tc := range tests {
+		p, err := r.Verify(tc.token, now)
+		if tc.reason == "" {
+			if err != nil || p.User != "alice" {
+				t.Errorf("Verify(%q) = %+v, %v", tc.token, p, err)
+			}
+			continue
+		}
+		if got := FailureReason(err); err == nil || got != tc.reason {
+			t.Errorf("Verify(%q) reason = %q (err %v), want %q", tc.token, got, err, tc.reason)
 		}
 	}
-	ctx := WithCaller(context.Background(), Caller{Name: "x"})
-	if c, ok := FromContext(ctx); !ok || c.Name != "x" {
+	p, _ := r.Verify("s3cret", now)
+	if len(p.Spaces) != 2 || p.Spaces[0] != "a" || !p.Binds("b") || p.Binds("c") {
+		t.Errorf("spaces = %v", p.Spaces)
+	}
+	if _, err := r.Lookup("alice", "laptop", now); err != nil {
+		t.Errorf("Lookup: %v", err)
+	}
+	if _, err := r.Lookup("alice", "gone", now); FailureReason(err) != ReasonUnknown {
+		t.Errorf("Lookup of a missing key: %v", err)
+	}
+}
+
+func TestContext(t *testing.T) {
+	ctx := WithCaller(context.Background(), Caller{Name: "x", Key: "k"})
+	if c, ok := FromContext(ctx); !ok || c.Name != "x" || c.Key != "k" {
 		t.Errorf("FromContext = %v, %v", c, ok)
 	}
 	if _, ok := FromContext(context.Background()); ok {
 		t.Error("FromContext on empty ctx")
+	}
+	ctx = WithPrincipal(ctx, Principal{User: "x"})
+	if p, ok := PrincipalFrom(ctx); !ok || p.User != "x" {
+		t.Errorf("PrincipalFrom = %v, %v", p, ok)
 	}
 }

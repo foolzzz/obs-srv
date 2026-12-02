@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/spaces"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -28,7 +29,9 @@ const (
 // and count the request with its operation and caller.
 type reqInfo struct {
 	op     string
-	caller string
+	caller string // user name
+	key    string
+	rec    spaces.Recorder // the space the request ended up on
 }
 
 type infoKey struct{}
@@ -97,14 +100,19 @@ func (s *server) observe(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-Id", id)
 		info := &reqInfo{op: "unknown", caller: "-"}
 		sw := &statusWriter{ResponseWriter: w}
-		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), infoKey{}, info)))
+		ctx := context.WithValue(r.Context(), infoKey{}, info)
+		next.ServeHTTP(sw, r.WithContext(spaces.WithRecorder(ctx, &info.rec)))
 		if sw.status == 0 {
 			sw.status = http.StatusOK
 		}
 		dur := time.Since(start)
-		s.metrics.Request(info.op, info.caller, strconv.Itoa(sw.status), dur.Seconds())
+		space := info.rec.Space()
+		if space == "" {
+			space = "-"
+		}
+		s.metrics.Request(info.op, info.caller, space, strconv.Itoa(sw.status), dur.Seconds())
 		s.log.Info("request",
-			"id", id, "caller", info.caller, "op", info.op, "method", r.Method,
+			"id", id, "user", info.caller, "key", info.key, "space", space, "op", info.op, "method", r.Method,
 			"status", sw.status, "duration_ms", float64(dur.Microseconds())/1000, "remote", clientIP(r))
 	})
 }
@@ -198,8 +206,10 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// authenticate requires a valid bearer token and stores the caller in the
-// request context. Failures are rate limited per client address.
+// authenticate requires a valid bearer token and stores the key's identity and
+// the requested space (Obs-Space header) in the request context. Failures look
+// the same to the client whatever the reason; they are rate limited per client
+// address, and the reason goes to the log and metrics only.
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := clientIP(r)
@@ -208,12 +218,15 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			writeError(w, s.log, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
 			return
 		}
-		var caller auth.Caller
-		ok := false
-		if tok, found := bearerToken(r); found && s.opts.Verifier != nil {
-			caller, ok = s.opts.Verifier.Verify(tok)
+		var p auth.Principal
+		var authErr error = &auth.Failure{Reason: auth.ReasonUnknown}
+		if tok, found := bearerToken(r); found && s.opts.Auth != nil {
+			p, authErr = s.opts.Auth.Authenticate(tok)
 		}
-		if !ok {
+		if authErr != nil {
+			reason := auth.FailureReason(authErr)
+			s.metrics.AuthFailure(reason)
+			s.log.Warn("authentication failed", "reason", reason, "remote", ip)
 			if s.limiter.fail(ip) {
 				w.Header().Set("Retry-After", strconv.Itoa(int(authWindow.Seconds())))
 				writeError(w, s.log, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
@@ -223,10 +236,19 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			writeError(w, s.log, api.Errorf(api.CodeUnauthorized, "missing or invalid bearer token"), 0)
 			return
 		}
-		if i := infoFrom(r.Context()); i != nil {
-			i.caller = caller.Name
+		ctx := auth.WithPrincipal(auth.WithCaller(r.Context(), p.Caller()), p)
+		if r.URL.Path != api.PathWhoami { // whoami takes no space
+			name := r.Header.Get(api.HeaderSpace)
+			if name != "" && !api.ValidSpaceName(name) {
+				writeError(w, s.log, api.Errorf(api.CodeBadRequest, "invalid %s header", api.HeaderSpace), 0)
+				return
+			}
+			ctx = spaces.WithRequested(ctx, name)
 		}
-		next.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), caller)))
+		if i := infoFrom(r.Context()); i != nil {
+			i.caller, i.key = p.User, p.Key
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

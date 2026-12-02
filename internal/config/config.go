@@ -3,15 +3,53 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/pkg/api"
 )
+
+// DefaultSpace is the name of the single space of a config without "spaces".
+const DefaultSpace = "default"
+
+var (
+	nameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`) // users and keys
+	hexRE  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+)
+
+// Space is one configured space: an independent vault.
+type Space struct {
+	Name        string      `yaml:"name"`
+	Description string      `yaml:"description,omitempty"`
+	Dir         string      `yaml:"dir,omitempty"`   // default <OBS_VAULT_DIR>/<name>
+	Zones       []zone.Zone `yaml:"zones,omitempty"` // default: the top-level zones
+}
+
+// Key is one API key of a user. Only its SHA-256 is stored.
+type Key struct {
+	Name    string   `yaml:"name"`
+	SHA256  string   `yaml:"sha256"`
+	Spaces  []string `yaml:"spaces"`
+	Expires string   `yaml:"expires,omitempty"` // YYYY-MM-DD (midnight UTC) or RFC 3339
+}
+
+// User owns keys; its name is the git author of what its keys write.
+type User struct {
+	Name     string `yaml:"name"`
+	Disabled bool   `yaml:"disabled,omitempty"`
+	Keys     []Key  `yaml:"keys"`
+}
 
 // Caller is one configured client: a name (git author) and its token hash.
 type Caller struct {
@@ -28,13 +66,18 @@ type Config struct {
 	ScanInterval  time.Duration `yaml:"-"`
 	ExternalQuiet time.Duration `yaml:"-"`
 
-	Callers        []Caller    `yaml:"callers"`
-	AllowedHosts   []string    `yaml:"allowed_hosts"`   // Host header allow-list (host[:port] or host); empty = localhost names only
-	AllowedOrigins []string    `yaml:"allowed_origins"` // Origin header allow-list; requests with other Origins are rejected
-	Zones          []zone.Zone `yaml:"zones"`           // empty = zone.Default()
-	MaxReadBytes   int         `yaml:"max_read_bytes"`  // per read result; default 256 KiB
-	ExternalAuthor string      `yaml:"external_author"` // author for commits of out-of-band edits; default "external"
-	Timezone       string      `yaml:"timezone"`        // IANA name (e.g. "Asia/Shanghai") for "today" in daily notes and template dates; default: the process's local zone (OBS_TZ overrides)
+	// ConfigHash is the SHA-256 (hex) of the config file this value was read from.
+	ConfigHash string `yaml:"-"`
+
+	Callers        []Caller    `yaml:"callers,omitempty"` // legacy: each is a user and key of the same name, bound to every space
+	Users          []User      `yaml:"users,omitempty"`
+	Spaces         []Space     `yaml:"spaces,omitempty"` // empty = one space "default" at OBS_VAULT_DIR
+	AllowedHosts   []string    `yaml:"allowed_hosts"`    // Host header allow-list (host[:port] or host); empty = localhost names only
+	AllowedOrigins []string    `yaml:"allowed_origins"`  // Origin header allow-list; requests with other Origins are rejected
+	Zones          []zone.Zone `yaml:"zones"`            // empty = zone.Default()
+	MaxReadBytes   int         `yaml:"max_read_bytes"`   // per read result; default 256 KiB
+	ExternalAuthor string      `yaml:"external_author"`  // author for commits of out-of-band edits; default "external"
+	Timezone       string      `yaml:"timezone"`         // IANA name (e.g. "Asia/Shanghai") for "today" in daily notes and template dates; default: the process's local zone (OBS_TZ overrides)
 }
 
 // Defaults.
@@ -73,28 +116,59 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", c.ConfigFile, err)
 	}
+	return c.parse(raw)
+}
+
+// Reload re-reads base.ConfigFile and returns a fully validated Config that
+// keeps base's environment-derived settings. base is not modified.
+func Reload(base *Config) (*Config, error) {
+	raw, err := os.ReadFile(base.ConfigFile)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", base.ConfigFile, err)
+	}
+	return base.Parse(raw)
+}
+
+// Parse validates raw YAML on top of c's environment-derived settings and
+// returns the result. c is not modified.
+func (c *Config) Parse(raw []byte) (*Config, error) {
+	n := &Config{
+		VaultDir: c.VaultDir, Listen: c.Listen, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
+		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet,
+	}
+	return n.parse(raw)
+}
+
+func (c *Config) parse(raw []byte) (*Config, error) {
 	if err := yaml.Unmarshal(raw, c); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", c.ConfigFile, err)
 	}
+	sum := sha256.Sum256(raw)
+	c.ConfigHash = hex.EncodeToString(sum[:])
 	return c, c.finish()
 }
 
+// Hash returns the hex SHA-256 of raw, the form stored in ConfigHash.
+func Hash(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func (c *Config) finish() error {
-	if len(c.Callers) == 0 {
-		return fmt.Errorf("config: at least one caller is required")
-	}
-	seen := map[string]bool{}
-	for _, cl := range c.Callers {
-		if cl.Name == "" || len(cl.TokenSHA256) != 64 {
-			return fmt.Errorf("config: caller %q needs a name and a 64-hex token_sha256", cl.Name)
-		}
-		if seen[cl.Name] {
-			return fmt.Errorf("config: duplicate caller %q", cl.Name)
-		}
-		seen[cl.Name] = true
+	if len(c.Callers)+len(c.Users) == 0 {
+		return fmt.Errorf("config: at least one caller or user key is required")
 	}
 	if len(c.Zones) == 0 {
 		c.Zones = zone.Default()
+	}
+	if _, err := zone.NewSet(c.Zones); err != nil {
+		return fmt.Errorf("config: zones: %w", err)
+	}
+	if err := c.validateSpaces(); err != nil {
+		return err
+	}
+	if err := c.validateUsers(); err != nil {
+		return err
 	}
 	if c.MaxReadBytes <= 0 {
 		c.MaxReadBytes = DefaultMaxReadBytes
@@ -114,6 +188,193 @@ func (c *Config) finish() error {
 		return fmt.Errorf("config: scan interval and external quiet period must be positive")
 	}
 	return nil
+}
+
+func (c *Config) validateSpaces() error {
+	seen := map[string]bool{}
+	dirs := map[string]string{}
+	for _, sp := range c.SpaceSpecs() {
+		if !api.ValidSpaceName(sp.Name) {
+			return fmt.Errorf("config: invalid space name %q (want %s)", sp.Name, "^[a-z0-9][a-z0-9-]{0,31}$")
+		}
+		if seen[sp.Name] {
+			return fmt.Errorf("config: duplicate space %q", sp.Name)
+		}
+		seen[sp.Name] = true
+		if _, err := zone.NewSet(sp.Zones); err != nil {
+			return fmt.Errorf("config: space %q zones: %w", sp.Name, err)
+		}
+		dir := filepath.Clean(sp.Dir)
+		for other, od := range dirs {
+			if nested(dir, od) {
+				return fmt.Errorf("config: spaces %q and %q have equal or nested directories", other, sp.Name)
+			}
+		}
+		dirs[sp.Name] = dir
+	}
+	return nil
+}
+
+// nested reports whether a and b are the same directory or one contains the other.
+func nested(a, b string) bool {
+	within := func(parent, child string) bool {
+		rel, err := filepath.Rel(parent, child)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	return within(a, b) || within(b, a)
+}
+
+func (c *Config) validateUsers() error {
+	names := map[string]bool{}
+	hashes := map[string]string{}
+	spaces := map[string]bool{}
+	for _, sp := range c.SpaceSpecs() {
+		spaces[sp.Name] = true
+	}
+	addHash := func(owner, h string) error {
+		if !hexRE.MatchString(h) {
+			return fmt.Errorf("config: %s needs a 64-hex sha256", owner)
+		}
+		h = strings.ToLower(h)
+		if prev, dup := hashes[h]; dup {
+			return fmt.Errorf("config: %s and %s have the same sha256", prev, owner)
+		}
+		hashes[h] = owner
+		return nil
+	}
+	for _, cl := range c.Callers {
+		if cl.Name == "" { // legacy callers keep their historical, looser name rule
+			return fmt.Errorf("config: caller needs a name")
+		}
+		if names[cl.Name] {
+			return fmt.Errorf("config: duplicate caller or user %q", cl.Name)
+		}
+		names[cl.Name] = true
+		if err := addHash("caller "+cl.Name, cl.TokenSHA256); err != nil {
+			return err
+		}
+	}
+	for _, u := range c.Users {
+		if !nameRE.MatchString(u.Name) {
+			return fmt.Errorf("config: invalid user name %q (want %s)", u.Name, nameRE)
+		}
+		if names[u.Name] {
+			return fmt.Errorf("config: duplicate caller or user %q", u.Name)
+		}
+		names[u.Name] = true
+		keys := map[string]bool{}
+		for _, k := range u.Keys {
+			owner := "key " + u.Name + "/" + k.Name
+			if !nameRE.MatchString(k.Name) {
+				return fmt.Errorf("config: user %q: invalid key name %q (want %s)", u.Name, k.Name, nameRE)
+			}
+			if keys[k.Name] {
+				return fmt.Errorf("config: user %q: duplicate key %q", u.Name, k.Name)
+			}
+			keys[k.Name] = true
+			if err := addHash(owner, k.SHA256); err != nil {
+				return err
+			}
+			if len(k.Spaces) == 0 {
+				return fmt.Errorf("config: %s is bound to no space", owner)
+			}
+			bound := map[string]bool{}
+			for _, sn := range k.Spaces {
+				if !spaces[sn] {
+					return fmt.Errorf("config: %s is bound to unknown space %q", owner, sn)
+				}
+				if bound[sn] {
+					return fmt.Errorf("config: %s binds space %q twice", owner, sn)
+				}
+				bound[sn] = true
+			}
+			if _, err := ParseExpires(k.Expires); err != nil {
+				return fmt.Errorf("config: %s: %w", owner, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ParseExpires parses a key's expires value: empty means never (nil),
+// YYYY-MM-DD is midnight UTC at the start of that day, otherwise RFC 3339.
+func ParseExpires(s string) (*time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		return &t, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil, fmt.Errorf("invalid expires %q (want YYYY-MM-DD or RFC 3339)", s)
+	}
+	t = t.UTC()
+	return &t, nil
+}
+
+// SpaceSpec is a resolved space.
+type SpaceSpec struct {
+	Name, Description, Dir string
+	Zones                  []zone.Zone
+}
+
+// SpaceSpecs returns the configured spaces with defaults applied: no "spaces"
+// yields the single space "default" at VaultDir; otherwise dir defaults to
+// <VaultDir>/<name> and zones to the top-level zones. Sorted by name.
+func (c *Config) SpaceSpecs() []SpaceSpec {
+	top := c.Zones
+	if len(top) == 0 {
+		top = zone.Default()
+	}
+	if len(c.Spaces) == 0 {
+		return []SpaceSpec{{Name: DefaultSpace, Dir: c.VaultDir, Zones: top}}
+	}
+	out := make([]SpaceSpec, 0, len(c.Spaces))
+	for _, sp := range c.Spaces {
+		s := SpaceSpec(sp)
+		if s.Dir == "" {
+			s.Dir = filepath.Join(c.VaultDir, sp.Name)
+		}
+		if len(s.Zones) == 0 {
+			s.Zones = top
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// KeySpec is a resolved API key.
+type KeySpec struct {
+	User, Key, SHA256 string
+	Spaces            []string // sorted
+	Expires           *time.Time
+	Disabled          bool
+}
+
+// KeySpecs returns every key: those of users, plus one per legacy caller
+// (user and key of the same name, bound to every space). Call it on a
+// validated config.
+func (c *Config) KeySpecs() []KeySpec {
+	var all []string
+	for _, sp := range c.SpaceSpecs() {
+		all = append(all, sp.Name)
+	}
+	var out []KeySpec
+	for _, cl := range c.Callers {
+		out = append(out, KeySpec{User: cl.Name, Key: cl.Name, SHA256: strings.ToLower(cl.TokenSHA256), Spaces: all})
+	}
+	for _, u := range c.Users {
+		for _, k := range u.Keys {
+			exp, _ := ParseExpires(k.Expires)
+			sp := append([]string(nil), k.Spaces...)
+			sort.Strings(sp)
+			out = append(out, KeySpec{User: u.Name, Key: k.Name, SHA256: strings.ToLower(k.SHA256), Spaces: sp, Expires: exp, Disabled: u.Disabled})
+		}
+	}
+	return out
 }
 
 // CallerHashes returns name -> token hash.

@@ -221,6 +221,15 @@ func parseStatus(out []byte) []StatusEntry {
 	return entries
 }
 
+type keyCtx struct{}
+
+// WithKey returns a context whose commits use "<key>@obs-srv.local" as the
+// author email (the author name stays the one passed to Commit). Without it
+// the email local part is derived from the author name.
+func WithKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, keyCtx{}, key)
+}
+
 // Commit stages exactly the given paths (additions, modifications and
 // deletions) and commits them with the given author name and message.
 // The author email is "<name>@obs-srv.local". Returns the new commit hash,
@@ -321,9 +330,13 @@ func mutating(ctx context.Context) (context.Context, context.CancelFunc, error) 
 // its own schedule instead.
 func (g *Git) commitPaths(ctx context.Context, spec []byte, author, message string) error {
 	name := sanitizeName(author)
+	local := sanitizeEmailLocal(author)
+	if key, _ := ctx.Value(keyCtx{}).(string); key != "" {
+		local = sanitizeEmailLocal(key)
+	}
 	env := []string{
-		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
-		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + sanitizeEmailLocal(author) + "@obs-srv.local",
+		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + local + "@obs-srv.local",
+		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + local + "@obs-srv.local",
 		"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
@@ -398,8 +411,19 @@ func (g *Git) ShowHead(ctx context.Context, path string) (content []byte, ok boo
 type LogEntry struct {
 	Hash    string
 	Author  string
+	Email   string // author email; the local part is the key name
 	Time    time.Time
 	Subject string
+}
+
+// KeyOf returns the key name recorded in an author email ("<key>@obs-srv.local"),
+// or "" for any other address.
+func KeyOf(email string) string {
+	local, ok := strings.CutSuffix(email, "@obs-srv.local")
+	if !ok {
+		return ""
+	}
+	return local
 }
 
 // Log returns commits since `since`, optionally filtered by exact author name.
@@ -411,7 +435,7 @@ func (g *Git) Log(ctx context.Context, since time.Time, author string) ([]LogEnt
 	if head == "" {
 		return nil, nil
 	}
-	args := []string{"log", "--since=" + since.Format(time.RFC3339), "--format=%H%x1f%an%x1f%aI%x1f%s"}
+	args := []string{"log", "--since=" + since.Format(time.RFC3339), "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%ae"}
 	if author != "" {
 		args = append(args, "--extended-regexp", "--author=^"+regexp.QuoteMeta(author)+" <")
 	}
@@ -424,15 +448,15 @@ func (g *Git) Log(ctx context.Context, since time.Time, author string) ([]LogEnt
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\x1f", 4)
-		if len(parts) != 4 {
+		parts := strings.SplitN(line, "\x1f", 5)
+		if len(parts) != 5 {
 			continue
 		}
 		t, err := time.Parse(time.RFC3339, parts[2])
 		if err != nil {
 			return nil, fmt.Errorf("git log: bad date %q: %w", parts[2], err)
 		}
-		entries = append(entries, LogEntry{Hash: parts[0], Author: parts[1], Time: t, Subject: parts[3]})
+		entries = append(entries, LogEntry{Hash: parts[0], Author: parts[1], Email: parts[4], Time: t, Subject: parts[3]})
 	}
 	return entries, nil
 }

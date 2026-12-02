@@ -93,6 +93,13 @@ func (c *clock) Advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
+// testAuth adapts a Registry to the server's Authenticator.
+type testAuth struct{ r *auth.Registry }
+
+func (a testAuth) Authenticate(token string) (auth.Principal, error) {
+	return a.r.Verify(token, time.Now())
+}
+
 type harness struct {
 	h   http.Handler
 	svc *fakeSvc
@@ -104,9 +111,9 @@ func newHarness(t *testing.T, mutate func(*Options)) *harness {
 	svc := &fakeSvc{}
 	clk := &clock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	opts := Options{
-		Verifier: auth.NewVerifier(map[string]string{"alice": auth.HashToken(testToken)}),
-		Logger:   slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		Now:      clk.Now,
+		Auth:   testAuth{auth.NewRegistry([]auth.Entry{{User: "alice", Key: "alice", SHA256: auth.HashToken(testToken), Spaces: []string{"default"}}})},
+		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Now:    clk.Now,
 		MCP: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c, _ := auth.FromContext(r.Context())
 			_, _ = io.WriteString(w, "mcp:"+c.Name+":"+r.Method)
@@ -479,8 +486,8 @@ func TestMetricsExposeRequestCounters(t *testing.T) {
 	}
 	body := w.Body.String()
 	for _, want := range []string{
-		`obs_srv_requests_total{caller="alice",code="200",op="search"} 1`,
-		`obs_srv_requests_total{caller="-",code="401",op="search"} 1`,
+		`obs_srv_requests_total{caller="alice",code="200",op="search",space="-"} 1`,
+		`obs_srv_requests_total{caller="-",code="401",op="search",space="-"} 1`,
 		`obs_srv_request_duration_seconds_bucket{op="search"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -494,7 +501,7 @@ func TestAccessLogHasNoSecrets(t *testing.T) {
 	h := newHarness(t, func(o *Options) { o.Logger = slog.New(slog.NewJSONHandler(&buf, nil)) })
 	h.do("POST", api.PathSearch, `{"query":"super-secret-body"}`, withToken(testToken), withHeader("X-Request-Id", "req-1"))
 	line := buf.String()
-	for _, want := range []string{`"id":"req-1"`, `"caller":"alice"`, `"op":"search"`, `"status":200`, `"duration_ms"`} {
+	for _, want := range []string{`"id":"req-1"`, `"user":"alice"`, `"op":"search"`, `"status":200`, `"duration_ms"`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line lacks %s: %s", want, line)
 		}

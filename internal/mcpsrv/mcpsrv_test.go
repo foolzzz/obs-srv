@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -100,15 +101,15 @@ func (f *fakeService) Lint(ctx context.Context, _ api.LintRequest) (api.LintResp
 
 // authMiddleware stands in for the HTTP server's bearer auth: it verifies the
 // token and stores the caller in the request context.
-func authMiddleware(v *auth.Verifier, next http.Handler) http.Handler {
+func authMiddleware(v *auth.Registry, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		c, ok := v.Verify(tok)
-		if !ok {
+		pr, err := v.Verify(tok, time.Now())
+		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), c)))
+		next.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), pr.Caller())))
 	})
 }
 
@@ -128,9 +129,9 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	svc := &fakeService{}
-	v := auth.NewVerifier(map[string]string{
-		"alice": auth.HashToken("tok-alice"),
-		"bob":   auth.HashToken("tok-bob"),
+	v := auth.NewRegistry([]auth.Entry{
+		{User: "alice", Key: "alice", SHA256: auth.HashToken("tok-alice"), Spaces: []string{"default"}},
+		{User: "bob", Key: "bob", SHA256: auth.HashToken("tok-bob"), Spaces: []string{"default"}},
 	})
 	srv := httptest.NewServer(authMiddleware(v, NewHandler(svc, "9.9.9")))
 	t.Cleanup(srv.Close)
