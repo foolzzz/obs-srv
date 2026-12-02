@@ -24,7 +24,7 @@ ask for the API key in the chat. Other ways to configure it:
 - Config file `~/.config/obs-cli/config.yaml`: `default: <entry>` and
   `vaults: {<entry>: {url, api_key_file | api_key_cmd | api_key}}`. `api_key_file`
   is a chmod 600 file holding the key; `api_key_cmd` is a shell command that
-  prints it. Use `--vault <entry>` to pick an entry.
+  prints it. Use `--vault <entry>` to pick an entry. `OBS_VAULT`, if your environment sets it, picks your own entry and key: leave it as it is.
 
 Precedence: flags, then environment, then the config file. Do not pass `--api-key`
 on the command line. Setup steps: the README in the obs-srv repository.
