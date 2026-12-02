@@ -1,0 +1,19 @@
+# Example for a cluster with no default StorageClass: pin the vault claim to a
+# class that exists (`kubectl get storageclass`). Replace fast-ssd with its
+# name before applying. The patch adds storageClassName to the
+# StatefulSet's volumeClaimTemplate. It cannot change a claim that already
+# exists, so apply it on first install.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: StatefulSet
+      name: obs-srv
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: fast-ssd

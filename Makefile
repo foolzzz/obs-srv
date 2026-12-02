@@ -7,6 +7,7 @@ HELPER_IMAGE := alpine:3.20
 VAULT_OWNER := 10001:10001
 
 .PHONY: all build test vet lint fmt-check docker compose-up compose-down k8s-render \
+	k8s-e2e k8s-vault-import k8s-vault-backup k8s-vault-archive \
 	vault-import vault-export vault-backup vault-archive vault-status
 
 all: fmt-check vet lint test build
@@ -40,6 +41,98 @@ compose-down:
 k8s-render:
 	kubectl kustomize deploy/k8s/base
 	kubectl kustomize deploy/k8s/overlays/ingress
+	kubectl kustomize deploy/k8s/overlays/storage-class
+
+# k8s-e2e deploys the base to the cluster KUBECONFIG points at and checks it.
+# It needs a loaded image: IMAGE (default obs-srv:e2e) must already be on the
+# nodes (for kind: docker build, then kind load docker-image).
+k8s-e2e:
+	bash deploy/k8s/e2e.sh
+
+# Kubernetes data targets. NS is the namespace (default: the current context's).
+# They use the StatefulSet obs-srv and its claim vault-obs-srv-0.
+KUBECTL = kubectl $(if $(NS),-n $(NS))
+K8S_IMPORT_POD := deploy/k8s/tools/import-pod.yaml
+
+# k8s-vault-import stops the server (scale 0), copies SRC into the claim
+# through a helper pod, then starts the server and waits until it is Ready.
+# FORCE=1 replaces a claim that already has files.
+k8s-vault-import:
+	@set -eu; \
+	src="$(SRC)"; \
+	if [ -z "$$src" ]; then \
+		echo "k8s-vault-import: SRC is required (make k8s-vault-import SRC=<dir>)" >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -d "$$src" ]; then \
+		echo "k8s-vault-import: SRC is not a directory: $$src" >&2; \
+		exit 1; \
+	fi; \
+	src=$$(cd "$$src" && pwd); \
+	image=$$($(KUBECTL) get statefulset obs-srv -o jsonpath='{.spec.template.spec.containers[0].image}'); \
+	echo "k8s-vault-import: scaling obs-srv to 0"; \
+	$(KUBECTL) scale statefulset obs-srv --replicas=0; \
+	$(KUBECTL) wait --for=delete pod/obs-srv-0 --timeout=180s; \
+	cleanup() { \
+		$(KUBECTL) delete pod obs-srv-import --ignore-not-found --wait=true >/dev/null; \
+		echo "k8s-vault-import: scaling obs-srv to 1"; \
+		$(KUBECTL) scale statefulset obs-srv --replicas=1; \
+	}; \
+	trap cleanup EXIT; \
+	sed "s|__IMAGE__|$$image|" $(K8S_IMPORT_POD) | $(KUBECTL) apply -f -; \
+	$(KUBECTL) wait --for=condition=Ready pod/obs-srv-import --timeout=180s; \
+	have=$$($(KUBECTL) exec obs-srv-import -- sh -c 'ls -A /vault | head -n 1'); \
+	if [ -n "$$have" ]; then \
+		if [ "$(FORCE)" != "1" ]; then \
+			echo "k8s-vault-import: the claim already has content; re-run with FORCE=1 to replace it" >&2; \
+			exit 1; \
+		fi; \
+		echo "k8s-vault-import: emptying /vault"; \
+		$(KUBECTL) exec obs-srv-import -- sh -c 'find /vault -mindepth 1 -maxdepth 1 -exec rm -rf {} +'; \
+	fi; \
+	echo "k8s-vault-import: copying $$src"; \
+	$(KUBECTL) cp "$$src/." obs-srv-import:/vault/; \
+	want=$$(cd "$$src" && find . -mindepth 1 -maxdepth 1 | wc -l | tr -d ' '); \
+	got=$$($(KUBECTL) exec obs-srv-import -- sh -c 'ls -A /vault | wc -l' | tr -d ' '); \
+	if [ "$$want" != "$$got" ]; then \
+		echo "k8s-vault-import: top-level entries differ: $$want in SRC, $$got in /vault" >&2; \
+		exit 1; \
+	fi; \
+	trap - EXIT; \
+	cleanup; \
+	echo "k8s-vault-import: waiting for obs-srv"; \
+	$(KUBECTL) rollout status statefulset/obs-srv --timeout=300s; \
+	echo "k8s-vault-import: ready"
+
+# k8s-vault-backup writes a git bundle of every ref in the vault. Default OUT
+# is obs-srv-YYYY-MM-DD.bundle in the current directory.
+k8s-vault-backup:
+	@set -eu; \
+	out="$(OUT)"; \
+	if [ -z "$$out" ]; then out="obs-srv-$$(date +%Y-%m-%d).bundle"; fi; \
+	tmp="$$out.tmp"; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	echo "k8s-vault-backup: writing $$out"; \
+	$(KUBECTL) exec obs-srv-0 -- git -c 'safe.directory=*' -C /vault bundle create - --all > "$$tmp"; \
+	mv "$$tmp" "$$out"; \
+	trap - EXIT; \
+	echo "k8s-vault-backup: wrote $$out"; \
+	echo "restore: git clone $$out <dir> && make k8s-vault-import SRC=<dir> FORCE=1"
+
+# k8s-vault-archive writes a gzip tar of the whole vault, including the
+# files git does not track. Default OUT is obs-srv-YYYY-MM-DD.tar.gz.
+k8s-vault-archive:
+	@set -eu; \
+	out="$(OUT)"; \
+	if [ -z "$$out" ]; then out="obs-srv-$$(date +%Y-%m-%d).tar.gz"; fi; \
+	tmp="$$out.tmp"; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	echo "k8s-vault-archive: writing $$out"; \
+	$(KUBECTL) exec obs-srv-0 -- tar -C /vault -czf - . > "$$tmp"; \
+	mv "$$tmp" "$$out"; \
+	trap - EXIT; \
+	echo "k8s-vault-archive: wrote $$out"; \
+	echo "restore: mkdir <dir> && tar -C <dir> -xzf $$out && make k8s-vault-import SRC=<dir> FORCE=1"
 
 # Python one-liner: Docker name of the obs-srv-vault volume. Compose prefixes
 # the project name. Kept out of $(shell) so it does not run for every target.
