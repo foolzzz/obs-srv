@@ -473,3 +473,20 @@ func TestImportDirectoryEntryAfterItsContents(t *testing.T) {
 		t.Fatalf("a directory entry after its contents is refused: %v", err)
 	}
 }
+
+// N6: a root entry ("./") is skipped; if it carries data, that data is
+// decompressed and thrown away without counting toward OBS_IMPORT_MAX_BYTES.
+func TestImportRootEntryDataIsCapped(t *testing.T) {
+	e := startAdmin(t) // byte cap 1 MiB
+	e.freshSpace(t, "fresh")
+	big := strings.Repeat("\x00", 4<<20)
+	_, err := e.importTar(t, "fresh", false, makeTarGz(t,
+		tarFile{name: ".", body: big}, // a regular-file header named "." (cleans to the root, so it is skipped)
+		tarFile{name: "ok.md", body: noteBody},
+	))
+	if err == nil {
+		t.Fatal("4 MiB of data in a root entry passed a 1 MiB byte cap (it is skipped uncounted)")
+	}
+	wantCode(t, err, api.CodeBadRequest)
+	t.Logf("refused: %v", err)
+}
