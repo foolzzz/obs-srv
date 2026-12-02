@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -106,16 +106,16 @@ func TestApplyMoveSelfLinkRewrittenInNewLocation(t *testing.T) {
 	}
 }
 
-func TestApplyMoveSkipsDenyZoneAndAliasLinks(t *testing.T) {
-	zones := append(zone.Default(), zone.Zone{Name: "archive", Prefix: "archive/", Git: true, Write: zone.WriteDeny})
-	e := newEnvZones(t, map[string]string{
+func TestApplyMoveSkipsDenySpaceAndAliasLinks(t *testing.T) {
+	spaces := append(space.Default(), space.Space{Name: "archive", Prefix: "archive/", Git: true, Write: space.WriteDeny})
+	e := newEnvSpaces(t, map[string]string{
 		"codex-mem/old.md":     "o\n",
 		"archive/frozen.md":    "[[old]]\n",
 		"codex-mem/alias.md":   "[[nickname]] [[old]]\n",
 		"codex-mem/plain.md":   "[[old]]\n",
 		"codex-mem/ghost.md":   "[[ghost]]\n",
 		"codex-mem/ambig/x.md": "[[old]]\n",
-	}, zones)
+	}, spaces)
 	e.snap = e.buildSnap()
 	// Mark the first link of alias.md as resolved through an alias.
 	for i, l := range e.snap.In["codex-mem/old.md"] {
@@ -131,7 +131,7 @@ func TestApplyMoveSkipsDenyZoneAndAliasLinks(t *testing.T) {
 	})
 	r := e.mustApply("bob", "rename", mvOp(e, "codex-mem/old.md", "codex-mem/new.md"))
 	if e.read("archive/frozen.md") != "[[old]]\n" {
-		t.Fatal("deny zone file was rewritten")
+		t.Fatal("deny space file was rewritten")
 	}
 	if got := e.read("codex-mem/alias.md"); got != "[[nickname]] [[new]]\n" {
 		t.Fatalf("alias.md = %q", got)
@@ -141,7 +141,7 @@ func TestApplyMoveSkipsDenyZoneAndAliasLinks(t *testing.T) {
 	}
 	for _, p := range r.Rewritten {
 		if strings.HasPrefix(p, "archive/") {
-			t.Fatalf("rewritten includes deny zone: %v", r.Rewritten)
+			t.Fatalf("rewritten includes deny space: %v", r.Rewritten)
 		}
 	}
 }
@@ -189,7 +189,7 @@ func TestApplyMoveFailures(t *testing.T) {
 	}
 }
 
-func TestApplyMoveCreatesParentDirectoriesAndMovesAcrossZones(t *testing.T) {
+func TestApplyMoveCreatesParentDirectoriesAndMovesAcrossSpaces(t *testing.T) {
 	e := newEnv(t, map[string]string{"inbox/clip.md": "clip\n", "codex-mem/ref.md": "[[clip]]\n"})
 	e.snap = e.buildSnap()
 	r := e.mustApply("bob", "promote clip", mvOp(e, "inbox/clip.md", "codex-mem/clips/2026/clip.md"))
@@ -243,7 +243,7 @@ func TestApplyMoveRewritesLinksUsingRealIndex(t *testing.T) {
 		"codex-mem/ref.md":        "---\ntitle: x\n---\n[[old|alias]] and ![[old#Water]]\n\n| a |\n|---|\n| [[old\\|cell]] |\n\n```\n[[old]]\n```\n",
 		"codex-mem/other/old.md":  "different note, ambiguous name\n",
 	})
-	ix := index.New(e.root, e.zones)
+	ix := index.New(e.root, e.spaces)
 	if err := ix.Rebuild(context.Background()); err != nil {
 		t.Fatal(err)
 	}

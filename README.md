@@ -1,6 +1,6 @@
 # obs-srv
 
-obs-srv is a headless HTTP service for an Obsidian-compatible Markdown vault. It serves the vault over a JSON REST API and a streamable HTTP MCP endpoint, and ships the `obs-cli` client. Notes stay files in a git repository: the service indexes them, enforces zone write rules, and records API writes and settled out-of-band edits as commits.
+obs-srv is a headless HTTP service for an Obsidian-compatible Markdown vault. It serves the vault over a JSON REST API and a streamable HTTP MCP endpoint, and ships the `obs-cli` client. Notes stay files in a git repository: the service indexes them, enforces space write rules, and records API writes and settled out-of-band edits as commits.
 
 This README takes you from a clean machine to an AI agent that reads and writes the vault. For what obs-srv does differently from Obsidian itself, see [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian).
 
@@ -47,7 +47,7 @@ OBS_API_KEY=$(printf '%s\n' "$out" | awk '/^token:/ {print $2}')
 SHA=$(printf '%s\n' "$out" | awk '/^sha256:/ {print $2}')
 mkdir -p deploy/compose/config
 cat > deploy/compose/config/config.yaml <<EOF
-spaces:
+vaults:
   - name: default
     description: General knowledge and memory
 callers:
@@ -57,7 +57,7 @@ EOF
 echo "$OBS_API_KEY"
 ```
 
-The last line prints your first API key (43 characters). Save it now: it cannot be recovered from the hash, and it is the key `obs-cli login` asks for in step 5. The space `default` lives in the volume at `/vault/default`; a legacy `callers` entry is bound to that space only. See [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including zones. Later keys and spaces are managed with `obs-cli admin` (next steps), not by editing this file.
+The last line prints your first API key (43 characters). Save it now: it cannot be recovered from the hash, and it is the key `obs-cli login` asks for in step 5. The vault `default` lives in the volume at `/vault/default`; a legacy `callers` entry is bound to that vault only. See [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including spaces. Later keys and vaults are managed with `obs-cli admin` (next steps), not by editing this file.
 
 ### 3. Start the service
 
@@ -75,24 +75,24 @@ Stop the service with `docker compose -f deploy/compose/docker-compose.yaml down
 
 ### 4. Create an admin key and import your notes
 
-An admin key opens only the admin interface (spaces, users, API keys, import, backups); it cannot read a note. It is created where the config file is, inside the container:
+An admin key opens only the admin interface (vaults, users, API keys, import, backups); it cannot read a note. It is created where the config file is, inside the container:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me
 obs-cli admin login            # paste the key (typed without echo); it is checked, then saved
 ```
 
-Then bring in an existing vault (a directory of Markdown files, with or without `.git`; hidden directories are included) and add more spaces and keys if you want them:
+Then bring in an existing vault (a directory of Markdown files, with or without `.git`; hidden directories are included) and add more vaults and keys if you want them:
 
 ```bash
-obs-cli admin import --space default ~/my-vault
-obs-cli admin space add recipes --description "Recipes and menus"
+obs-cli admin import --vault default ~/my-vault
+obs-cli admin vault add recipes --description "Recipes and menus"
 obs-cli admin user add alice
-obs-cli admin key add --user alice --name laptop --space default --space recipes   # prints the key once
-obs-cli admin space list                                                           # size, notes, head commit, readiness
+obs-cli admin key add --user alice --name laptop --vault default --vault recipes   # prints the key once
+obs-cli admin vault list                                                           # size, notes, head commit, readiness
 ```
 
-A space must be empty to import into it; `--force` replaces one that has content and keeps the old content in a directory next to it on the server (the command says where). To try the service with sample notes, import the `testdata/vault` directory of a clone of this repository. More on the admin commands, backups and the security model: [Administration](#administration).
+A vault must be empty to import into it; `--force` replaces one that has content and keeps the old content in a directory next to it on the server (the command says where). To try the service with sample notes, import the `testdata/vault` directory of a clone of this repository. More on the admin commands, backups and the security model: [Administration](#administration).
 
 ### 5. Point obs-cli at the service
 
@@ -102,7 +102,7 @@ Run the login command. It asks for the URL and the API key (typed without echo),
 obs-cli login
 ```
 
-It saves the key to `~/.config/obs-cli/<vault>.key` (mode 0600) and an entry to `~/.config/obs-cli/config.yaml`. Options: `--vault NAME` (entry name, default `default`), `--url URL`, and `--api-key-stdin` to read the key from stdin without any prompt (for scripts: `printf '%s' "$OBS_API_KEY" | obs-cli login --url http://127.0.0.1:8080 --api-key-stdin`). The key is never accepted as an argument and never printed. `obs-cli logout [--vault NAME]` removes an entry and its key file. A command run in a terminal with nothing configured offers to start `login` for you; agents and scripts get an error instead and never a prompt.
+It saves the key to `~/.config/obs-cli/<profile>.key` (mode 0600) and an entry to `~/.config/obs-cli/config.yaml`. Options: `--profile NAME` (entry name, default `default`), `--url URL`, and `--api-key-stdin` to read the key from stdin without any prompt (for scripts: `printf '%s' "$OBS_API_KEY" | obs-cli login --url http://127.0.0.1:8080 --api-key-stdin`). The key is never accepted as an argument and never printed. `obs-cli logout [--profile NAME]` removes an entry and its key file. A command run in a terminal with nothing configured offers to start `login` for you; agents and scripts get an error instead and never a prompt.
 
 Or, with environment variables (`OBS_API_KEY` is the key printed by `gen-token` or by `admin key add`, never the sha256):
 
@@ -114,9 +114,9 @@ export OBS_API_KEY='<the key>'
 Or write the config file yourself, `~/.config/obs-cli/config.yaml` (or `$XDG_CONFIG_HOME/obs-cli/config.yaml`):
 
 ```yaml
-default: local            # entry used when --vault is not given
-vaults:
-  local:                  # pick another entry with: obs-cli --vault NAME ...
+default: local            # entry used when --profile is not given
+profiles:
+  local:                  # pick another entry with: obs-cli --profile NAME ...
     url: http://127.0.0.1:8080
     api_key_file: ~/.config/obs-cli/local.key     # file with the API key, chmod 600
   # api_key_cmd runs through `sh -c` and prints the key, for example a macOS keychain item:
@@ -125,7 +125,7 @@ vaults:
   #   api_key_cmd: security find-generic-password -s obs-srv -w
 ```
 
-Each entry takes `url` plus one of `api_key` (plain text, discouraged), `api_key_file`, or `api_key_cmd`. Precedence: command-line flags, then `OBS_URL`/`OBS_API_KEY`, then the config file. `--vault NAME` selects a config entry and wins over the environment. Avoid `--api-key` (it shows in process lists).
+Each entry takes `url` plus one of `api_key` (plain text, discouraged), `api_key_file`, or `api_key_cmd`. Precedence: command-line flags, then `OBS_URL`/`OBS_API_KEY`, then the config file. `--profile NAME` selects a config entry and wins over the environment. Avoid `--api-key` (it shows in process lists).
 
 Renamed settings: this client used to call the key a token. `OBS_TOKEN`, `--token` and the entry keys `token`, `token_file` and `token_cmd` still work; `OBS_API_KEY` wins when both environment variables are set, and an entry that mixes old and new key names is rejected.
 
@@ -214,40 +214,40 @@ Any other MCP client needs only the URL and that header. The tools:
 | `obs_templates`, `obs_template_read` | List templates, read one with variables resolved |
 | `obs_daily` | Daily note path for a date and its template |
 | `obs_bases`, `obs_base_views`, `obs_base_query` | List `.base` files and their views, evaluate a view |
-| `obs_whoami` | The key's user, name, expiry and the spaces it can use, with their descriptions |
+| `obs_whoami` | The key's user, name, expiry and the vaults it can use, with their descriptions |
 
 ### One API key per agent
 
-Give every agent its own key. Commits then name the agent's user and key, each key is bound only to the spaces that agent needs, and one key can be revoked without touching the others.
+Give every agent its own key. Commits then name the agent's user and key, each key is bound only to the vaults that agent needs, and one key can be revoked without touching the others.
 
 1. Create a key per agent (each command prints its key once; see [Administration](#administration) for the admin key):
 
    ```bash
    obs-cli admin user add me
-   obs-cli admin key add --user me --name claude-code --space default
-   obs-cli admin key add --user me --name codex --space default
+   obs-cli admin key add --user me --name claude-code --vault default
+   obs-cli admin key add --user me --name codex --vault default
    ```
 
 2. Store each key under its own obs-cli entry; paste the matching key at the prompt:
 
    ```bash
-   obs-cli login --vault claude-code --url http://127.0.0.1:8080
-   obs-cli login --vault codex --url http://127.0.0.1:8080
+   obs-cli login --profile claude-code --url http://127.0.0.1:8080
+   obs-cli login --profile codex --url http://127.0.0.1:8080
    ```
 
-3. Tell each agent which entry to use with `OBS_VAULT`, set in the environment the agent gives its shell commands. The key stays in its file and never appears in the agent's configuration:
+3. Tell each agent which entry to use with `OBS_PROFILE`, set in the environment the agent gives its shell commands. The key stays in its file and never appears in the agent's configuration:
 
    | Agent | Setting |
    | --- | --- |
-   | Claude Code | `~/.claude/settings.json`: `"env": {"OBS_VAULT": "claude-code"}` |
-   | Codex | `~/.codex/config.toml`: `[shell_environment_policy]` with `set = { OBS_VAULT = "codex" }` |
+   | Claude Code | `~/.claude/settings.json`: `"env": {"OBS_PROFILE": "claude-code"}` |
+   | Codex | `~/.codex/config.toml`: `[shell_environment_policy]` with `set = { OBS_PROFILE = "codex" }` |
    | Other agents | Whatever sets environment variables for the agent's commands |
 
-   `obs-cli whoami` run by the agent shows which key it uses. `--vault` on the command line still wins over `OBS_VAULT`, and `OBS_VAULT` wins over `OBS_URL`/`OBS_API_KEY`.
+   `obs-cli whoami` run by the agent shows which key it uses. `--profile` on the command line still wins over `OBS_PROFILE`, and `OBS_PROFILE` wins over `OBS_URL`/`OBS_API_KEY`.
 
 4. For MCP, put each agent's own key in its MCP entry: `--header "Authorization: Bearer <key>"` for Claude Code, and for Codex `--bearer-token-env-var` naming a variable that holds that agent's key.
 
-Agents that run as the same operating-system user can read each other's key files. Separate keys give attribution, per-agent spaces and independent revocation; they do not isolate agents that share an account.
+Agents that run as the same operating-system user can read each other's key files. Separate keys give attribution, per-agent vaults and independent revocation; they do not isolate agents that share an account.
 
 ## Using obs-cli
 
@@ -274,9 +274,9 @@ Exit codes: `0` ok, `1` other error, `2` usage or missing configuration, `3` con
 
 ## Administration
 
-Spaces, users and API keys are managed through the admin interface instead of by editing the config file. It is a second HTTP listener (`OBS_ADMIN_LISTEN`, off in the binary) on port 6066. The compose file publishes it on the host's loopback address only, `127.0.0.1:6066` (`OBS_ADMIN_PORT` changes the host port), so a plain `obs-cli admin ...` on your machine reaches it. On Kubernetes it listens on the pod's loopback and you reach it with `kubectl port-forward pod/obs-srv-0 6066`.
+Vaults, users and API keys are managed through the admin interface instead of by editing the config file. It is a second HTTP listener (`OBS_ADMIN_LISTEN`, off in the binary) on port 6066. The compose file publishes it on the host's loopback address only, `127.0.0.1:6066` (`OBS_ADMIN_PORT` changes the host port), so a plain `obs-cli admin ...` on your machine reaches it. On Kubernetes it listens on the pod's loopback and you reach it with `kubectl port-forward pod/obs-srv-0 6066`.
 
-Two kinds of credential open only this interface (neither can read notes through the main API, and an API key cannot open it; but `obs-cli admin backup` and `archive` hand an admin every space's full content, and each such read is audited): an **admin account** (a name and a password, for people at a terminal) and an **admin key** (for automation). A fresh server has the account `admin` with a random initial password that you read from a file, and the first login forces a new password. The admin interface cannot create or read credentials, apart from the login and password-change calls below.
+Two kinds of credential open only this interface (neither can read notes through the main API, and an API key cannot open it; but `obs-cli admin backup` and `archive` hand an admin every vault's full content, and each such read is audited): an **admin account** (a name and a password, for people at a terminal) and an **admin key** (for automation). A fresh server has the account `admin` with a random initial password that you read from a file, and the first login forces a new password. The admin interface cannot create or read credentials, apart from the login and password-change calls below.
 
 **First login (initial account).** When the config is fresh (the admin interface is enabled, and there is no admin key, no admin account, and neither an `admins` nor an `admin_accounts` key in the file), the server creates the account `admin` at startup with a random 32-character initial password (`must_change_password: true`; only the bcrypt hash goes into the config, with the history commit `admin.account.default admin` by `local`). The plaintext is written once to the file `initial-admin-password` next to the config file (mode 0600, written atomically, never committed to the history, never logged: the log line names the path only). Read it with `docker compose -f deploy/compose/docker-compose.yaml exec obs-srv cat /etc/obs-srv/initial-admin-password` (on Kubernetes `kubectl exec obs-srv-0 -- cat /vault/.obs-srv/initial-admin-password`; with `obs-srv` run on the host, the file sits next to the config file), then:
 
@@ -316,17 +316,17 @@ printf '%s' "$KEY" | obs-cli admin login --url http://127.0.0.1:6066 --api-key-s
 
 ```bash
 obs-cli admin user add bot
-obs-cli admin key add --user bot --name main --space default     # prints the API key once
+obs-cli admin key add --user bot --name main --vault default     # prints the API key once
 obs-cli admin key list                                           # never shows keys or hashes
 obs-cli admin key revoke --user bot --name main                  # the key stops working at once
 obs-cli admin audit                                              # who changed what, when, from where
 ```
 
-The commands are `login`, `logout`, `passwd`, `whoami`, `space add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list`, `audit`, `import`, `backup` and `archive` (`obs-cli admin help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. `space list` shows, per space, whether it is ready, its notes, its size on disk and its newest commit. Removing a space stops serving it and leaves its data on disk. A config without a `spaces:` list serves one vault and cannot gain spaces until you list them in the file ([config keys](#configuration)). Legacy `callers` stay bound to the space named `default` only; a new space is never granted to them, and a config with `callers` needs a space named `default`.
+The commands are `login`, `logout`, `passwd`, `whoami`, `vault add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list`, `audit`, `import`, `backup` and `archive` (`obs-cli admin help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. `vault list` shows, per vault, whether it is ready, its notes, its size on disk and its newest commit. Removing a vault stops serving it and leaves its data on disk. A config without a `vaults:` list serves one vault and cannot gain vaults until you list them in the file ([config keys](#configuration)). Legacy `callers` stay bound to the vault named `default` only; a new vault is never granted to them, and a config with `callers` needs a vault named `default`.
 
-**Backups.** `obs-cli admin backup --space default` downloads a git bundle of every ref of that space (`obs-srv-default-YYYY-MM-DD.bundle` in the current directory, or `-o FILE`), and `obs-cli admin archive --space default` a tar.gz of its directory, including the files git does not track (`inbox/`, `generated/`). Both are consistent: the server takes the space's write lock, writes the snapshot to a temporary file, releases the lock and then sends the file, so a slow download never blocks writers. Together they are a complete backup; copy them off the machine. Each successful call is logged, counted (`obs_admin_requests_total{op="backup"}`, `op="archive"`) and audited: it adds an empty commit `space.backup <space>` or `space.archive <space>` to the config history (author the admin key, with the source address), so it shows in `obs-cli admin audit`; if that record cannot be written the call fails before any data is sent. An admin credential can read every space through these two calls, so treat it like the keys it can create. At most two backups or archives run per space at once (a third gets 429), and a download that stalls for 30 seconds is dropped.
+**Backups.** `obs-cli admin backup --vault default` downloads a git bundle of every ref of that vault (`obs-srv-default-YYYY-MM-DD.bundle` in the current directory, or `-o FILE`), and `obs-cli admin archive --vault default` a tar.gz of its directory, including the files git does not track (`inbox/`, `generated/`). Both are consistent: the server takes the vault's write lock, writes the snapshot to a temporary file, releases the lock and then sends the file, so a slow download never blocks writers. Together they are a complete backup; copy them off the machine. Each successful call is logged, counted (`obs_admin_requests_total{op="backup"}`, `op="archive"`) and audited: it adds an empty commit `vault.backup <vault>` or `vault.archive <vault>` to the config history (author the admin key, with the source address), so it shows in `obs-cli admin audit`; if that record cannot be written the call fails before any data is sent. An admin credential can read every vault through these two calls, so treat it like the keys it can create. At most two backups or archives run per vault at once (a third gets 429), and a download that stalls for 30 seconds is dropped.
 
-**Import.** `obs-cli admin import --space NAME DIR` uploads a vault directory (hidden entries and `.git` included) into a space that exists and is empty; `--force` replaces a space that has content. The upload is extracted with strict checks: regular files and directories only; no absolute paths or `..`; no links of any kind; no duplicate paths; no `.git` component anywhere but at the very top, in any spelling git might read as one (`.GIT`, `git~1`, a trailing dot, invisible characters), because a repository nested in the vault is a way to make git run a program named in its config, so `obs-cli admin import` refuses such a directory before uploading and the server refuses it again; paths at most 64 directories deep; and caps on entries (the directories the extraction creates count) and bytes (`OBS_IMPORT_MAX_FILES`, `OBS_IMPORT_MAX_BYTES`; the compressed upload is capped too), extracted into a staging directory beside the space on the same volume. One import runs at a time per server (a second gets 409), and an upload that makes no progress for a minute is dropped. A top-level `.git` keeps its history and objects but its config, hooks and alternates are dropped (they can name programs to run); only how the repository is stored (`core.repositoryformatversion`, `extensions.objectformat`, `extensions.refstorage`) is carried over, so sha256 and reftable repositories stay readable (any other repository extension, such as a partial clone, is refused with 400), and stale `*.lock` files are removed. Everything git runs for the server also has `core.fsmonitor`, submodule recursion and hooks switched off. After the swap the repository is probed (HEAD resolves, status runs) and the old space is put back if it does not work. A space is empty for `import` without `--force` only if it has no commit or only the server's own initial one: a space whose notes were all deleted still has history and counts as content. The server then stops serving that space (the others keep serving), swaps the directory in, creates the git repository and index if the upload has none, and serves it again. Any failure leaves the old space intact and serving, and a swap interrupted by a crash is repaired at the next start. With `--force` the previous content is kept as `.NAME.replaced-<time>` next to the space on the server and the command prints that path. The import needs a space directory under the vault directory, so the config must list `spaces:` (a config without them serves the vault directory itself and refuses). Imports are logged and counted (`op="import"`) and never enter the config history.
+**Import.** `obs-cli admin import --vault NAME DIR` uploads a vault directory (hidden entries and `.git` included) into a vault that exists and is empty; `--force` replaces a vault that has content. The upload is extracted with strict checks: regular files and directories only; no absolute paths or `..`; no links of any kind; no duplicate paths; no `.git` component anywhere but at the very top, in any spelling git might read as one (`.GIT`, `git~1`, a trailing dot, invisible characters), because a repository nested in the vault is a way to make git run a program named in its config, so `obs-cli admin import` refuses such a directory before uploading and the server refuses it again; paths at most 64 directories deep; and caps on entries (the directories the extraction creates count) and bytes (`OBS_IMPORT_MAX_FILES`, `OBS_IMPORT_MAX_BYTES`; the compressed upload is capped too), extracted into a staging directory beside the vault on the same volume. One import runs at a time per server (a second gets 409), and an upload that makes no progress for a minute is dropped. A top-level `.git` keeps its history and objects but its config, hooks and alternates are dropped (they can name programs to run); only how the repository is stored (`core.repositoryformatversion`, `extensions.objectformat`, `extensions.refstorage`) is carried over, so sha256 and reftable repositories stay readable (any other repository extension, such as a partial clone, is refused with 400), and stale `*.lock` files are removed. Everything git runs for the server also has `core.fsmonitor`, submodule recursion and hooks switched off. After the swap the repository is probed (HEAD resolves, status runs) and the old vault is put back if it does not work. A vault is empty for `import` without `--force` only if it has no commit or only the server's own initial one: a vault whose notes were all deleted still has history and counts as content. The server then stops serving that vault (the others keep serving), swaps the directory in, creates the git repository and index if the upload has none, and serves it again. Any failure leaves the old vault intact and serving, and a swap interrupted by a crash is repaired at the next start. With `--force` the previous content is kept as `.NAME.replaced-<time>` next to the vault on the server and the command prints that path. The import needs a vault directory under the data directory, so the config must list `vaults:` (a config without them serves the data directory itself and refuses). Imports are logged and counted (`op="import"`) and never enter the config history.
 
 The config directory (`deploy/compose/config`) is a git repository the first admin change creates: one commit per change, authored by the admin key's or account's name, with the operation, the target and the source address in the message, never a key, password, token or hash (the diffs hold the config file, so they do hold the bcrypt and SHA-256 hashes: the directory is private to its owner). `obs-cli admin audit` reads it, and `git log -p` in that directory shows the diffs; restore an older file with `git checkout`. Failed attempts are only logged and counted (`obs_admin_requests_total`, `obs_admin_auth_failures_total`). Three failed attempts from one address in a minute (a wrong key or token, or a wrong login) block that address for five minutes: a failed attempt then gets 429, while a valid admin key or session always passes, and a login is refused without looking at the password. For admin keys this limit is not a defence against guessing (they are 256-bit generated secrets); for account passwords it is. Residual risk: any local program (all of 127.0.0.0/8 and `::1` count as one address), or a web page that fires requests at the port, can trigger the block and so lock logins out for five minutes; admin keys and existing sessions keep working, as does `obs-srv admin-password reset` on the host. Failed password attempts are counted before the check, at most two bcrypt checks run at once, and a full limiter table counts as blocked for logins. The admin listener checks neither the `Host` nor the `Origin` header: where the port is reachable and the credentials are its protection.
 
@@ -347,7 +347,7 @@ kubectl exec obs-srv-0 -- obs-srv admin-key gen --name me   # optional: an admin
 | `error: unauthorized` / HTTP 401 | Wrong API key, or `OBS_API_KEY` holds the sha256 instead of the key, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block failed attempts from your address for a minute; a valid key still works |
 | 403 `host not allowed` / `origin not allowed` | Only happens when you set `allowed_hosts` or `allowed_origins`, and the request's `Host` or `Origin` is not listed. Add it (a `Host` entry may carry `:port`, which is ignored) or remove the list, then restart |
 | `address already in use` on `docker compose up` | Port 8080 is taken. Use another port: `OBS_PORT=8090 docker compose -f deploy/compose/docker-compose.yaml up -d`, and `OBS_URL=http://127.0.0.1:8090` for the client. The same for the admin port 6066: `OBS_ADMIN_PORT=6067`, and `OBS_ADMIN_URL=http://127.0.0.1:6067` |
-| `conflict: space "..." is not empty; import with force` | `obs-cli admin import` only fills an empty space. `--force` replaces the content and keeps the old content in a directory next to the space on the server (the command prints where; delete it when you no longer need it) |
+| `conflict: vault "..." is not empty; import with force` | `obs-cli admin import` only fills an empty vault. `--force` replaces the content and keeps the old content in a directory next to the vault on the server (the command prints where; delete it when you no longer need it) |
 | `OBS_VERSION` is missing | The compose file pulls `ghcr.io/foolzzz/obs-srv:$OBS_VERSION`. Set it to a release tag (`export OBS_VERSION=vX.Y.Z`), or set `OBS_IMAGE` to a full image name |
 | obs-cli exit 3 | Conflict. Re-read the file, redo the edit on the new content, retry. Never retry with the old sha |
 | obs-cli exit 2, "no API key configured" | Neither `OBS_URL`/`OBS_API_KEY` nor `~/.config/obs-cli/config.yaml` is set. Run `obs-cli login` (step 5) |
@@ -357,7 +357,7 @@ Logs: `docker compose -f deploy/compose/docker-compose.yaml logs obs-srv` (add `
 
 ## Backup
 
-`obs-cli admin backup --space NAME` downloads a git bundle of the committed history of one space, and `obs-cli admin archive --space NAME` a tar.gz of its directory including the `inbox/` and `generated/` files git does not track. Together they are a complete backup, and the archive alone also restores everything; copy them off the machine, one pair per space. The config directory is separate: back up `deploy/compose/config` (Docker) or `/vault/.obs-srv` (Kubernetes), which is a git repository of the admin history. To restore, unpack and import: `git clone FILE.bundle dir` (or `mkdir dir && tar -C dir -xzf FILE.tar.gz`) and then `obs-cli admin import --space NAME --force dir`. Details: [Deploying obs-srv](docs/deploy.md#backup-and-restore).
+`obs-cli admin backup --vault NAME` downloads a git bundle of the committed history of one vault, and `obs-cli admin archive --vault NAME` a tar.gz of its directory including the `inbox/` and `generated/` files git does not track. Together they are a complete backup, and the archive alone also restores everything; copy them off the machine, one pair per vault. The config directory is separate: back up `deploy/compose/config` (Docker) or `/vault/.obs-srv` (Kubernetes), which is a git repository of the admin history. To restore, unpack and import: `git clone FILE.bundle dir` (or `mkdir dir && tar -C dir -xzf FILE.tar.gz`) and then `obs-cli admin import --vault NAME --force dir`. Details: [Deploying obs-srv](docs/deploy.md#backup-and-restore).
 
 ## Kubernetes
 
@@ -371,11 +371,11 @@ kubectl rollout status statefulset/obs-srv
 kubectl exec obs-srv-0 -- obs-srv admin-key gen --name me      # printed once
 kubectl port-forward pod/obs-srv-0 6066                        # keep running in another terminal
 obs-cli admin login
-obs-cli admin import --space default ~/my-vault
-obs-cli admin key add --user alice --name laptop --space default
+obs-cli admin import --vault default ~/my-vault
+obs-cli admin key add --user alice --name laptop --vault default
 ```
 
-The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file. The Secret is only the seed: an init container copies it to `/vault/.obs-srv/config.yaml` the first time, and the server runs on that copy, which the admin interface edits (a Secret mount is read-only). A later change of the Secret does not touch a volume that already has a config. The base config lists one explicit space, `default`, stored in `/vault/default`, so the config directory sits next to the spaces and never inside one; the server refuses a config file inside a space. See [Administration](#administration) and, for an install that keeps its notes at the claim root, [Deploying obs-srv](docs/deploy.md#upgrading-an-existing-cluster). Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
+The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file. The Secret is only the seed: an init container copies it to `/vault/.obs-srv/config.yaml` the first time, and the server runs on that copy, which the admin interface edits (a Secret mount is read-only). A later change of the Secret does not touch a volume that already has a config. The base config lists one explicit vault, `default`, stored in `/vault/default`, so the config directory sits next to the vaults and never inside one; the server refuses a config file inside a vault. See [Administration](#administration) and, for an install that keeps its notes at the claim root, [Deploying obs-srv](docs/deploy.md#upgrading-an-existing-cluster). Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
 
 The base itself uses the image name `obs-srv:latest` with `imagePullPolicy: IfNotPresent`; the release overlay swaps in `ghcr.io/foolzzz/obs-srv`. To run your own build, load it onto the nodes under that name (`kind load docker-image obs-srv:latest`) or push it to a registry and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
 
@@ -398,13 +398,13 @@ Import and backups work the same as on Docker, through the port-forward: `obs-cl
 
 ## Configuration
 
-The process reads environment variables. Caller tokens, host checks, and zones come from the YAML file at `OBS_CONFIG`.
+The process reads environment variables. Caller tokens, host checks, and spaces come from the YAML file at `OBS_CONFIG`.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `OBS_VAULT_DIR` | Vault directory | `/vault` |
+| `OBS_DATA_DIR` | Data directory. A vault's directory defaults to `<dir>/<name>`; without a `vaults:` list the directory itself is the single vault `default`. The former name `OBS_VAULT_DIR` still works | `/vault` |
 | `OBS_LISTEN` | Listen address | `0.0.0.0:8080` |
-| `OBS_CONFIG` | YAML config path. It must be writable (the admin interface edits it) and must not lie inside a space | `/etc/obs-srv/config.yaml` |
+| `OBS_CONFIG` | YAML config path. It must be writable (the admin interface edits it) and must not lie inside a vault | `/etc/obs-srv/config.yaml` |
 | `OBS_ADMIN_ALLOW_PUBLISHED` | `true` lets `OBS_ADMIN_LISTEN` be a non-loopback address (for a container whose port is published on a host loopback address only); a startup warning is logged. Anything else keeps the loopback-only refusal | `false` |
 | `OBS_IMPORT_MAX_BYTES` | Most bytes one `obs-cli admin import` may extract | `2147483648` (2 GiB) |
 | `OBS_IMPORT_MAX_FILES` | Most entries one import may contain | `200000` |
@@ -420,7 +420,7 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 | `admin_accounts` | Admin logins, `{name, password_bcrypt, must_change_password}`. On a fresh config (no `admins` and no `admin_accounts` key) the server creates `admin` with a random initial password written to `initial-admin-password` next to the config file (must change; the file is deleted when the password changes). Removing the last credential by hand: leave `admin_accounts: []` / `admins: []` in the file, or the next start creates the initial account again (`obs-srv admin-key revoke` leaves `admins: []` itself); `obs-cli admin passwd` and `obs-srv admin-password reset` change them. Never write them by hand |
 | `allowed_hosts` | Optional hardening. `Host` header allow-list; each entry is a host or `host:port`. Absent or empty: any `Host` is accepted. Every data endpoint needs an API key, and the unauthenticated endpoints (`/healthz`, `/readyz`) reveal nothing |
 | `allowed_origins` | Optional hardening. `Origin` header allow-list. Absent or empty: any `Origin` is accepted. When set, a request that sends any other `Origin` is rejected |
-| `zones` | Optional zone rules: path prefix, write policy, whether the zone is in the default search. Omit to use the built-in zones |
+| `spaces` | Optional space rules: path prefix, write policy, whether the space is in the default search. Omit to use the built-in spaces |
 | `max_read_bytes` | Cap on a single read response. Default 262144 (256 KiB) |
 | `external_author` | Git author for commits of out-of-band edits. Default `external` |
 
@@ -437,9 +437,9 @@ Compose interpolates these. Only `OBS_READONLY` is passed into the process (the 
 | `OBS_VERSION` | Release tag of the image `ghcr.io/foolzzz/obs-srv` that compose pulls (required unless `OBS_IMAGE` is set) | none |
 | `OBS_IMAGE` | A full image name; overrides `OBS_VERSION` | `ghcr.io/foolzzz/obs-srv:$OBS_VERSION` |
 
-`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `off`; compose sets `127.0.0.1:9464` inside the container, the StatefulSet `0.0.0.0:9464`), not on the API port. `/readyz` answers 503 without naming the space that is not ready; the reason is in the log.
+`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `off`; compose sets `127.0.0.1:9464` inside the container, the StatefulSet `0.0.0.0:9464`), not on the API port. `/readyz` answers 503 without naming the vault that is not ready; the reason is in the log.
 
-The image runs `git config --system --add safe.directory /vault` so git accepts `/vault` when its owner is not the process uid. The named volume is chowned to uid 10001, which is the process uid. If you change `OBS_VAULT_DIR`, mark the new path safe as well.
+The image runs `git config --system --add safe.directory /vault` so git accepts `/vault` when its owner is not the process uid. The named volume is chowned to uid 10001, which is the process uid. If you change `OBS_DATA_DIR`, mark the new path safe as well.
 
 ## Build from source
 

@@ -29,7 +29,7 @@ type options struct {
 	writeURL, writeTokenFile string
 	writeConcurrency         int
 	writeDuration            time.Duration
-	writeZone                string
+	writeSpace               string
 	jsonOut                  string
 }
 
@@ -47,7 +47,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.writeTokenFile, "write-token-file", "", "token file for --write-url (default: --token-file)")
 	fs.IntVar(&o.writeConcurrency, "write-concurrency", 4, "write workers")
 	fs.DurationVar(&o.writeDuration, "write-duration", 30*time.Second, "write load duration")
-	fs.StringVar(&o.writeZone, "write-zone", "codex-mem", "zone whose notes the write load modifies")
+	fs.StringVar(&o.writeSpace, "write-space", "codex-mem", "space whose notes the write load modifies")
 	fs.StringVar(&o.jsonOut, "json", "", "also write the report as JSON to this file")
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -172,11 +172,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		wc := newClient(o.writeURL, wtok, o.writeConcurrency*2)
-		paths, err := listWritable(ctx, wc, o.writeZone)
+		paths, err := listWritable(ctx, wc, o.writeSpace)
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Fprintf(stderr, "write load: %d workers for %s over %d notes in zone %s\n", o.writeConcurrency, o.writeDuration, len(paths), o.writeZone)
+		fmt.Fprintf(stderr, "write load: %d workers for %s over %d notes in space %s\n", o.writeConcurrency, o.writeDuration, len(paths), o.writeSpace)
 		wctx, wcancel := context.WithTimeout(ctx, o.writeDuration)
 		wpr := runWriteLoad(wctx, wc, paths, o.writeConcurrency, seed)
 		wcancel()

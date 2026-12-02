@@ -19,12 +19,12 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// SpaceData is what a backup needs of a running space: its directory and a
-// way to hold the space's write lock while a snapshot is taken.
-type SpaceData struct {
+// VaultData is what a backup needs of a running vault: its directory and a
+// way to hold the vault's write lock while a snapshot is taken.
+type VaultData struct {
 	Dir      string
 	WithLock func(ctx context.Context, fn func() error) error
-	// Status reports whether the space is ready (and why not) and how many
+	// Status reports whether the vault is ready (and why not) and how many
 	// notes its index holds. nil = unknown.
 	Status func() (ready bool, why string, notes int)
 }
@@ -35,7 +35,7 @@ var writeStall = 30 * time.Second
 
 // download is an endpoint result that is a file instead of JSON. The file
 // lives in a private temporary directory made for this call; remove deletes
-// that directory and releases the per-space slot, and must run on every path.
+// that directory and releases the per-vault slot, and must run on every path.
 type download struct {
 	path, name, contentType string
 	dir                     string
@@ -54,7 +54,7 @@ func (d *download) remove() {
 const (
 	snapshotPrefix  = "obs-srv-snapshot-"
 	snapshotTimeout = 10 * time.Minute // producing the snapshot; the download is bounded by the client
-	maxSnapshots    = 2                // concurrent backups and archives per space
+	maxSnapshots    = 2                // concurrent backups and archives per vault
 	writeChunk      = 256 << 10
 	sweepAge        = time.Hour // leftovers older than this are removed at startup
 )
@@ -81,49 +81,49 @@ func sweepSnapshots(log interface{ Warn(string, ...any) }) {
 	}
 }
 
-// acquire takes one of the per-space snapshot slots; false means the space
+// acquire takes one of the per-vault snapshot slots; false means the vault
 // already has maxSnapshots running.
-func (h *handler) acquire(space string) (release func(), ok bool) {
+func (h *handler) acquire(vault string) (release func(), ok bool) {
 	h.snapMu.Lock()
 	defer h.snapMu.Unlock()
-	if h.snaps[space] >= maxSnapshots {
+	if h.snaps[vault] >= maxSnapshots {
 		return nil, false
 	}
-	h.snaps[space]++
+	h.snaps[vault]++
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			h.snapMu.Lock()
-			h.snaps[space]--
+			h.snaps[vault]--
 			h.snapMu.Unlock()
 		})
 	}, true
 }
 
-// snapshot makes the file under the space's write lock (no API write or
+// snapshot makes the file under the vault's write lock (no API write or
 // external-change commit runs while it is produced) and returns it. The lock is
 // released before the file is sent, so a slow client never blocks writers; what
 // is sent is exactly the state at the moment of the snapshot. Waiting for the
 // lock follows the client, but once the snapshot starts it runs to the end (or
 // to snapshotTimeout) whatever the client does, so git and tar are never killed
 // half way.
-func (h *handler) snapshot(ctx context.Context, space, suffix, ctype string, produce func(ctx context.Context, dir, dst string) error) (*download, error) {
-	if !api.ValidSpaceName(space) {
-		return nil, badf("invalid space name %q", space)
+func (h *handler) snapshot(ctx context.Context, vault, suffix, ctype string, produce func(ctx context.Context, dir, dst string) error) (*download, error) {
+	if !api.ValidVaultName(vault) {
+		return nil, badf("invalid vault name %q", vault)
 	}
-	var sd SpaceData
+	var sd VaultData
 	var ok bool
-	if h.d.Space != nil {
-		sd, ok = h.d.Space(space)
+	if h.d.Vault != nil {
+		sd, ok = h.d.Vault(vault)
 	}
 	if !ok {
-		return nil, api.Errorf(api.CodeNotFound, "no space %q", space)
+		return nil, api.Errorf(api.CodeNotFound, "no vault %q", vault)
 	}
-	release, ok := h.acquire(space)
+	release, ok := h.acquire(vault)
 	if !ok {
-		return nil, api.Errorf(api.CodeRateLimited, "space %q already has %d backups or archives running; try again when one has finished", space, maxSnapshots)
+		return nil, api.Errorf(api.CodeRateLimited, "vault %q already has %d backups or archives running; try again when one has finished", vault, maxSnapshots)
 	}
-	// A symbolic-link space directory (a hand-written dir:) is archived by what
+	// A symbolic-link vault directory (a hand-written dir:) is archived by what
 	// it points at: WalkDir would not follow a link as its root.
 	dir := sd.Dir
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
@@ -136,7 +136,7 @@ func (h *handler) snapshot(ctx context.Context, space, suffix, ctype string, pro
 	}
 	d := &download{
 		dir: tmpDir, path: filepath.Join(tmpDir, "data"), release: release, contentType: ctype,
-		name: fmt.Sprintf("obs-srv-%s-%s%s", space, time.Now().UTC().Format("2006-01-02"), suffix),
+		name: fmt.Sprintf("obs-srv-%s-%s%s", vault, time.Now().UTC().Format("2006-01-02"), suffix),
 	}
 	lock := sd.WithLock
 	if lock == nil {
@@ -156,19 +156,19 @@ func (h *handler) snapshot(ctx context.Context, space, suffix, ctype string, pro
 		if errors.As(err, &ae) {
 			return nil, ae
 		}
-		return nil, api.Errorf(api.CodeInternal, "snapshot of space %s failed: %v", space, err)
+		return nil, api.Errorf(api.CodeInternal, "snapshot of vault %s failed: %v", vault, err)
 	}
 	return d, nil
 }
 
 func (h *handler) backup(ctx context.Context, r *http.Request) (any, error) {
-	space := r.URL.Query().Get("space")
-	return h.snapshot(ctx, space, ".bundle", "application/octet-stream", func(ctx context.Context, dir, dst string) error {
+	vault := r.URL.Query().Get("vault")
+	return h.snapshot(ctx, vault, ".bundle", "application/octet-stream", func(ctx context.Context, dir, dst string) error {
 		g := gitx.New(dir)
 		if head, err := g.Head(ctx); err != nil {
 			return err
 		} else if head == "" {
-			return api.Errorf(api.CodeConflict, "space %q has no commits yet, there is nothing to bundle", space)
+			return api.Errorf(api.CodeConflict, "vault %q has no commits yet, there is nothing to bundle", vault)
 		}
 		_, err := g.Run(ctx, "bundle", "create", dst, "--all")
 		return err
@@ -176,8 +176,8 @@ func (h *handler) backup(ctx context.Context, r *http.Request) (any, error) {
 }
 
 func (h *handler) archive(ctx context.Context, r *http.Request) (any, error) {
-	space := r.URL.Query().Get("space")
-	return h.snapshot(ctx, space, ".tar.gz", "application/gzip", func(_ context.Context, dir, dst string) error {
+	vault := r.URL.Query().Get("vault")
+	return h.snapshot(ctx, vault, ".tar.gz", "application/gzip", func(_ context.Context, dir, dst string) error {
 		return writeTarGz(dir, dst)
 	})
 }
@@ -255,9 +255,9 @@ func writeTarGz(dir, dst string) (err error) {
 	return gz.Close()
 }
 
-// audited records a successful read of a space's data (a backup or an archive)
+// audited records a successful read of a vault's data (a backup or an archive)
 // in the config history, like a change, before any byte is sent: an admin
-// credential can read every space through these calls, so every read leaves a
+// credential can read every vault through these calls, so every read leaves a
 // trace, and if the trace cannot be written the call fails and the snapshot is
 // deleted.
 func (h *handler) audited(op string, fn func(context.Context, *http.Request) (any, error)) endpoint {
@@ -270,11 +270,11 @@ func (h *handler) audited(op string, fn func(context.Context, *http.Request) (an
 		if !ok {
 			return resp, nil
 		}
-		space := r.URL.Query().Get("space")
+		vault := r.URL.Query().Get("vault")
 		rctx := context.WithoutCancel(ctx)
-		if err := h.d.Config.WithLock(func() error { return h.hist.RecordEvent(rctx, c.admin, op, space, c.source) }); err != nil {
+		if err := h.d.Config.WithLock(func() error { return h.hist.RecordEvent(rctx, c.admin, op, vault, c.source) }); err != nil {
 			d.remove()
-			h.log.Error("admin audit record failed", "op", op, "space", space, "err", err.Error())
+			h.log.Error("admin audit record failed", "op", op, "vault", vault, "err", err.Error())
 			return nil, api.Errorf(api.CodeInternal, "the audit record could not be written, nothing was sent: %v", err)
 		}
 		return d, nil
@@ -283,7 +283,7 @@ func (h *handler) audited(op string, fn func(context.Context, *http.Request) (an
 
 // sendDownload streams the snapshot file and removes it. Each chunk has a
 // write deadline: a reader that stalls is dropped and its files are removed.
-func (h *handler) sendDownload(w http.ResponseWriter, d *download, info *reqInfo, admin, space string) {
+func (h *handler) sendDownload(w http.ResponseWriter, d *download, info *reqInfo, admin, vault string) {
 	defer d.remove()
 	f, err := os.Open(d.path)
 	if err != nil {
@@ -310,7 +310,7 @@ func (h *handler) sendDownload(w http.ResponseWriter, d *download, info *reqInfo
 			_ = rc.SetWriteDeadline(time.Now().Add(writeStall))
 			if _, werr := w.Write(buf[:m]); werr != nil {
 				info.result = "error"
-				h.log.Warn("admin download interrupted", "space", space, "admin", admin, "sent", n, "err", werr.Error())
+				h.log.Warn("admin download interrupted", "vault", vault, "admin", admin, "sent", n, "err", werr.Error())
 				return
 			}
 			n += int64(m)
@@ -320,10 +320,10 @@ func (h *handler) sendDownload(w http.ResponseWriter, d *download, info *reqInfo
 		}
 		if rerr != nil {
 			info.result = "error"
-			h.log.Warn("admin download failed", "space", space, "admin", admin, "sent", n, "err", rerr.Error())
+			h.log.Warn("admin download failed", "vault", vault, "admin", admin, "sent", n, "err", rerr.Error())
 			return
 		}
 	}
 	_ = rc.SetWriteDeadline(time.Time{})
-	h.log.Info("admin download", "op", info.op, "space", space, "bytes", n, "admin", admin)
+	h.log.Info("admin download", "op", info.op, "vault", vault, "bytes", n, "admin", admin)
 }

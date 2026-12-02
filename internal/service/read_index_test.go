@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -14,7 +14,7 @@ import (
 func sampleService(t *testing.T, maxRead int) *Service {
 	t.Helper()
 	root := "../../testdata/vault"
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func sampleService(t *testing.T, maxRead int) *Service {
 		t.Fatal(err)
 	}
 	return newFixture(t, func(d *Deps) {
-		d.Index, d.Zones, d.Root, d.MaxReadBytes = ix, zs, root, maxRead
+		d.Index, d.Spaces, d.Root, d.MaxReadBytes = ix, zs, root, maxRead
 	}).svc
 }
 
@@ -57,7 +57,7 @@ func TestReadResolvesPathsAndLinks(t *testing.T) {
 				t.Fatalf("got %+v, %v; want %s", resp, err, tc.path)
 			}
 			r := resp.Results[0]
-			if r.Zone != "codex-mem" || r.SHA256 == "" || r.Content == "" || r.TotalLines == 0 || r.StartLine != 1 || r.EndLine != r.TotalLines {
+			if r.Space != "codex-mem" || r.SHA256 == "" || r.Content == "" || r.TotalLines == 0 || r.StartLine != 1 || r.EndLine != r.TotalLines {
 				t.Errorf("incomplete result: %+v", r.NoteMeta)
 			}
 		})
@@ -192,7 +192,7 @@ func TestBacklinksOutlinksAndResolve(t *testing.T) {
 	}
 }
 
-func TestQueriesLabelUntrustedAndFilterZones(t *testing.T) {
+func TestQueriesLabelUntrustedAndFilterSpaces(t *testing.T) {
 	s := sampleService(t, 0)
 	ctx := asCaller("alice")
 	def, err := s.Search(ctx, api.SearchRequest{Query: "tomato"})
@@ -200,11 +200,11 @@ func TestQueriesLabelUntrustedAndFilterZones(t *testing.T) {
 		t.Fatalf("search: %+v, %v", def, err)
 	}
 	for _, h := range def.Hits {
-		if h.Zone == "inbox" {
-			t.Errorf("untrusted zone searched by default: %s", h.Path)
+		if h.Space == "inbox" {
+			t.Errorf("untrusted space searched by default: %s", h.Path)
 		}
 	}
-	inbox, err := s.Search(ctx, api.SearchRequest{Query: "tomato", Zones: []string{"inbox"}})
+	inbox, err := s.Search(ctx, api.SearchRequest{Query: "tomato", Spaces: []string{"inbox"}})
 	if err != nil || len(inbox.Hits) == 0 {
 		t.Fatalf("inbox search: %+v, %v", inbox, err)
 	}
@@ -217,15 +217,15 @@ func TestQueriesLabelUntrustedAndFilterZones(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zones := map[string]bool{}
+	spaces := map[string]bool{}
 	for _, e := range all.Entries {
-		zones[e.Zone] = true
-		if e.Untrusted != (e.Zone == "inbox") {
+		spaces[e.Space] = true
+		if e.Untrusted != (e.Space == "inbox") {
 			t.Errorf("ls entry %s untrusted=%v", e.Path, e.Untrusted)
 		}
 	}
-	if !zones["inbox"] || !zones["generated"] {
-		t.Errorf("ls without zones must cover every zone, got %v", zones)
+	if !spaces["inbox"] || !spaces["generated"] {
+		t.Errorf("ls without spaces must cover every space, got %v", spaces)
 	}
 	g, err := s.Grep(ctx, api.GrepRequest{Pattern: "watering", IgnoreCase: true, Context: 1})
 	if err != nil || len(g.Matches) == 0 {

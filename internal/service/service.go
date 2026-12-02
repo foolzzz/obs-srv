@@ -1,6 +1,6 @@
 // Package service is the single business layer behind both the REST API and
 // the MCP adapter. It reads the caller from the context (auth.FromContext),
-// validates input, enforces zone rules, labels untrusted content and turns
+// validates input, enforces space rules, labels untrusted content and turns
 // index/store results into wire types. All errors are *api.Error.
 package service
 
@@ -13,7 +13,7 @@ import (
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
 	"github.com/foolzzz/obs-srv/internal/metrics"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -72,11 +72,11 @@ type Git interface {
 
 // Deps carries everything New needs.
 type Deps struct {
-	Space string // name of the space this service serves; stamped on search hits, grep matches and status
-	Index Index
-	Store Store
-	Git   Git // optional
-	Zones *zone.Set
+	Vault  string // name of the vault this service serves; stamped on search hits, grep matches and status
+	Index  Index
+	Store  Store
+	Git    Git // optional
+	Spaces *space.Set
 
 	Root           string // vault directory; used to read non-note text files
 	ReadOnly       bool
@@ -96,7 +96,7 @@ type Service struct {
 	log *slog.Logger
 }
 
-// New returns a Service. Zones and Index are required.
+// New returns a Service. Spaces and Index are required.
 func New(d Deps) *Service {
 	if d.Now == nil {
 		d.Now = time.Now
@@ -147,8 +147,8 @@ func (s *Service) fail(op string, err error) error {
 	return api.Errorf(api.CodeInternal, "internal error")
 }
 
-func (s *Service) untrusted(zoneName string) bool {
-	z, ok := s.Zones.Get(zoneName)
+func (s *Service) untrusted(spaceName string) bool {
+	z, ok := s.Spaces.Get(spaceName)
 	return ok && z.Untrusted
 }
 
@@ -166,7 +166,7 @@ func (s *Service) Status(ctx context.Context) (api.StatusResponse, error) {
 		LastScan: snap.BuiltAt,
 		Caller:   c.Name,
 		Key:      c.Key,
-		Space:    s.Space,
+		Vault:    s.Vault,
 	}
 	if s.LastScan != nil {
 		if t := s.LastScan(); !t.IsZero() {

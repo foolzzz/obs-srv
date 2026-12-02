@@ -7,12 +7,12 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/internal/store"
-	"github.com/foolzzz/obs-srv/internal/zone"
 )
 
 func TestNeedExternalCheck(t *testing.T) {
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,14 +36,14 @@ func TestNeedExternalCheck(t *testing.T) {
 		want    bool
 	}{
 		{"idle and recently checked", nil, time.Second, false},
-		{"change in tracked zone", []string{"codex-mem/a.md"}, time.Second, true},
-		{"change in root zone", []string{"note.md"}, time.Second, true},
-		{"change only in untracked zone", []string{untracked}, time.Second, untracked == ""},
+		{"change in tracked space", []string{"codex-mem/a.md"}, time.Second, true},
+		{"change in root space", []string{"note.md"}, time.Second, true},
+		{"change only in untracked space", []string{untracked}, time.Second, untracked == ""},
 		{"safety net for invisible hidden-dir edits", nil, externalRecheck + time.Second, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &app{zones: zs, store: st, lastExtScan: time.Now().Add(-tc.sinceEx)}
+			a := &app{spaces: zs, store: st, lastExtScan: time.Now().Add(-tc.sinceEx)}
 			if got := a.needExternalCheck(tc.changed); got != tc.want {
 				t.Fatalf("needExternalCheck = %v, want %v", got, tc.want)
 			}

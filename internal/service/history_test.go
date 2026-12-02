@@ -66,7 +66,7 @@ func TestHistoryRequiresCallerAndReadyIndex(t *testing.T) {
 	wantCode(t, err, api.CodeNotReady)
 }
 
-func TestHistoryRejectsInvalidPathsAndUntrackedZones(t *testing.T) {
+func TestHistoryRejectsInvalidPathsAndUntrackedSpaces(t *testing.T) {
 	_, f := initHistoryRepo(t)
 	ctx := asCaller("alice")
 
@@ -80,8 +80,8 @@ func TestHistoryRejectsInvalidPathsAndUntrackedZones(t *testing.T) {
 		{"traversal", "codex-mem/../../a.md", api.CodeBadRequest},
 		{"hidden dir", ".obsidian/app.json", api.CodeForbidden},
 		{"git dir", ".git/config", api.CodeForbidden},
-		{"untracked inbox zone", "inbox/clip.md", api.CodeNotFound},
-		{"untracked generated zone", "generated/report/out.md", api.CodeNotFound},
+		{"untracked inbox space", "inbox/clip.md", api.CodeNotFound},
+		{"untracked generated space", "generated/report/out.md", api.CodeNotFound},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,10 +94,10 @@ func TestHistoryRejectsInvalidPathsAndUntrackedZones(t *testing.T) {
 		})
 	}
 
-	// Untracked zone error message explains why there is no history.
+	// Untracked space error message explains why there is no history.
 	_, err := f.svc.History(ctx, api.HistoryRequest{Path: "inbox/clip.md"})
 	if err == nil || !strings.Contains(err.Error(), "inbox") || !strings.Contains(err.Error(), "git") {
-		t.Errorf("untracked zone err = %v", err)
+		t.Errorf("untracked space err = %v", err)
 	}
 
 	// Vault without a git repo reports not_found.

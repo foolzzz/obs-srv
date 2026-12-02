@@ -66,8 +66,8 @@ func (f *fakeSrv) Tasks(context.Context, api.TasksRequest) (api.TasksResponse, e
 	return api.TasksResponse{Tasks: f.extra.tasks, Total: len(f.extra.tasks), Truncated: f.extra.truncated}, f.extra.errs[CatTasks]
 }
 
-func newTestComparer(zones ...string) *comparer {
-	return &comparer{prefixes: zonePrefixes(zones), stats: map[string]*Stats{}, res: &Result{Zones: zones}}
+func newTestComparer(spaces ...string) *comparer {
+	return &comparer{prefixes: spacePrefixes(spaces), stats: map[string]*Stats{}, res: &Result{Spaces: spaces}}
 }
 
 func classesOf(res *Result, cat string) map[string]int {
@@ -218,7 +218,7 @@ func TestComparePathSetsByScope(t *testing.T) {
 	findItem(t, c.res, CatOrphans, ClassOnlySrvItem, "garden/new.md")
 }
 
-func TestCompareFoldersScopesTheZoneFolderItself(t *testing.T) {
+func TestCompareFoldersScopesTheSpaceFolderItself(t *testing.T) {
 	c := newTestComparer("garden")
 	obs := parseFolders("/\ngarden\ngarden/beds\n_templates\n")
 	c.comparePathSets(CatFolders, obs, []string{"garden", "garden/beds", "garden/extra"}, c.folderScope)
@@ -281,7 +281,7 @@ func TestCompareTasks(t *testing.T) {
 		{" ", "- [ ] buy seeds", "garden/Plan.md", 7},
 		{" ", "- [ ] mend fence", "garden/Plan.md", 9},
 		{"/", "- [/] only here", "garden/Plan.md", 11},
-		{" ", "- [ ] outside zone", "other/Todo.md", 1},
+		{" ", "- [ ] outside space", "other/Todo.md", 1},
 	}
 	srv := []api.Task{
 		{Path: "garden/Plan.md", Line: 3, Status: " ", Text: "water the beans"},
@@ -456,7 +456,7 @@ func (r *recordingSrv) Search(ctx context.Context, req api.SearchRequest) (api.S
 	return r.fakeSrv.Search(ctx, req)
 }
 
-func TestSearchQueryUsesFullLimitsAndZoneFilter(t *testing.T) {
+func TestSearchQueryUsesFullLimitsAndSpaceFilter(t *testing.T) {
 	var obsLines []string
 	for i := 0; i < 35; i++ {
 		obsLines = append(obsLines, fmt.Sprintf("mine/n%02d.md", i))
@@ -467,16 +467,16 @@ func TestSearchQueryUsesFullLimitsAndZoneFilter(t *testing.T) {
 	f.hits["beans"] = obsLines[:34] // 34 of 35 found, all within obs-srv's 200
 	rs := &recordingSrv{fakeSrv: f}
 	c := newTestComparer("mine")
-	qr := searchQuery(context.Background(), c, r, rs, config{Bin: "obsidian", Vault: "demo", Zones: []string{"mine"}}, "beans")
+	qr := searchQuery(context.Background(), c, r, rs, config{Bin: "obsidian", Vault: "demo", Spaces: []string{"mine"}}, "beans")
 
 	call := strings.Join(r.calls[0], " ")
 	if !strings.Contains(call, "limit=1000 format=json") {
 		t.Errorf("obsidian call: %s", call)
 	}
-	if rs.last.Limit != 200 || strings.Join(rs.last.Zones, ",") != "mine" {
+	if rs.last.Limit != 200 || strings.Join(rs.last.Spaces, ",") != "mine" {
 		t.Errorf("obs-srv request: %+v", rs.last)
 	}
-	// 35 zone hits: the ordering table is capped at 30 and informational; recall sees all 35.
+	// 35 space hits: the ordering table is capped at 30 and informational; recall sees all 35.
 	if !qr.Capped || qr.Both != 30 {
 		t.Errorf("ordering comparison: %+v", qr)
 	}
@@ -622,7 +622,7 @@ type fakeCopy struct {
 func (f *fakeCopy) Ls(context.Context, api.LsRequest) (api.LsResponse, error) {
 	var out api.LsResponse
 	for p := range f.v.files {
-		out.Entries = append(out.Entries, api.NoteMeta{Path: p, Zone: strings.SplitN(p, "/", 2)[0], IsNote: true})
+		out.Entries = append(out.Entries, api.NoteMeta{Path: p, Space: strings.SplitN(p, "/", 2)[0], IsNote: true})
 	}
 	return out, nil
 }
@@ -703,7 +703,7 @@ func (m *moveRunner) Run(_ context.Context, bin string, args ...string) (string,
 }
 
 func renameCfg() config {
-	return config{Bin: "obsidian", Vault: "main", ObsURL: "http://127.0.0.1:8080", Zones: []string{"garden"},
+	return config{Bin: "obsidian", Vault: "main", ObsURL: "http://127.0.0.1:8080", Spaces: []string{"garden"},
 		RenameCheck: 2, CopyVault: "scratch", CopyURL: "http://127.0.0.1:9090", CopyTokenFile: "t"}
 }
 
@@ -934,7 +934,7 @@ func TestRunComparesTheNewCategories(t *testing.T) {
 	}
 	out := t.TempDir()
 	var stdout strings.Builder
-	cfg := config{Vault: "demo", Bin: "obsidian", Zones: []string{"codex-mem", "mine"}, Out: out}
+	cfg := config{Vault: "demo", Bin: "obsidian", Spaces: []string{"codex-mem", "mine"}, Out: out}
 	if err := run(context.Background(), cfg, r, f, nil, &stdout); err != nil {
 		t.Fatal(err)
 	}

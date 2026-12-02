@@ -24,7 +24,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 func TestAuditEventCommitsNothingStaged(t *testing.T) {
 	cfgDir := t.TempDir()
 	cfgFile := filepath.Join(cfgDir, "config.yaml")
-	if err := os.WriteFile(cfgFile, []byte("spaces: []\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgFile, []byte("vaults: []\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	hist := NewHistory(cfgFile)
@@ -36,7 +36,7 @@ func TestAuditEventCommitsNothingStaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitIn(t, cfgDir, "add", "notes.txt")
-	if err := hist.RecordEvent(ctx, "root", "space.backup", "alpha", "127.0.0.1"); err != nil {
+	if err := hist.RecordEvent(ctx, "root", "vault.backup", "alpha", "127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
 	if files := strings.TrimSpace(gitIn(t, cfgDir, "show", "--name-only", "--format=", "HEAD")); files != "" {

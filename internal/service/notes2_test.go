@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -27,7 +27,7 @@ func notes2Service(t *testing.T, files map[string]string, loc string) *Service {
 			t.Fatal(err)
 		}
 	}
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func notes2Service(t *testing.T, files map[string]string, loc string) *Service {
 		t.Fatal(err)
 	}
 	return newFixture(t, func(d *Deps) {
-		d.Index, d.Zones, d.Root, d.Location = ix, zs, root, l
+		d.Index, d.Spaces, d.Root, d.Location = ix, zs, root, l
 		d.Now = func() time.Time { return time.Date(2026, 12, 1, 23, 30, 15, 0, time.UTC) }
 	}).svc
 }

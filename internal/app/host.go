@@ -18,22 +18,22 @@ import (
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/metrics"
-	"github.com/foolzzz/obs-srv/internal/spaces"
+	"github.com/foolzzz/obs-srv/internal/vaults"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
 // DefaultReloadInterval is how often the config file is checked for changes.
 const DefaultReloadInterval = 5 * time.Second
 
-// host owns the running spaces and applies configs to them. A config is
-// applied as a whole: new spaces are started first, then the served state
-// (keys and spaces) is swapped atomically, then removed spaces are stopped.
+// host owns the running vaults and applies configs to them. A config is
+// applied as a whole: new vaults are started first, then the served state
+// (keys and vaults) is swapped atomically, then removed vaults are stopped.
 type host struct {
 	base     *config.Config // startup config: environment-derived settings never change
 	version  string
 	log      *slog.Logger
 	metrics  *metrics.Metrics
-	hub      *spaces.Hub
+	hub      *vaults.Hub
 	admins   atomic.Pointer[auth.Registry]         // admin keys; they authenticate on the admin listener only
 	accounts atomic.Pointer[[]config.AdminAccount] // admin accounts; same scope as admins
 	loopCtx  context.Context
@@ -44,15 +44,15 @@ type host struct {
 	lastHash string // content hash of the last config file seen
 
 	// importHook, if set, runs between the directory swap and the start of the
-	// imported space (a test seam: it can fail or stall that window).
+	// imported vault (a test seam: it can fail or stall that window).
 	importHook func() error
 }
 
-// runner is one served space and its background loop.
+// runner is one served vault and its background loop.
 type runner struct {
 	app    *app
-	space  *spaces.Space
-	spec   config.SpaceSpec
+	vault  *vaults.Vault
+	spec   config.VaultSpec
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -60,7 +60,7 @@ type runner struct {
 func newHost(loopCtx context.Context, base *config.Config, version string, log *slog.Logger, m *metrics.Metrics) *host {
 	h := &host{
 		base: base, version: version, log: log, metrics: m, loopCtx: loopCtx,
-		hub:      spaces.NewHub(&spaces.State{Auth: auth.NewRegistry(nil), Spaces: map[string]*spaces.Space{}}),
+		hub:      vaults.NewHub(&vaults.State{Auth: auth.NewRegistry(nil), Vaults: map[string]*vaults.Vault{}}),
 		running:  map[string]*runner{},
 		lastHash: base.ConfigHash,
 	}
@@ -69,15 +69,15 @@ func newHost(loopCtx context.Context, base *config.Config, version string, log *
 	return h
 }
 
-func (h *host) start(spec config.SpaceSpec, cfg *config.Config) (*runner, error) {
-	a, svc, err := newSpace(h.loopCtx, cfg, spec, h.version, h.metrics, h.log)
+func (h *host) start(spec config.VaultSpec, cfg *config.Config) (*runner, error) {
+	a, svc, err := newVault(h.loopCtx, cfg, spec, h.version, h.metrics, h.log)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(h.loopCtx)
 	r := &runner{
 		app: a, spec: spec, cancel: cancel, done: make(chan struct{}),
-		space: &spaces.Space{Name: spec.Name, Description: spec.Description, API: svc, Ready: a.ready, HasZone: func(n string) bool { _, ok := a.zones.Get(n); return ok }},
+		vault: &vaults.Vault{Name: spec.Name, Description: spec.Description, API: svc, Ready: a.ready, HasSpace: func(n string) bool { _, ok := a.spaces.Get(n); return ok }},
 	}
 	go func() {
 		defer close(r.done)
@@ -90,7 +90,7 @@ func (h *host) start(spec config.SpaceSpec, cfg *config.Config) (*runner, error)
 func (h *host) stop(r *runner) {
 	r.cancel()
 	<-r.done
-	h.metrics.DropSpace(r.spec.Name)
+	h.metrics.DropVault(r.spec.Name)
 }
 
 func (h *host) stopAll() {
@@ -109,13 +109,13 @@ type invalidConfig struct{ error }
 func (h *host) apply(cfg *config.Config) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	specs := cfg.SpaceSpecs()
-	want := make(map[string]config.SpaceSpec, len(specs))
+	specs := cfg.VaultSpecs()
+	want := make(map[string]config.VaultSpec, len(specs))
 	for _, sp := range specs {
 		want[sp.Name] = sp
 	}
 
-	// A kept space keeps serving the directory it started with, whatever the
+	// A kept vault keeps serving the directory it started with, whatever the
 	// new config says, so overlap is judged on those running directories.
 	dirs := make(map[string]string, len(specs))
 	for _, sp := range specs {
@@ -127,7 +127,7 @@ func (h *host) apply(cfg *config.Config) error {
 	for i, a := range specs {
 		for _, b := range specs[i+1:] {
 			if config.DirsOverlap(dirs[a.Name], dirs[b.Name]) {
-				return invalidConfig{fmt.Errorf("spaces %q and %q would serve equal or nested directories (%s, %s)", a.Name, b.Name, dirs[a.Name], dirs[b.Name])}
+				return invalidConfig{fmt.Errorf("vaults %q and %q would serve equal or nested directories (%s, %s)", a.Name, b.Name, dirs[a.Name], dirs[b.Name])}
 			}
 		}
 	}
@@ -136,13 +136,13 @@ func (h *host) apply(cfg *config.Config) error {
 	next := make(map[string]*runner, len(specs))
 	for _, sp := range specs {
 		if r := h.running[sp.Name]; r != nil {
-			if filepath.Clean(r.spec.Dir) != filepath.Clean(sp.Dir) || !reflect.DeepEqual(r.spec.Zones, sp.Zones) {
-				h.log.Warn("space dir or zones changed; not applied until restart", "space", sp.Name)
+			if filepath.Clean(r.spec.Dir) != filepath.Clean(sp.Dir) || !reflect.DeepEqual(r.spec.Spaces, sp.Spaces) {
+				h.log.Warn("vault dir or spaces changed; not applied until restart", "vault", sp.Name)
 			}
 			// The description is the only hot field; the service itself is kept.
 			nr := *r
 			nr.spec.Description = sp.Description
-			nr.space = &spaces.Space{Name: sp.Name, Description: sp.Description, API: r.space.API, Ready: r.space.Ready, HasZone: r.space.HasZone}
+			nr.vault = &vaults.Vault{Name: sp.Name, Description: sp.Description, API: r.vault.API, Ready: r.vault.Ready, HasSpace: r.vault.HasSpace}
 			next[sp.Name] = &nr
 			continue
 		}
@@ -155,18 +155,18 @@ func (h *host) apply(cfg *config.Config) error {
 		}
 		started = append(started, r)
 		next[sp.Name] = r
-		h.log.Info("space started", "space", sp.Name, "dir", sp.Dir)
+		h.log.Info("vault started", "vault", sp.Name, "dir", sp.Dir)
 	}
 
-	served := make(map[string]*spaces.Space, len(next))
+	served := make(map[string]*vaults.Vault, len(next))
 	for n, r := range next {
-		served[n] = r.space
+		served[n] = r.vault
 	}
 	entries := make([]auth.Entry, 0)
 	for _, k := range cfg.KeySpecs() {
-		entries = append(entries, auth.Entry{User: k.User, Key: k.Key, SHA256: k.SHA256, Spaces: k.Spaces, Expires: k.Expires, Disabled: k.Disabled})
+		entries = append(entries, auth.Entry{User: k.User, Key: k.Key, SHA256: k.SHA256, Vaults: k.Vaults, Expires: k.Expires, Disabled: k.Disabled})
 	}
-	h.hub.Swap(&spaces.State{Auth: auth.NewRegistry(entries), Spaces: served})
+	h.hub.Swap(&vaults.State{Auth: auth.NewRegistry(entries), Vaults: served})
 	admins := make([]auth.Entry, 0, len(cfg.Admins))
 	for _, a := range cfg.Admins {
 		exp, _ := config.ParseExpires(a.Expires)
@@ -181,23 +181,23 @@ func (h *host) apply(cfg *config.Config) error {
 	for name, r := range h.running {
 		if _, keep := want[name]; !keep {
 			h.stop(r)
-			h.log.Info("space removed; its data stays on disk", "space", name, "dir", r.spec.Dir)
+			h.log.Info("vault removed; its data stays on disk", "vault", name, "dir", r.spec.Dir)
 		}
 	}
 	h.running = next
 	return nil
 }
 
-// spaceData returns the directory and write lock of the running space name,
+// vaultData returns the directory and write lock of the running vault name,
 // for backups through the admin interface.
-func (h *host) spaceData(name string) (admin.SpaceData, bool) {
+func (h *host) vaultData(name string) (admin.VaultData, bool) {
 	h.mu.Lock()
 	r := h.running[name]
 	h.mu.Unlock()
 	if r == nil {
-		return admin.SpaceData{}, false
+		return admin.VaultData{}, false
 	}
-	return admin.SpaceData{
+	return admin.VaultData{
 		Dir: r.spec.Dir, WithLock: r.app.store.WithWriteLock,
 		Status: func() (bool, string, int) {
 			ok, why := r.app.ready()
@@ -210,14 +210,14 @@ func (h *host) spaceData(name string) (admin.SpaceData, bool) {
 	}, true
 }
 
-// importSpace makes the extracted directory tmp (on the same volume as the
-// space) the content of the running space name, for the admin import. Only
-// that space stops serving, and only for the swap and the index rebuild; the
+// importVault makes the extracted directory tmp (on the same volume as the
+// vault) the content of the running vault name, for the admin import. Only
+// that vault stops serving, and only for the swap and the index rebuild; the
 // others are untouched. Any failure puts the old directory back and starts the
-// old space again, so the space is left as it was. The previous directory is
-// returned as replaced when it held content and is kept next to the space
-// (force only: without force the space had to be empty and nothing is kept).
-func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (replaced string, err error) {
+// old vault again, so the vault is left as it was. The previous directory is
+// returned as replaced when it held content and is kept next to the vault
+// (force only: without force the vault had to be empty and nothing is kept).
+func (h *host) importVault(ctx context.Context, name, tmp string, force bool) (replaced string, err error) {
 	if h.base.ReadOnly {
 		return "", api.Errorf(api.CodeReadOnly, "the server is read-only")
 	}
@@ -225,20 +225,20 @@ func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (r
 	defer h.mu.Unlock() // also keeps config reloads from running meanwhile
 	old := h.running[name]
 	if old == nil {
-		return "", api.Errorf(api.CodeNotFound, "no space %q", name)
+		return "", api.Errorf(api.CodeNotFound, "no vault %q", name)
 	}
 	dir := old.spec.Dir
 	if !force {
-		if empty, err := admin.SpaceIsEmpty(ctx, dir); err != nil {
+		if empty, err := admin.VaultIsEmpty(ctx, dir); err != nil {
 			return "", err
 		} else if !empty {
-			return "", api.Errorf(api.CodeConflict, "space %q is not empty; import with force to replace it", name)
+			return "", api.Errorf(api.CodeConflict, "vault %q is not empty; import with force to replace it", name)
 		}
 	}
 	served := h.hub.State()
-	setServed := func(sp *spaces.Space) {
-		m := make(map[string]*spaces.Space, len(served.Spaces)+1)
-		for n, s := range served.Spaces {
+	setServed := func(sp *vaults.Vault) {
+		m := make(map[string]*vaults.Vault, len(served.Vaults)+1)
+		for n, s := range served.Vaults {
 			if n != name {
 				m[n] = s
 			}
@@ -246,42 +246,42 @@ func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (r
 		if sp != nil {
 			m[name] = sp
 		}
-		served = &spaces.State{Auth: h.hub.State().Auth, Spaces: m}
+		served = &vaults.State{Auth: h.hub.State().Auth, Vaults: m}
 		h.hub.Swap(served)
 	}
 
-	setServed(nil) // this space stops answering; the others carry on
+	setServed(nil) // this vault stops answering; the others carry on
 	h.stop(old)    // its loop ends and no commit of external edits runs
-	// The space restarts with the configuration it was started with, not the
+	// The vault restarts with the configuration it was started with, not the
 	// startup one (a reload may have changed it since).
 	cfg := old.app.cfg
 	restoreOld := func(cause error) (string, error) {
 		nr, serr := h.start(old.spec, cfg)
 		if serr != nil {
-			h.log.Error("import: restarting the previous space failed", "space", name, "err", serr.Error())
+			h.log.Error("import: restarting the previous vault failed", "vault", name, "err", serr.Error())
 			delete(h.running, name)
-			return "", fmt.Errorf("%w; restarting the previous space also failed: %v", cause, serr)
+			return "", fmt.Errorf("%w; restarting the previous vault also failed: %v", cause, serr)
 		}
 		h.running[name] = nr
-		setServed(nr.space)
+		setServed(nr.vault)
 		return "", cause
 	}
 
 	// Nanoseconds in the name: two imports in one second never share it.
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	backup := filepath.Join(filepath.Dir(dir), "."+name+".replaced-"+stamp)
-	// The staging directory was made 0700; a space directory is 0755. Do it
+	// The staging directory was made 0700; a vault directory is 0755. Do it
 	// before the first rename, so no failure can leave the swap half done.
 	if err := os.Chmod(tmp, 0o755); err != nil {
-		return restoreOld(fmt.Errorf("set the mode of the staged space: %w", err))
+		return restoreOld(fmt.Errorf("set the mode of the staged vault: %w", err))
 	}
 	swapErr := old.app.store.WithWriteLock(ctx, func() error {
 		if err := os.Rename(dir, backup); err != nil {
-			return fmt.Errorf("move the current space aside: %w", err)
+			return fmt.Errorf("move the current vault aside: %w", err)
 		}
 		if err := os.Rename(tmp, dir); err != nil {
 			if rerr := os.Rename(backup, dir); rerr != nil {
-				return fmt.Errorf("move the import into place: %w (and putting the old space back failed: %v)", err, rerr)
+				return fmt.Errorf("move the import into place: %w (and putting the old vault back failed: %v)", err, rerr)
 			}
 			return fmt.Errorf("move the import into place: %w", err)
 		}
@@ -301,7 +301,7 @@ func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (r
 	if startErr == nil {
 		// A repository that opens is not necessarily one that works: check that
 		// its HEAD resolves (when it has refs) and that status runs, now, while
-		// the old space can still be put back.
+		// the old vault can still be put back.
 		if perr := probeRepo(ctx, dir); perr != nil {
 			h.stop(nr)
 			nr, startErr = nil, fmt.Errorf("the imported repository does not work: %w", perr)
@@ -312,17 +312,17 @@ func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (r
 		failed := filepath.Join(filepath.Dir(dir), "."+name+".import-failed-"+stamp)
 		if err := os.Rename(dir, failed); err == nil {
 			if err := os.Rename(backup, dir); err != nil {
-				h.log.Error("import: putting the old space back failed", "space", name, "err", err.Error())
-				return "", fmt.Errorf("start the imported space: %w; the previous content is in %s", startErr, backup)
+				h.log.Error("import: putting the old vault back failed", "vault", name, "err", err.Error())
+				return "", fmt.Errorf("start the imported vault: %w; the previous content is in %s", startErr, backup)
 			}
 			_ = os.RemoveAll(failed)
 		}
-		return restoreOld(fmt.Errorf("start the imported space: %w", startErr))
+		return restoreOld(fmt.Errorf("start the imported vault: %w", startErr))
 	}
 	h.running[name] = nr
-	setServed(nr.space)
+	setServed(nr.vault)
 	// What was replaced is only worth keeping when it held something.
-	if empty, err := admin.SpaceIsEmpty(ctx, backup); err == nil && empty {
+	if empty, err := admin.VaultIsEmpty(ctx, backup); err == nil && empty {
 		_ = os.RemoveAll(backup)
 		return "", nil
 	}
@@ -349,7 +349,7 @@ func (h *host) reload(force bool) error {
 		return nil
 	}
 	// Content that can never apply is remembered so it is not retried and
-	// logged on every poll; a transient failure (a space that failed to
+	// logged on every poll; a transient failure (a vault that failed to
 	// start) is retried by the next poll.
 	remember := func() {
 		h.mu.Lock()
@@ -372,7 +372,7 @@ func (h *host) reload(force bool) error {
 		return err
 	}
 	h.metrics.ConfigReload("ok")
-	h.log.Info("config reloaded", "spaces", len(cfg.SpaceSpecs()), "keys", len(cfg.KeySpecs()))
+	h.log.Info("config reloaded", "vaults", len(cfg.VaultSpecs()), "keys", len(cfg.KeySpecs()))
 	return nil
 }
 
@@ -429,22 +429,22 @@ func probeRepo(ctx context.Context, dir string) error {
 	return nil
 }
 
-// recoverInterruptedImports runs at startup, before the spaces start. An
+// recoverInterruptedImports runs at startup, before the vaults start. An
 // import swaps a directory in with two renames (old aside, staging in); if the
-// process died between them the space directory is missing but its old content
-// sits in a ".<space>.replaced-*" directory next to it: put that back. It also
-// removes staging directories (".<space>.import-*", ".<space>.import-failed-*")
+// process died between them the vault directory is missing but its old content
+// sits in a ".<vault>.replaced-*" directory next to it: put that back. It also
+// removes staging directories (".<vault>.import-*", ".<vault>.import-failed-*")
 // that an interrupted import left.
 func recoverInterruptedImports(cfg *config.Config, log *slog.Logger) {
 	if cfg.ReadOnly {
 		return // a read-only server changes nothing on disk
 	}
-	for _, sp := range cfg.SpaceSpecs() {
+	for _, sp := range cfg.VaultSpecs() {
 		parent := filepath.Dir(sp.Dir)
 		staging, _ := filepath.Glob(filepath.Join(parent, "."+sp.Name+".import-*"))
-		// A missing space directory next to a staging directory and a replaced
+		// A missing vault directory next to a staging directory and a replaced
 		// one is the signature of a swap that died between its two renames. (A
-		// missing directory alone, or a replaced one alone, is not: a space can
+		// missing directory alone, or a replaced one alone, is not: a vault can
 		// be new, and kept replaced directories are the operator's.)
 		if _, err := os.Stat(sp.Dir); errors.Is(err, os.ErrNotExist) && len(staging) > 0 {
 			// The newest replaced directory is the one the interrupted import moved.
@@ -453,9 +453,9 @@ func recoverInterruptedImports(cfg *config.Config, log *slog.Logger) {
 				sort.Strings(olds)
 				newest := olds[len(olds)-1]
 				if err := os.Rename(newest, sp.Dir); err != nil {
-					log.Error("could not restore a space after an interrupted import", "space", sp.Name, "from", newest, "err", err.Error())
+					log.Error("could not restore a vault after an interrupted import", "vault", sp.Name, "from", newest, "err", err.Error())
 				} else {
-					log.Warn("restored a space after an interrupted import", "space", sp.Name, "from", newest)
+					log.Warn("restored a vault after an interrupted import", "vault", sp.Name, "from", newest)
 				}
 			}
 		}

@@ -51,7 +51,7 @@ func (f *fakeService) Search(ctx context.Context, req api.SearchRequest) (api.Se
 	if f.err != nil {
 		return api.SearchResponse{}, f.err
 	}
-	return api.SearchResponse{Total: 1, Hits: []api.SearchHit{{NoteMeta: api.NoteMeta{Path: "garden/tomatoes.md", Zone: "notes", SHA256: "abc"}, Score: 2, Snippet: "plant early"}}}, nil
+	return api.SearchResponse{Total: 1, Hits: []api.SearchHit{{NoteMeta: api.NoteMeta{Path: "garden/tomatoes.md", Space: "notes", SHA256: "abc"}, Score: 2, Snippet: "plant early"}}}, nil
 }
 
 func (f *fakeService) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyResponse, error) {
@@ -131,8 +131,8 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	svc := &fakeService{}
 	v := auth.NewRegistry([]auth.Entry{
-		{User: "alice", Key: "alice", SHA256: auth.HashToken("tok-alice"), Spaces: []string{"default"}},
-		{User: "bob", Key: "bob", SHA256: auth.HashToken("tok-bob"), Spaces: []string{"default"}},
+		{User: "alice", Key: "alice", SHA256: auth.HashToken("tok-alice"), Vaults: []string{"default"}},
+		{User: "bob", Key: "bob", SHA256: auth.HashToken("tok-bob"), Vaults: []string{"default"}},
 	})
 	srv := httptest.NewServer(authMiddleware(v, NewHandler(svc, "9.9.9")))
 	t.Cleanup(srv.Close)
@@ -213,7 +213,7 @@ func TestListToolsExposesAllOperations(t *testing.T) {
 func TestSearchToolReturnsStructuredAndTextContent(t *testing.T) {
 	e := newTestEnv(t)
 	sess := e.connect(t, "tok-alice")
-	res := call(t, sess, "obs_search", map[string]any{"query": "tomato", "limit": 3, "zones": []string{"notes"}, "tags": []string{"garden"}, "where": map[string]string{"kind": "guide"}})
+	res := call(t, sess, "obs_search", map[string]any{"query": "tomato", "limit": 3, "spaces": []string{"notes"}, "tags": []string{"garden"}, "where": map[string]string{"kind": "guide"}})
 	if res.IsError {
 		t.Fatalf("tool error: %s", textOf(t, res))
 	}
@@ -226,8 +226,8 @@ func TestSearchToolReturnsStructuredAndTextContent(t *testing.T) {
 	if err := json.Unmarshal(raw, &structured); err != nil || len(structured.Hits) != 1 || structured.Hits[0].Path != "garden/tomatoes.md" {
 		t.Fatalf("structured content wrong: %v %s", err, raw)
 	}
-	want := api.SearchRequest{Query: "tomato", Limit: 3, Zones: []string{"notes"}, Tags: []string{"garden"}, Where: map[string]string{"kind": "guide"}}
-	if got := e.svc.search; got.Query != want.Query || got.Limit != want.Limit || got.Zones[0] != "notes" || got.Tags[0] != "garden" || got.Where["kind"] != "guide" {
+	want := api.SearchRequest{Query: "tomato", Limit: 3, Spaces: []string{"notes"}, Tags: []string{"garden"}, Where: map[string]string{"kind": "guide"}}
+	if got := e.svc.search; got.Query != want.Query || got.Limit != want.Limit || got.Spaces[0] != "notes" || got.Tags[0] != "garden" || got.Where["kind"] != "guide" {
 		t.Errorf("service got %+v, want %+v", got, want)
 	}
 }
@@ -277,7 +277,7 @@ func TestServiceErrorsBecomeToolErrors(t *testing.T) {
 		want string
 	}{
 		{"conflict", api.Errorf(api.CodeConflict, "sha256 mismatch for a.md"), "conflict: sha256 mismatch for a.md"},
-		{"forbidden", api.Errorf(api.CodeForbidden, "zone is read-only"), "forbidden: zone is read-only"},
+		{"forbidden", api.Errorf(api.CodeForbidden, "space is read-only"), "forbidden: space is read-only"},
 		{"plain error", context.DeadlineExceeded, "internal: context deadline exceeded"},
 	}
 	for _, tt := range tests {

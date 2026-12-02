@@ -1,7 +1,7 @@
 # obs-srv：Markdown vault 服务 ERD
 
 - 日期：2026-11-30，2026-12-01 更新
-- 状态：服务、客户端、部署和对比验收已完成；鉴权（user、api-key、space）开发中，设计见 [鉴权设计](2026-12-01-auth-spaces.md)；现有 vault 尚未切换
+- 状态：服务、客户端、部署和对比验收已完成；鉴权（user、api-key、vault）开发中，设计见 [鉴权设计](2026-12-01-auth-vaults.md)；现有 vault 尚未切换
 - 范围：把 Obsidian vault 的能力做成无 UI 的 HTTP 服务，agent CLI 和 Looper 通过它读写 vault
 
 ## 1. 背景
@@ -33,7 +33,7 @@ vault 是一个目录：Markdown 文件加 `[[wikilink]]`，用 git 记录历史
 4. 一个镜像，支持独立 Docker 和 k8s 两种部署。
 5. 数据语义和 Obsidian 一致：链接解析、反链、断链、标签、属性、别名、大纲、待办、字数、模板、日记、Bases、搜索语法。有意保留的差异见第 13 节。
 6. 能独立替代 Obsidian：agent 用到的 Obsidian 能力，服务都有对应接口。
-7. 按 user、api-key、space 鉴权：一个服务管理多个互相隔离的 space，key 决定能访问哪些。
+7. 按 user、api-key、vault 鉴权：一个服务管理多个互相隔离的 vault，key 决定能访问哪些。
 
 非目标：
 
@@ -56,8 +56,8 @@ vault 是一个目录：Markdown 文件加 `[[wikilink]]`，用 git 记录历史
 | 外部改动 | 服务发现文件被别人改了，以 `external` 身份自动提交 |
 | 客户端 | agent CLI 用 `obs-cli` 命令加 skill；Looper 和其他 MCP 客户端用 MCP |
 | 写接口 | 整篇写入、精确替换、追加、改名、删除、批量提交 |
-| 调用方权限 | 不区分交互式和无人值守。key 绑定了某个 space 就能读写它，没绑定就看不到 |
-| 鉴权模型 | user、api-key、space。space 事先创建，带一段说明；写入时由 agent 对照说明选择 space |
+| 调用方权限 | 不区分交互式和无人值守。key 绑定了某个 vault 就能读写它，没绑定就看不到 |
+| 鉴权模型 | user、api-key、vault。vault 事先创建，带一段说明；写入时由 agent 对照说明选择 vault |
 | 配置 | 配置文件是唯一来源，热生效；可用 `obs-cli admin` 经只监听本机的管理接口修改 |
 | 对标 | Obsidian 的能力和数据语义；用 agent 的真实工作流验收 |
 | 分区规则 | 服务对所有调用方执行同一套规则 |
@@ -65,7 +65,7 @@ vault 是一个目录：Markdown 文件加 `[[wikilink]]`，用 git 记录历史
 | Looper | 现有的 vault 工具集整套换成对接 obs-srv 的新工具集 |
 | git 远端 | 不同步。git 只作为本地历史 |
 | 部署 | 本机 Docker 和 k8s 都在这一期交付 |
-| 切换 | 能力测评和 Obsidian 对齐、鉴权开发并测试完成后切换。现有 vault 作为 `default` space |
+| 切换 | 能力测评和 Obsidian 对齐、鉴权开发并测试完成后切换。现有 vault 作为 `default` vault |
 
 ## 4. 总体设计
 
@@ -80,13 +80,13 @@ Looper / 其他 MCP 客户端 ───MCP────────┤
 │                     ▲ 定时扫描文件变化                                       │
 └─────────────────────┼────────────────────────────────────────────────────────┘
                       ▼
-              每个 space 一个目录（Markdown + .git），服务独占
+              每个 vault 一个目录（Markdown + .git），服务独占
 ```
 
 - REST 是唯一的真实接口。MCP 和 `obs-cli` 都是它的薄封装，只做参数转换。
 - REST 采用 RPC 风格：每个操作一个路径（`/v1/search`、`/v1/read`、`/v1/apply` 等），请求和响应都是 JSON，统一用 POST（`/v1/status` 用 GET）。这样中文路径不用做 URL 编码，三种客户端共用 `pkg/api` 里的同一套类型。
 - 所有状态都能从 vault 目录重建。服务没有数据库。
-- 一个实例管理多个 space。每个 space 是一个独立的 vault，有自己的目录、git 仓库和索引，互不可见。
+- 一个实例管理多个 vault。每个 vault 互相独立，有自己的目录、git 仓库和索引，互不可见。
 
 ## 5. 数据与索引
 
@@ -184,19 +184,19 @@ Markdown 解析用 goldmark 加 wikilink 扩展。已实测：它能跳过代码
 
 ### 9.1 鉴权
 
-完整设计见 [鉴权设计](2026-12-01-auth-spaces.md)。要点：
+完整设计见 [鉴权设计](2026-12-01-auth-vaults.md)。要点：
 
-- 三个概念：space 是事先创建的独立 vault，带一段“放什么”的说明；user 是人或系统，记为 git 作者；api-key 属于一个 user，绑定若干 space。
-- key 绑定了的 space 可读可写，没绑定的完全不可见。
-- 请求带 `Authorization: Bearer <key>`，用请求头 `Obs-Space` 指明 space。key 只绑定一个 space 时可以省略。绑定多个时：搜索和 grep 覆盖全部并在结果里标明 space；其他操作（包括写入）必须指明，否则拒绝并列出可选的 space。
-- `whoami` 返回当前 key 绑定的 space 和说明，agent 据此决定写到哪里。
+- 三个概念：vault 是事先创建的独立笔记库，带一段“放什么”的说明；user 是人或系统，记为 git 作者；api-key 属于一个 user，绑定若干 vault。
+- key 绑定了的 vault 可读可写，没绑定的完全不可见。
+- 请求带 `Authorization: Bearer <key>`，用请求头 `Obs-Vault` 指明 vault。key 只绑定一个 vault 时可以省略。绑定多个时：搜索和 grep 覆盖全部并在结果里标明 vault；其他操作（包括写入）必须指明，否则拒绝并列出可选的 vault。
+- `whoami` 返回当前 key 绑定的 vault 和说明，agent 据此决定写到哪里。
 - 配置文件里只存 key 的 SHA-256。配置热生效；也可以用 `obs-cli admin` 通过管理接口修改。管理接口只监听回环地址，用独立的管理凭证：admin 账号（新部署创建 `admin`，随机初始密码写在配置文件旁边的 `initial-admin-password`，第一次登录强制改密，改完文件删除）或 admin key（自动化用）。
 - 主端口默认不限制 `Host` 和 `Origin`（服务会部署在任意域名之后）：每个数据接口都要 API key，不带 key 的接口（`/healthz`、`/readyz`）不泄露内容。`allowed_hosts` / `allowed_origins` 是可选加固，配置了就严格校验（`Host` 不在列表里、或带了不在列表里的 `Origin` 都返回 403），用于防止浏览器里的恶意网页通过 DNS 重绑定访问本机端口。
 - 同一来源连续 10 次鉴权失败后，该来源的失败请求限流 1 分钟（返回 429）；带有效 key 的请求始终放行，因此网页无法靠刷失败请求锁死共用 127.0.0.1 的其他本地客户端。
 
 ### 9.2 分区规则
 
-分区规则在 space 内部生效，对所有 key 相同。区的定义写在服务的配置文件里，每个区一条：路径前缀、是否进 git、写入策略、是否默认参与搜索、是否标记为不可信。默认配置对应现有的 vault 规范：
+分区规则在 vault 内部生效，对所有 key 相同。区的定义写在服务的配置文件里，每个区一条：路径前缀、是否进 git、写入策略、是否默认参与搜索、是否标记为不可信。默认配置对应现有的 vault 规范：
 
 | 区 | 读 | 写 | 搜索 |
 |---|---|---|---|
@@ -227,7 +227,7 @@ Markdown 解析用 goldmark 加 wikilink 扩展。已实测：它能跳过代码
 
 ```
 obs-cli search "稳定性 口径" --limit 5
-obs-cli grep 'status:\s*obsolete' --zone codex-mem
+obs-cli grep 'status:\s*obsolete' --space codex-mem
 obs-cli ls 'codex-mem/项目/*'
 obs-cli read codex-mem/TODO.md --lines 1-40
 obs-cli backlinks codex-mem/项目/obs-srv.md
@@ -240,8 +240,8 @@ obs-cli apply changes.json -m "新增笔记并更新索引"
 - 输出默认是给人和 agent 读的纯文本，`--json` 输出结构化结果。
 - 首次使用运行 `obs-cli login`：输入服务地址和 API key（输入不回显），用 `whoami` 验证通过后保存。key 单独存成只有自己能读的文件，不出现在命令行参数和 shell 历史里。脚本用 `--api-key-stdin`。
 - 没有配置 API key 时：在终端里运行会询问是否现在配置；agent 或脚本运行（没有终端）时不提问，直接报错并提示运行 `obs-cli login`。
-- 服务地址和 API key 也可以从环境变量（`OBS_URL`、`OBS_API_KEY`）或配置文件（`api_key_file` 等）读取。旧名字 `OBS_TOKEN`、`token_file` 仍然有效。配置文件支持多个实例，用 `--vault <名字>` 切换；用 `--space`（或 `OBS_SPACE`）指明 space。
-- `obs-cli whoami` 查看当前 key 能用的 space；`obs-cli admin ...` 管理 space、user 和 key（先 `obs-cli admin login`，或用 `OBS_ADMIN_KEY`）；`obs-cli admin passwd` 改密，忘记密码用 `obs-srv admin-password reset`。
+- 服务地址和 API key 也可以从环境变量（`OBS_URL`、`OBS_API_KEY`）或配置文件（`api_key_file` 等）读取。旧名字 `OBS_TOKEN`、`token_file` 仍然有效。配置文件支持多个实例，用 `--profile <名字>` 切换；用 `--vault`（或 `OBS_VAULT`）指明 vault。
+- `obs-cli whoami` 查看当前 key 能用的 vault；`obs-cli admin ...` 管理 vault、user 和 key（先 `obs-cli admin login`，或用 `OBS_ADMIN_KEY`）；`obs-cli admin passwd` 改密，忘记密码用 `obs-srv admin-password reset`。
 
 ### 10.2 skill
 
@@ -265,9 +265,9 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 
 | 变量 | 含义 | 默认值 |
 |---|---|---|
-| `OBS_VAULT_DIR` | vault 目录 | `/vault` |
+| `OBS_DATA_DIR` | 数据目录。vault 的目录默认是 `<数据目录>/<名字>`；没有 `vaults` 时数据目录本身就是唯一的 vault `default`。旧名字 `OBS_VAULT_DIR` 仍然有效 | `/vault` |
 | `OBS_LISTEN` | 监听地址 | `0.0.0.0:8080` |
-| `OBS_CONFIG` | 配置文件路径（space、user、key、区的定义、可选的允许 Host） | `/etc/obs-srv/config.yaml` |
+| `OBS_CONFIG` | 配置文件路径（vault、user、key、区的定义、可选的允许 Host） | `/etc/obs-srv/config.yaml` |
 | `OBS_READONLY` | 只读模式：只建索引和提供读接口，不提交外部改动，写接口返回 403 | `false` |
 | `OBS_SCAN_INTERVAL` | 扫描间隔 | `2s` |
 | `OBS_EXTERNAL_QUIET` | 外部改动静止多久后提交 | `60s` |
@@ -287,7 +287,7 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 数据隔离：obs-srv 独占自己的数据，不和 Obsidian 或其他程序共享目录。
 
 - 仓库和发布包（`deploy/`）里的 `deploy/compose/docker-compose.yaml` 不含 build，拉取 `ghcr.io/foolzzz/obs-srv:$OBS_VERSION`（`OBS_IMAGE` 可整体覆盖），把 Docker 命名卷挂到 `/vault`，配置目录以可写方式挂到 `/etc/obs-srv`，API 端口和管理端口都只映射到宿主机的 `127.0.0.1`。从源码本地构建用 `make compose-up`（叠加 `docker-compose.build.yaml`）。
-- 运维不依赖 make，只用发布的二进制和镜像：第一次使用用 `obs-cli admin import --space S DIR` 从现有 vault 导入（含 git 历史和隐藏目录）；`obs-cli admin backup`（git bundle，全部历史）、`obs-cli admin archive`（tar.gz，含不进 git 的区）和 `obs-cli admin space list`（状态）负责备份和查看，都是在持有 space 写锁时取快照。细节见 `docs/deploy.md`。make 只留给开发者（构建、测试、打包、本地构建镜像）。
+- 运维不依赖 make，只用发布的二进制和镜像：第一次使用用 `obs-cli admin import --vault V DIR` 从现有 vault 导入（含 git 历史和隐藏目录）；`obs-cli admin backup`（git bundle，全部历史）、`obs-cli admin archive`（tar.gz，含不进 git 的区）和 `obs-cli admin vault list`（状态）负责备份和查看，都是在持有 vault 写锁时取快照。细节见 `docs/deploy.md`。make 只留给开发者（构建、测试、打包、本地构建镜像）。
 - 选择命名卷的原因（实测）：Linux 文件系统上单写者写入 P99 约 20ms；经 macOS Docker Desktop 挂载宿主机目录（virtiofs）时 P99 约 1.7s。
 - 仍可改为挂载宿主机目录（compose 文件里有注释掉的写法），代价是慢，且目录可能被其他程序改动（改动会被当作外部改动提交）。
 
@@ -302,9 +302,9 @@ git 对“目录属主可疑”的检查由每条 git 命令带 `-c safe.directo
 
 默认只在集群内访问。要不要对外，由部署时选哪一层决定。
 
-vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每个 space 一个子目录。导入、备份和在真实集群上的端到端验证见 `docs/deploy.md`。CI 每个 PR 都在 kind 集群上跑一遍端到端测试：部署、读写、重启后数据和历史仍在、导入、备份、集群内访问。
+vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每个 vault 一个子目录。导入、备份和在真实集群上的端到端验证见 `docs/deploy.md`。CI 每个 PR 都在 kind 集群上跑一遍端到端测试：部署、读写、重启后数据和历史仍在、导入、备份、集群内访问。
 
-管理接口不进 Service：本机 Docker 把容器的 6066 端口发布到宿主机的 `127.0.0.1:6066`，在 k8s 里用 `kubectl port-forward pod/obs-srv-0 6066`，然后在本机直接运行 `obs-cli admin ...`（先 `obs-cli admin login`）。备份用 `obs-cli admin backup|archive --space S`，由服务在持有该 space 写锁时生成快照。
+管理接口不进 Service：本机 Docker 把容器的 6066 端口发布到宿主机的 `127.0.0.1:6066`，在 k8s 里用 `kubectl port-forward pod/obs-srv-0 6066`，然后在本机直接运行 `obs-cli admin ...`（先 `obs-cli admin login`）。备份用 `obs-cli admin backup|archive --vault V`，由服务在持有该 vault 写锁时生成快照。
 
 ### 11.3 发布
 
@@ -322,21 +322,21 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 
 ## 12. 可观测
 
-指标（Prometheus 格式）在单独的端口上提供（`OBS_METRICS_LISTEN`，默认只在本机可访问），不在 API 端口上。原因是指标里有 space 和 user 的名字，而 key 没绑定的 space 连名字都不应该看到。
+指标（Prometheus 格式）在单独的端口上提供（`OBS_METRICS_LISTEN`，默认只在本机可访问），不在 API 端口上。原因是指标里有 vault 和 user 的名字，而 key 没绑定的 vault 连名字都不应该看到。
 
-- `obs_srv_requests_total{op,user,space,code}`、`obs_srv_request_duration_seconds{op}`：跨 space 搜索的 `space` 记为 `*`
-- `obs_srv_denied_total{user,zone,op,reason}`：被分区规则或路径校验拒绝的请求
+- `obs_srv_requests_total{op,user,vault,code}`、`obs_srv_request_duration_seconds{op}`：跨 vault 搜索的 `vault` 记为 `*`
+- `obs_srv_denied_total{user,space,op,reason}`：被分区规则或路径校验拒绝的请求
 - `obs_srv_write_total{user,op,result}`：result 取 ok、conflict、error
 - `obs_auth_failures_total{reason}`、`obs_config_reload_total{result}`、`obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total`：鉴权、配置热加载和管理接口
 - `obs_srv_external_commits_total`：外部改动的提交次数
-- `obs_srv_index_notes{space}`、`obs_srv_index_unresolved_links{space,zone}`
+- `obs_srv_index_notes{vault}`、`obs_srv_index_unresolved_links{vault,space}`
 - `obs_srv_index_lag_seconds`：距离上一次扫描完成的时间
 - `obs_srv_index_rebuild_seconds`
 - `obs_srv_git_errors_total{op}`
 
-日志：JSON 格式，每个请求一条，含请求 id、user、key 名、space、操作、路径、耗时、结果。不记录笔记正文、key 和它的哈希。
+日志：JSON 格式，每个请求一条，含请求 id、user、key 名、vault、操作、路径、耗时、结果。不记录笔记正文、key 和它的哈希。
 
-健康检查：`/healthz` 表示进程存活；`/readyz` 表示所有 space 的索引都已建完，并且最近一次扫描在 30 秒内。`/readyz` 对外只返回是否就绪，哪个 space 没就绪只写进日志。
+健康检查：`/healthz` 表示进程存活；`/readyz` 表示所有 vault 的索引都已建完，并且最近一次扫描在 30 秒内。`/readyz` 对外只返回是否就绪，哪个 vault 没就绪只写进日志。
 
 告警：
 
@@ -390,7 +390,7 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
   - 100 次写入后，`git diff` 只包含预期的行。
   - 越权请求（路径穿越、符号链接、未登记的生成区目录、不带 `allow_mine` 写个人区）全部被拒。
 - 性能（`tools/bench`，结果见 `docs/bench.md`）：读，8 并发 P99 约 14 毫秒。写，在 Linux 本地盘上（命名卷、k8s）P99 约 20 毫秒；在 macOS 上原生运行 P99 0.5–0.9 秒，经 Docker Desktop 挂载宿主机目录约 1.7 秒，所以本机用命名卷。
-- 鉴权的测试项见 [鉴权设计](2026-12-01-auth-spaces.md) 第 13 节。
+- 鉴权的测试项见 [鉴权设计](2026-12-01-auth-vaults.md) 第 13 节。
 
 ## 15. 范围
 
@@ -401,14 +401,14 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 - obs-cli 和 skill，`obs-cli login` 首次配置引导。
 - Docker 镜像、`docker-compose.yaml`（命名卷）、k8s 清单，导入、导出、备份命令；k8s 在 kind 集群上的端到端验证进了 CI。
 - 发布流程：GitHub release（Linux、macOS）和 ghcr.io 镜像；MIT 许可证。
-- 鉴权：user、api-key、space，配置热生效，管理接口。
+- 鉴权：user、api-key、vault，配置热生效，管理接口。
 - 示例 vault、测试、对比工具、压测工具、工作流回放工具。
 - Looper 的 obs-srv 后端（在 Looper 仓库）。
 
 之后：
 
-- 现有 vault 的切换：导入为 `default` space，改全局指令和 vault 规范，给各 agent CLI 加权限配置，打开 Looper 的 obs-srv 后端，停用 obsidian-cli skill。
-- 跨 space 的链接写法、只读的 key、space 内按分区授权。
+- 现有 vault 的切换：导入为 `default` vault，改全局指令和 vault 规范，给各 agent CLI 加权限配置，打开 Looper 的 obs-srv 后端，停用 obsidian-cli skill。
+- 跨 vault 的链接写法、只读的 key、vault 内按分区授权。
 - 语义检索。
 
 ## 16. 风险
@@ -420,11 +420,11 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 | agent 有 shell 权限，可以绕过服务 | 绕过的写入不受分区规则约束；绕过的读取拿不到“不可信”标注 | 写入会变成 `external` 提交，事后能发现；读取无法发现，接受这个限制 |
 | 数据只存在一个卷或一个 PVC 里，不同步到远端 | 存储损坏会丢失全部内容和历史 | `obs-cli admin backup`（git bundle）和 `obs-cli admin archive`（打包），备份文件要拷到别的机器；定期执行需要单独安排 |
 | 服务挂掉 | 所有 agent 都无法读写 vault | 容器自动重启；冷启动 < 5 秒；紧急情况下可以直接读文件 |
-| key 泄露 | 未授权读写它绑定的 space | 只存哈希；每个客户端独立的 key，可单独吊销并在几秒内生效；key 只能访问绑定的 space；本机只映射到回环地址 |
+| key 泄露 | 未授权读写它绑定的 vault | 只存哈希；每个客户端独立的 key，可单独吊销并在几秒内生效；key 只能访问绑定的 vault；本机只映射到回环地址 |
 | 初始密码文件在第一次改密前可读 | 能读配置目录的本机程序（包括 agent）能登录并给自己签发 key | 随机密码，不是公开默认值；第一次登录强制改密后文件删除；只在全新配置上创建；不进历史和日志；改密、重置都留审计记录 |
 | 失败登录触发限流 | 本机程序或网页可以把登录封 5 分钟 | admin key、已有 session 和本机 `admin-password reset` 不受影响 |
 | admin key 泄露 | 攻击者能访问回环端口时，可以给自己签发任意 key | 管理接口只监听回环地址；admin key 只能在本机生成并强制过期；管理操作全部审计 |
-| agent 把内容写错 space | 知识放错地方，或被不该看到的 agent 看到 | 写入必须明确指定 space；每个 space 有说明；key 只绑定必要的 space |
+| agent 把内容写错 vault | 知识放错地方，或被不该看到的 agent 看到 | 写入必须明确指定 vault；每个 vault 有说明；key 只绑定必要的 vault |
 | Docker 在 macOS 上挂载宿主机目录的写入性能 | 写入 P99 约 1.7 秒 | 本机用命名卷，P99 约 20 毫秒 |
 
 ## 附：技术选型

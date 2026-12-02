@@ -17,14 +17,14 @@ func TestParityCommandRequests(t *testing.T) {
 		want map[string]any
 	}{
 		{"outline", []string{"outline", "[[note]]", "--from", "a.md"}, api.PathOutline, map[string]any{"path": "[[note]]", "from": "a.md"}},
-		{"aliases", []string{"aliases", "--zone", "mine", "--zone", "inbox"}, api.PathAliases, map[string]any{"zones": []any{"mine", "inbox"}}},
+		{"aliases", []string{"aliases", "--space", "mine", "--space", "inbox"}, api.PathAliases, map[string]any{"spaces": []any{"mine", "inbox"}}},
 		{"orphans", []string{"orphans"}, api.PathOrphans, map[string]any{}},
-		{"orphans all", []string{"orphans", "--all", "--zone", "mine"}, api.PathOrphans, map[string]any{"all": true, "zones": []any{"mine"}}},
+		{"orphans all", []string{"orphans", "--all", "--space", "mine"}, api.PathOrphans, map[string]any{"all": true, "spaces": []any{"mine"}}},
 		{"deadends all", []string{"deadends", "--all"}, api.PathDeadends, map[string]any{"all": true}},
-		{"folders prefix", []string{"folders", "notes/", "--zone", "mine"}, api.PathFolders, map[string]any{"prefix": "notes/", "zones": []any{"mine"}}},
+		{"folders prefix", []string{"folders", "notes/", "--space", "mine"}, api.PathFolders, map[string]any{"prefix": "notes/", "spaces": []any{"mine"}}},
 		{"folders none", []string{"folders"}, api.PathFolders, map[string]any{}},
 		{"properties name", []string{"properties", "--name", "kind"}, api.PathProperties, map[string]any{"name": "kind"}},
-		{"tasks todo", []string{"tasks", "--todo", "--glob", "a/**", "--limit", "7", "--zone", "mine"}, api.PathTasks, map[string]any{"status": "todo", "path_glob": "a/**", "limit": float64(7), "zones": []any{"mine"}}},
+		{"tasks todo", []string{"tasks", "--todo", "--glob", "a/**", "--limit", "7", "--space", "mine"}, api.PathTasks, map[string]any{"status": "todo", "path_glob": "a/**", "limit": float64(7), "spaces": []any{"mine"}}},
 		{"tasks done", []string{"tasks", "--done"}, api.PathTasks, map[string]any{"status": "done"}},
 		{"tasks all", []string{"tasks"}, api.PathTasks, map[string]any{}},
 	}

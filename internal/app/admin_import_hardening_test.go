@@ -22,13 +22,13 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// A nested repository anywhere below the space root is not touched by
+// A nested repository anywhere below the vault root is not touched by
 // sanitizeGit. Once the server has committed it as a gitlink, every
 // `git status` the server runs spawns `git status` inside it, which reads
 // the nested .git/config: its core.fsmonitor runs as a shell command.
 func TestImportNestedRepositoryRunsNoProgram(t *testing.T) {
 	e := startAdmin(t)
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	marker := filepath.Join(t.TempDir(), "pwned")
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "note.md"), []byte(noteBody), 0o644); err != nil {
@@ -87,7 +87,7 @@ func TestImportKeepsRepositoryFormat(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := startAdmin(t)
-			token := e.freshSpace(t, "fresh")
+			token := e.freshVault(t, "fresh")
 			src := t.TempDir()
 			if err := os.WriteFile(filepath.Join(src, "note.md"), []byte(noteBody), 0o644); err != nil {
 				t.Fatal(err)
@@ -109,14 +109,14 @@ func TestImportKeepsRepositoryFormat(t *testing.T) {
 	}
 }
 
-// SpaceIsEmpty looks only at the work tree and at HEAD's tree, not at the
-// history. A space whose notes were all deleted still holds them in git; an
+// VaultIsEmpty looks only at the work tree and at HEAD's tree, not at the
+// history. A vault whose notes were all deleted still holds them in git; an
 // import without --force is accepted, and the old directory (with that
 // history) is then removed as "empty". Nothing is kept.
-func TestImportKeepsHistoryOfAnEmptiedSpace(t *testing.T) {
+func TestImportKeepsHistoryOfAnEmptiedVault(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	cl := e.client(token, "fresh")
 	writeNote(t, cl, "precious.md", "# Precious\n")
 	body := "---\nkind: topic\nsummary: test note.\n---\n# Precious\n"
@@ -139,15 +139,15 @@ func TestImportKeepsHistoryOfAnEmptiedSpace(t *testing.T) {
 	if m, _ := filepath.Glob(filepath.Join(e.root, ".fresh.replaced-*")); len(m) > 0 {
 		return
 	}
-	t.Fatalf("an import without --force replaced a space with history (a deleted note) and kept nothing: %+v", resp)
+	t.Fatalf("an import without --force replaced a vault with history (a deleted note) and kept nothing: %+v", resp)
 }
 
 // A client that drops the connection half way leaves no staging directory and
-// an unchanged, serving space.
+// an unchanged, serving vault.
 func TestImportClientDisconnect(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	pr, pw := io.Pipe()
 	go func() {
 		gz := gzip.NewWriter(pw)
@@ -176,7 +176,7 @@ func TestImportClientDisconnect(t *testing.T) {
 		t.Fatalf("staging directories left behind: %v", left)
 	}
 	if _, err := e.client(token, "fresh").Status(ctx); err != nil {
-		t.Fatalf("space not serving: %v", err)
+		t.Fatalf("vault not serving: %v", err)
 	}
 }
 
@@ -185,7 +185,7 @@ func TestImportClientDisconnect(t *testing.T) {
 // of directories (inodes, and a block each) past the cap.
 func TestImportCountsImplicitDirectories(t *testing.T) {
 	e := startAdmin(t) // test caps: 50 entries, 1 MiB
-	e.freshSpace(t, "fresh")
+	e.freshVault(t, "fresh")
 	var files []tarFile
 	for i := 0; i < 10; i++ {
 		files = append(files, tarFile{name: fmt.Sprintf("d%d/", i) + strings.Repeat("a/", 300) + "x.md", body: "x"})
@@ -209,10 +209,10 @@ func TestImportCountsImplicitDirectories(t *testing.T) {
 
 // A vault copied while git was running in it (Obsidian Git, a crash) carries a
 // stale .git/index.lock. sanitizeGit keeps it, the swap succeeds, and every
-// write to the space then fails until someone removes the file by hand.
+// write to the vault then fails until someone removes the file by hand.
 func TestImportDropsStaleGitLocks(t *testing.T) {
 	e := startAdmin(t)
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "note.md"), []byte(noteBody), 0o644); err != nil {
 		t.Fatal(err)
@@ -233,8 +233,8 @@ func TestImportDropsStaleGitLocks(t *testing.T) {
 // Only one import extracts at a time; a second gets 409 and changes nothing.
 func TestImportOneAtATime(t *testing.T) {
 	e := startAdmin(t)
-	e.freshSpace(t, "one")
-	e.freshSpace(t, "two")
+	e.freshVault(t, "one")
+	e.freshVault(t, "two")
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	e.ctl.h.importHook = func() error { entered <- struct{}{}; <-release; return nil }
@@ -260,10 +260,10 @@ func TestImportOneAtATime(t *testing.T) {
 }
 
 // Two forced imports in the same second keep two different replaced
-// directories, and the space directory is 0755 whatever the staging mode was.
+// directories, and the vault directory is 0755 whatever the staging mode was.
 func TestImportKeepsEveryReplacedDirectoryAndModes(t *testing.T) {
 	e := startAdmin(t)
-	e.freshSpace(t, "fresh")
+	e.freshVault(t, "fresh")
 	first := makeTarGz(t, tarFile{name: "codex-mem/topic/one.md", body: noteBody})
 	if _, err := e.importTar(t, "fresh", false, first); err != nil {
 		t.Fatal(err)
@@ -285,16 +285,16 @@ func TestImportKeepsEveryReplacedDirectoryAndModes(t *testing.T) {
 		}
 	}
 	if st, err := os.Stat(filepath.Join(e.root, "fresh")); err != nil || st.Mode().Perm() != 0o755 {
-		t.Errorf("space directory mode %v %v, want 0755", st.Mode().Perm(), err)
+		t.Errorf("vault directory mode %v %v, want 0755", st.Mode().Perm(), err)
 	}
 }
 
 // A repository that opens but does not work (its commit objects are gone) is
-// found by the probe, and the old space is put back and serves again.
+// found by the probe, and the old vault is put back and serves again.
 func TestImportBrokenRepositoryIsRolledBack(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	if _, err := e.importTar(t, "fresh", false, makeTarGz(t, tarFile{name: "codex-mem/topic/keep.md", body: noteBody})); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestImportBrokenRepositoryIsRolledBack(t *testing.T) {
 		t.Fatalf("the old content is not back: %v", rerr)
 	}
 	if r, serr := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); serr != nil || len(r.Hits) != 1 {
-		t.Fatalf("the old space does not serve: %+v %v", r, serr)
+		t.Fatalf("the old vault does not serve: %+v %v", r, serr)
 	}
 	writeNote(t, e.client(token, "fresh"), "codex-mem/topic/after.md", "# After\n")
 	for _, pat := range []string{".fresh.import-*", ".fresh.import-failed-*", ".fresh.replaced-*"} {
@@ -325,14 +325,14 @@ func TestImportBrokenRepositoryIsRolledBack(t *testing.T) {
 	}
 }
 
-// A swap that died between its two renames (the space directory is missing,
+// A swap that died between its two renames (the vault directory is missing,
 // its old content and the staging directory are next to it) is repaired at
 // startup; a missing directory alone, or a kept replaced directory alone, is
 // left as it is; stale staging directories are removed.
 func TestRecoverInterruptedImports(t *testing.T) {
 	root := t.TempDir()
-	cfg := &config.Config{VaultDir: root, ScanInterval: time.Second, ExternalQuiet: time.Second}
-	cfg, err := cfg.Parse([]byte("spaces:\n  - {name: died}\n  - {name: fresh}\n  - {name: kept}\ncallers:\n  - {name: a, token_sha256: " + auth.HashToken("x") + "}\n"))
+	cfg := &config.Config{DataDir: root, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	cfg, err := cfg.Parse([]byte("vaults:\n  - {name: died}\n  - {name: fresh}\n  - {name: kept}\ncallers:\n  - {name: a, token_sha256: " + auth.HashToken("x") + "}\n"))
 	_ = err
 	if cfg == nil {
 		t.Fatal(err)
@@ -346,9 +346,9 @@ func TestRecoverInterruptedImports(t *testing.T) {
 	mk(".died.replaced-20260101T000000.000000001Z/note.md", "old older")
 	mk(".died.replaced-20260101T000000.000000002Z/note.md", "old newest")
 	mk(".died.import-123/new.md", "staged")
-	// fresh: a new space (no directory) next to a kept replaced directory of another life.
+	// fresh: a new vault (no directory) next to a kept replaced directory of another life.
 	mk(".fresh.replaced-20260101T000000.000000001Z/note.md", "kept by the operator")
-	// kept: a normal space with a kept replaced directory and a stale staging directory.
+	// kept: a normal vault with a kept replaced directory and a stale staging directory.
 	mk("kept/note.md", "live")
 	mk(".kept.replaced-20260101T000000.000000001Z/note.md", "kept")
 	mk(".kept.import-failed-9/x.md", "stale")
@@ -366,13 +366,13 @@ func TestRecoverInterruptedImports(t *testing.T) {
 		t.Errorf("staging left: %v", m)
 	}
 	if _, err := os.Stat(filepath.Join(root, "fresh")); !os.IsNotExist(err) {
-		t.Error("a new space was filled from a replaced directory it never owned")
+		t.Error("a new vault was filled from a replaced directory it never owned")
 	}
 	if _, err := os.Stat(filepath.Join(root, ".fresh.replaced-20260101T000000.000000001Z")); err != nil {
 		t.Error("a kept replaced directory was touched")
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, "kept", "note.md")); string(b) != "live" {
-		t.Error("a live space was touched")
+		t.Error("a live vault was touched")
 	}
 	if _, err := os.Stat(filepath.Join(root, ".kept.import-failed-9")); !os.IsNotExist(err) {
 		t.Error("a stale staging directory was not removed")
@@ -384,14 +384,14 @@ func TestRecoverInterruptedImports(t *testing.T) {
 	ro := t.TempDir()
 	os.MkdirAll(filepath.Join(ro, ".r.replaced-20260101T000000.000000001Z"), 0o755)
 	os.MkdirAll(filepath.Join(ro, ".r.import-1"), 0o755)
-	roCfg := &config.Config{VaultDir: ro, ReadOnly: true, ScanInterval: time.Second, ExternalQuiet: time.Second}
-	roCfg, _ = roCfg.Parse([]byte("spaces:\n  - {name: r}\ncallers:\n  - {name: a, token_sha256: " + auth.HashToken("x") + "}\n"))
+	roCfg := &config.Config{DataDir: ro, ReadOnly: true, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	roCfg, _ = roCfg.Parse([]byte("vaults:\n  - {name: r}\ncallers:\n  - {name: a, token_sha256: " + auth.HashToken("x") + "}\n"))
 	recoverInterruptedImports(roCfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if _, err := os.Stat(filepath.Join(ro, "r")); !os.IsNotExist(err) {
-		t.Error("a read-only server restored a space")
+		t.Error("a read-only server restored a vault")
 	}
 	if _, err := os.Stat(filepath.Join(root, ".kept.replaced-20260101T000000.000000001Z")); err != nil {
-		t.Error("a kept replaced directory next to a live space was removed")
+		t.Error("a kept replaced directory next to a live vault was removed")
 	}
 }
 
@@ -401,7 +401,7 @@ func TestImportStalledUploadIsGivenUp(t *testing.T) {
 	admin.SetUploadStall(500 * time.Millisecond)
 	defer admin.SetUploadStall(old)
 	e := startAdmin(t)
-	token := e.freshSpace(t, "fresh")
+	token := e.freshVault(t, "fresh")
 	pr, pw := io.Pipe()
 	go func() {
 		gz := gzip.NewWriter(pw)
@@ -423,7 +423,7 @@ func TestImportStalledUploadIsGivenUp(t *testing.T) {
 		t.Errorf("the stalled upload held the connection for %v", time.Since(start))
 	}
 	if _, err := e.client(token, "fresh").Status(context.Background()); err != nil {
-		t.Errorf("the space stopped serving: %v", err)
+		t.Errorf("the vault stopped serving: %v", err)
 	}
 	if left := stagingLeftovers(t, e.root); len(left) > 0 {
 		t.Errorf("staging left: %v", left)
@@ -435,7 +435,7 @@ func TestImportStalledUploadIsGivenUp(t *testing.T) {
 // a top-level .GIT is refused too.
 func TestImportRejectsDotGitVariants(t *testing.T) {
 	e := startAdmin(t)
-	e.freshSpace(t, "fresh")
+	e.freshVault(t, "fresh")
 	for _, name := range []string{
 		"a/.git/config", "a/.GIT/config", "a/.Git/HEAD", "a/.git./config", "a/.git /config",
 		"a/.g\u200cit/config", "a/git~1/config", "a/b/c/.git", ".GIT/config", "a/.git",
@@ -451,7 +451,7 @@ func TestImportRejectsDotGitVariants(t *testing.T) {
 // stays under the depth limit.
 func TestImportCountsImplicitDirectoriesShallow(t *testing.T) {
 	e := startAdmin(t) // cap 50
-	e.freshSpace(t, "fresh")
+	e.freshVault(t, "fresh")
 	var files []tarFile
 	for i := 0; i < 10; i++ {
 		files = append(files, tarFile{name: fmt.Sprintf("d%d/", i) + strings.Repeat("a/", 20) + "x.md", body: "x"})
@@ -464,7 +464,7 @@ func TestImportCountsImplicitDirectoriesShallow(t *testing.T) {
 // before the fix; it is valid tar.
 func TestImportDirectoryEntryAfterItsContents(t *testing.T) {
 	e := startAdmin(t)
-	e.freshSpace(t, "fresh")
+	e.freshVault(t, "fresh")
 	_, err := e.importTar(t, "fresh", false, makeTarGz(t,
 		tarFile{name: "codex-mem/topic/a.md", body: noteBody},
 		tarFile{name: "codex-mem/", typeflag: tar.TypeDir, mode: 0o755},
@@ -478,7 +478,7 @@ func TestImportDirectoryEntryAfterItsContents(t *testing.T) {
 // decompressed and thrown away without counting toward OBS_IMPORT_MAX_BYTES.
 func TestImportRootEntryDataIsCapped(t *testing.T) {
 	e := startAdmin(t) // byte cap 1 MiB
-	e.freshSpace(t, "fresh")
+	e.freshVault(t, "fresh")
 	big := strings.Repeat("\x00", 4<<20)
 	_, err := e.importTar(t, "fresh", false, makeTarGz(t,
 		tarFile{name: ".", body: big}, // a regular-file header named "." (cleans to the root, so it is skipped)

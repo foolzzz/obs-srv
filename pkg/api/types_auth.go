@@ -5,33 +5,33 @@ import (
 	"time"
 )
 
-// HeaderSpace names the space a request works on. When it is omitted and
-// the key is bound to one space, that space is used. When the key is bound
+// HeaderVault names the vault a request works on. When it is omitted and
+// the key is bound to one vault, that vault is used. When the key is bound
 // to several: search and grep cover all of them, and every other call
-// (writes included) fails with CodeSpaceRequired.
-const HeaderSpace = "Obs-Space"
+// (writes included) fails with CodeVaultRequired.
+const HeaderVault = "Obs-Vault"
 
 // PathWhoami describes the key a request authenticated with. It takes no
-// space.
+// vault.
 const PathWhoami = "/v1/whoami"
 
-var spaceNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+var vaultNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// ValidSpaceName reports whether s is a well-formed space name: 1 to 32
+// ValidVaultName reports whether s is a well-formed vault name: 1 to 32
 // characters, lowercase letters, digits and '-', not starting with '-'.
-func ValidSpaceName(s string) bool { return spaceNameRE.MatchString(s) }
+func ValidVaultName(s string) bool { return vaultNameRE.MatchString(s) }
 
-// SpaceGrant is one space bound to a key. A bound space can be read and
-// written; any other space is invisible to the key.
-type SpaceGrant struct {
+// VaultGrant is one vault bound to a key. A bound vault can be read and
+// written; any other vault is invisible to the key.
+type VaultGrant struct {
 	Name        string `json:"name"`
-	Description string `json:"description,omitempty"` // what belongs in the space, from the config; agents choose where to write by it
+	Description string `json:"description,omitempty"` // what belongs in the vault, from the config; agents choose where to write by it
 }
 
 // WhoamiResponse describes the authenticated key.
 type WhoamiResponse struct {
 	User    string       `json:"user"`
 	Key     string       `json:"key"`
-	Spaces  []SpaceGrant `json:"spaces"` // every space bound to the key, by name
+	Vaults  []VaultGrant `json:"vaults"` // every vault bound to the key, by name
 	Expires *time.Time   `json:"expires,omitempty"`
 }

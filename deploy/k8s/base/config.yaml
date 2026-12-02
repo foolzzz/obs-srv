@@ -7,11 +7,11 @@
 # a placeholder. It is not the hash of any real token.
 # Generate a token with `obs-srv gen-token` and store only the SHA-256.
 
-# Each space is an independent vault in /vault/<name> (override with dir:).
-# The config file lives in /vault/.obs-srv, outside every space. The server
-# refuses a config file inside a space: it holds key hashes and would be
+# Each vault is a separate set of notes in /vault/<name> (override with dir:).
+# The config file lives in /vault/.obs-srv, outside every vault. The server
+# refuses a config file inside a vault: it holds key hashes and would be
 # committed with the notes.
-spaces:
+vaults:
   - name: default
     description: General knowledge and memory
 
@@ -34,10 +34,10 @@ callers:
 # allowed_origins:
 #   - https://notes.example.com
 
-# Optional zone rules. Omit the key to use the built-in zones.
-# Each zone: name, prefix, git (commit writes), write (allow, flag,
+# Optional space rules. Omit the key to use the built-in spaces.
+# Each space: name, prefix, git (commit writes), write (allow, flag,
 # registered, or deny), search_default. write=flag also needs flag.
-# zones:
+# spaces:
 #   - name: recipes
 #     prefix: recipes/
 #     git: true

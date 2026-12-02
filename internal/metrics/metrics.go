@@ -37,15 +37,15 @@ type Metrics struct {
 func New() *Metrics {
 	m := &Metrics{reg: prometheus.NewRegistry()}
 	m.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "obs_srv_requests_total", Help: "Requests by operation, caller, space and HTTP status code. Space is - when none was selected and * for a search over several spaces."},
-		[]string{"op", "caller", "space", "code"})
+		Name: "obs_srv_requests_total", Help: "Requests by operation, caller, vault and HTTP status code. Vault is - when none was selected and * for a search over several vaults."},
+		[]string{"op", "caller", "vault", "code"})
 	m.duration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name: "obs_srv_request_duration_seconds", Help: "Request latency by operation and space.",
+		Name: "obs_srv_request_duration_seconds", Help: "Request latency by operation and vault.",
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}},
-		[]string{"op", "space"})
+		[]string{"op", "vault"})
 	m.denied = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "obs_srv_denied_total", Help: "Requests denied by zone rules or path validation."},
-		[]string{"caller", "zone", "op", "reason"})
+		Name: "obs_srv_denied_total", Help: "Requests denied by space rules or path validation."},
+		[]string{"caller", "space", "op", "reason"})
 	m.writes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_srv_write_total", Help: "Write operations by result (ok, conflict, error)."},
 		[]string{"caller", "op", "result"})
@@ -53,16 +53,16 @@ func New() *Metrics {
 		Name: "obs_srv_external_commits_total", Help: "Commits created for out-of-band edits."})
 	m.indexNotes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "obs_srv_index_notes", Help: "Notes in the current index snapshot."},
-		[]string{"space"})
+		[]string{"vault"})
 	m.unresolved = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "obs_srv_index_unresolved_links", Help: "Unresolved links per zone."},
-		[]string{"space", "zone"})
+		Name: "obs_srv_index_unresolved_links", Help: "Unresolved links per space."},
+		[]string{"vault", "space"})
 	m.indexLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "obs_srv_index_lag_seconds", Help: "Seconds since the last completed scan."},
-		[]string{"space"})
+		[]string{"vault"})
 	m.rebuildSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "obs_srv_index_rebuild_seconds", Help: "Duration of the last full index rebuild."},
-		[]string{"space"})
+		[]string{"vault"})
 	m.authFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_auth_failures_total", Help: "Rejected bearer tokens by real reason (unknown, expired, disabled); clients always see the same 401."},
 		[]string{"reason"})
@@ -96,20 +96,20 @@ func (m *Metrics) Handler() http.Handler {
 }
 
 // Request records one finished HTTP request.
-func (m *Metrics) Request(op, caller, space, code string, seconds float64) {
+func (m *Metrics) Request(op, caller, vault, code string, seconds float64) {
 	if m == nil {
 		return
 	}
-	m.requests.WithLabelValues(op, caller, space, code).Inc()
-	m.duration.WithLabelValues(op, space).Observe(seconds)
+	m.requests.WithLabelValues(op, caller, vault, code).Inc()
+	m.duration.WithLabelValues(op, vault).Observe(seconds)
 }
 
-// Denied records a request rejected by zone rules or path validation.
-func (m *Metrics) Denied(caller, zone, op, reason string) {
+// Denied records a request rejected by space rules or path validation.
+func (m *Metrics) Denied(caller, space, op, reason string) {
 	if m == nil {
 		return
 	}
-	m.denied.WithLabelValues(caller, zone, op, reason).Inc()
+	m.denied.WithLabelValues(caller, space, op, reason).Inc()
 }
 
 // Write records the outcome of one write operation.
@@ -136,33 +136,33 @@ func (m *Metrics) GitError(op string) {
 	m.gitErrors.WithLabelValues(op).Inc()
 }
 
-// SetIndex updates one space's index gauges. unresolved maps zone name to
-// count; the caller passes every zone so none is left stale.
-func (m *Metrics) SetIndex(space string, notes int, unresolved map[string]int, lagSeconds float64) {
+// SetIndex updates one vault's index gauges. unresolved maps space name to
+// count; the caller passes every space so none is left stale.
+func (m *Metrics) SetIndex(vault string, notes int, unresolved map[string]int, lagSeconds float64) {
 	if m == nil {
 		return
 	}
-	m.indexNotes.WithLabelValues(space).Set(float64(notes))
+	m.indexNotes.WithLabelValues(vault).Set(float64(notes))
 	for z, n := range unresolved {
-		m.unresolved.WithLabelValues(space, z).Set(float64(n))
+		m.unresolved.WithLabelValues(vault, z).Set(float64(n))
 	}
-	m.indexLag.WithLabelValues(space).Set(lagSeconds)
+	m.indexLag.WithLabelValues(vault).Set(lagSeconds)
 }
 
-// SetRebuildSeconds records the duration of a space's last full rebuild.
-func (m *Metrics) SetRebuildSeconds(space string, s float64) {
+// SetRebuildSeconds records the duration of a vault's last full rebuild.
+func (m *Metrics) SetRebuildSeconds(vault string, s float64) {
 	if m == nil {
 		return
 	}
-	m.rebuildSeconds.WithLabelValues(space).Set(s)
+	m.rebuildSeconds.WithLabelValues(vault).Set(s)
 }
 
-// DropSpace removes a space's index series (the space is no longer served).
-func (m *Metrics) DropSpace(space string) {
+// DropVault removes a vault's index series (the vault is no longer served).
+func (m *Metrics) DropVault(vault string) {
 	if m == nil {
 		return
 	}
-	l := prometheus.Labels{"space": space}
+	l := prometheus.Labels{"vault": vault}
 	m.indexNotes.DeletePartialMatch(l)
 	m.unresolved.DeletePartialMatch(l)
 	m.indexLag.DeletePartialMatch(l)

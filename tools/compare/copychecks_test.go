@@ -223,7 +223,7 @@ func (w *world) Run(_ context.Context, bin string, args ...string) (string, erro
 func (w *world) Ls(context.Context, api.LsRequest) (api.LsResponse, error) {
 	var out api.LsResponse
 	for p := range w.srvFiles {
-		out.Entries = append(out.Entries, api.NoteMeta{Path: p, Zone: "scratch-zone", IsNote: true})
+		out.Entries = append(out.Entries, api.NoteMeta{Path: p, Space: "scratch-space", IsNote: true})
 	}
 	return out, nil
 }
@@ -870,7 +870,7 @@ func TestRunWritesReadAndCopyCheckResultsToTheReport(t *testing.T) {
 		return ""
 	}
 	cfg := copyCfg("task")
-	cfg.Zones, cfg.Out = []string{"codex-mem", "mine"}, t.TempDir()
+	cfg.Spaces, cfg.Out = []string{"codex-mem", "mine"}, t.TempDir()
 	cfg.ObsURL = "http://127.0.0.1:8080"
 	var stdout strings.Builder
 	if err := run(context.Background(), cfg, splitRunner{main, w}, f, w, &stdout); err != nil {

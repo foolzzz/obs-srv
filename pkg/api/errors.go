@@ -11,7 +11,7 @@ type ErrorCode string
 
 const (
 	CodeBadRequest    ErrorCode = "bad_request"
-	CodeSpaceRequired ErrorCode = "space_required" // the call must name a space; Details lists the candidates as []SpaceGrant
+	CodeVaultRequired ErrorCode = "vault_required" // the call must name a vault; Details lists the candidates as []VaultGrant
 	CodeUnauthorized  ErrorCode = "unauthorized"
 	CodeForbidden     ErrorCode = "forbidden"
 	CodeNotFound      ErrorCode = "not_found"
@@ -30,7 +30,7 @@ const (
 // HTTPStatus maps a code to its HTTP status.
 func (c ErrorCode) HTTPStatus() int {
 	switch c {
-	case CodeBadRequest, CodeSpaceRequired:
+	case CodeBadRequest, CodeVaultRequired:
 		return http.StatusBadRequest
 	case CodeUnauthorized:
 		return http.StatusUnauthorized

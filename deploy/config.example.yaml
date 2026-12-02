@@ -6,12 +6,12 @@
 # the client (obs-cli, an MCP client) sends the token itself.
 # The hash below is a placeholder. It is not the hash of any real token.
 
-# Spaces: independent vaults, each a directory <vault dir>/<name> (override
+# Vaults: independent sets of notes, each a directory <data dir>/<name> (override
 # with dir:) with its own git repository and index. List them explicitly: an
-# import (`obs-cli admin import`) needs a space directory under the vault
-# directory. Without this list the server would serve the vault directory itself
-# as one space named default. More spaces are added with `obs-cli admin space add`.
-spaces:
+# import (`obs-cli admin import`) needs a vault directory under the data
+# directory. Without this list the server would serve the data directory itself
+# as one vault named default. More vaults are added with `obs-cli admin vault add`.
+vaults:
   - name: default
     description: General knowledge and memory
 
@@ -34,10 +34,10 @@ callers:
 # allowed_origins:
 #   - https://notes.example.com
 
-# Optional zone rules. Omit the key to use the built-in zones.
-# Each zone: name, prefix, git (commit writes), write (allow, flag,
+# Optional space rules. Omit the key to use the built-in spaces.
+# Each space: name, prefix, git (commit writes), write (allow, flag,
 # registered, or deny), search_default. write=flag also needs flag.
-# zones:
+# spaces:
 #   - name: recipes
 #     prefix: recipes/
 #     git: true

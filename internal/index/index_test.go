@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 )
 
 const sampleVault = "../../testdata/vault"
 
 func newTestIndex(t *testing.T, root string) *Index {
 	t.Helper()
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestSampleVaultSnapshotShape(t *testing.T) {
 		}
 	}
 
-	zones := map[string]string{
+	spaces := map[string]string{
 		"AGENTS.md":                  "root",
 		"_templates/daily.md":        "root",
 		"codex-mem/topic/soil.md":    "codex-mem",
@@ -290,9 +290,9 @@ func TestSampleVaultSnapshotShape(t *testing.T) {
 		"generated/stray/orphan.md":  "generated",
 		"boards/garden-board.canvas": "root",
 	}
-	for p, z := range zones {
-		if f := snap.Files[p]; f == nil || f.Zone != z {
-			t.Errorf("zone of %q = %+v, want %q", p, f, z)
+	for p, z := range spaces {
+		if f := snap.Files[p]; f == nil || f.Space != z {
+			t.Errorf("space of %q = %+v, want %q", p, f, z)
 		}
 	}
 
@@ -561,7 +561,7 @@ func TestIndexScanDetectsChanges(t *testing.T) {
 }
 
 func TestIndexScanBuildsFirstSnapshotOnEmptyVault(t *testing.T) {
-	zs, _ := zone.NewSet(nil)
+	zs, _ := space.NewSet(nil)
 	ix := New(t.TempDir(), zs)
 	if _, err := ix.Scan(context.Background()); err != nil {
 		t.Fatal(err)
@@ -716,7 +716,7 @@ func TestIndexRefreshReloadsEvenWhenSizeAndMtimeMatch(t *testing.T) {
 func TestIndexRefreshBeforeFirstBuildDoesAFullScan(t *testing.T) {
 	root := t.TempDir()
 	copyDir(t, sampleVault, root)
-	zs, _ := zone.NewSet(zone.Default())
+	zs, _ := space.NewSet(space.Default())
 	ix := New(root, zs)
 	if _, err := ix.Refresh(context.Background(), []string{"mine/journal.md"}); err != nil {
 		t.Fatal(err)

@@ -23,21 +23,21 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-type spacesEnv struct {
+type vaultsEnv struct {
 	root, cfgPath, base, metricsBase string
 	ctl                              *Control
 }
 
 func tok(name string) string { return "tok-" + name }
 
-func keyYAML(name string, spaces ...string) string {
-	return fmt.Sprintf("{name: %s, sha256: %s, spaces: [%s]}", name, auth.HashToken(tok(name)), strings.Join(spaces, ", "))
+func keyYAML(name string, vaults ...string) string {
+	return fmt.Sprintf("{name: %s, sha256: %s, vaults: [%s]}", name, auth.HashToken(tok(name)), strings.Join(vaults, ", "))
 }
 
-// baseYAML is two spaces and a handful of keys covering every auth outcome.
+// baseYAML is two vaults and a handful of keys covering every auth outcome.
 func baseYAML() string {
 	return `
-spaces:
+vaults:
   - {name: alpha, description: "Alpha notes"}
   - {name: beta, description: "Beta notes"}
   - {name: default, description: "Default notes"}
@@ -46,7 +46,7 @@ users:
     keys:
       - ` + keyYAML("both", "alpha", "beta") + `
       - ` + keyYAML("onlyalpha", "alpha") + `
-      - {name: stale, sha256: ` + auth.HashToken(tok("stale")) + `, spaces: [alpha], expires: 2020-01-01}
+      - {name: stale, sha256: ` + auth.HashToken(tok("stale")) + `, vaults: [alpha], expires: 2020-01-01}
   - name: bob
     keys:
       - ` + keyYAML("onlybeta", "beta") + `
@@ -59,14 +59,14 @@ callers:
 `
 }
 
-func startSpaces(t *testing.T, yamlText string) *spacesEnv {
+func startVaults(t *testing.T, yamlText string) *vaultsEnv {
 	t.Helper()
-	return startSpacesEvery(t, yamlText, time.Hour) // reloads are triggered explicitly
+	return startVaultsEvery(t, yamlText, time.Hour) // reloads are triggered explicitly
 }
 
-func startSpacesEvery(t *testing.T, yamlText string, reloadEvery time.Duration) *spacesEnv {
+func startVaultsEvery(t *testing.T, yamlText string, reloadEvery time.Duration) *vaultsEnv {
 	t.Helper()
-	e := &spacesEnv{root: t.TempDir(), ctl: &Control{}}
+	e := &vaultsEnv{root: t.TempDir(), ctl: &Control{}}
 	e.cfgPath = filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(e.cfgPath, []byte(yamlText), 0o600); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func startSpacesEvery(t *testing.T, yamlText string, reloadEvery time.Duration) 
 	}
 	e.metricsBase = "http://" + mln.Addr().String()
 	base := &config.Config{
-		VaultDir: e.root, Listen: ln.Addr().String(), ConfigFile: e.cfgPath,
+		DataDir: e.root, Listen: ln.Addr().String(), ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
 	}
 	raw, _ := os.ReadFile(e.cfgPath)
@@ -120,12 +120,12 @@ func startSpacesEvery(t *testing.T, yamlText string, reloadEvery time.Duration) 
 	return e
 }
 
-func (e *spacesEnv) client(key, space string) *api.Client {
-	return &api.Client{BaseURL: e.base, Token: tok(key), Space: space}
+func (e *vaultsEnv) client(key, vault string) *api.Client {
+	return &api.Client{BaseURL: e.base, Token: tok(key), Vault: vault}
 }
 
 // setConfig rewrites the config file and reloads it now.
-func (e *spacesEnv) setConfig(t *testing.T, yamlText string) error {
+func (e *vaultsEnv) setConfig(t *testing.T, yamlText string) error {
 	t.Helper()
 	if err := os.WriteFile(e.cfgPath, []byte(yamlText), 0o600); err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func (e *spacesEnv) setConfig(t *testing.T, yamlText string) error {
 	return e.ctl.Reload()
 }
 
-func (e *spacesEnv) metrics(t *testing.T) string {
+func (e *vaultsEnv) metrics(t *testing.T) string {
 	t.Helper()
 	resp, err := http.Get(e.metricsBase + api.PathMetrics)
 	if err != nil {
@@ -156,7 +156,7 @@ func writeNote(t *testing.T, cl *api.Client, path, body string) {
 	}
 }
 
-func spaceNames(g []api.SpaceGrant) []string {
+func vaultNames(g []api.VaultGrant) []string {
 	out := []string{}
 	for _, s := range g {
 		out = append(out, s.Name)
@@ -164,8 +164,8 @@ func spaceNames(g []api.SpaceGrant) []string {
 	return out
 }
 
-func TestSpaceSelection(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+func TestVaultSelection(t *testing.T) {
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	writeNote(t, e.client("both", "alpha"), "codex-mem/topic/note.md", "# Note\n\nzebra in alpha\n")
 	writeNote(t, e.client("both", "beta"), "codex-mem/topic/note.md", "# Note\n\nzebra in beta\n")
@@ -174,80 +174,80 @@ func TestSpaceSelection(t *testing.T) {
 	tests := []struct {
 		name    string
 		key     string
-		space   string
+		vault   string
 		call    func(*api.Client) error
 		wantErr api.ErrorCode // empty = success
 		check   func(t *testing.T, err error)
 	}{
-		{name: "header on a bound space", key: "both", space: "beta",
+		{name: "header on a bound vault", key: "both", vault: "beta",
 			call: func(c *api.Client) error {
 				st, err := c.Status(ctx)
-				if err == nil && st.Space != "beta" {
-					return fmt.Errorf("status.space = %q", st.Space)
+				if err == nil && st.Vault != "beta" {
+					return fmt.Errorf("status.vault = %q", st.Vault)
 				}
 				return err
 			}},
-		{name: "unknown space", key: "both", space: "nope", wantErr: api.CodeForbidden,
+		{name: "unknown vault", key: "both", vault: "nope", wantErr: api.CodeForbidden,
 			call:  func(c *api.Client) error { _, err := c.Status(ctx); return err },
 			check: func(t *testing.T, err error) { unknownMsg = api.AsError(err).Message }},
-		{name: "unbound space", key: "onlyalpha", space: "beta", wantErr: api.CodeForbidden,
+		{name: "unbound vault", key: "onlyalpha", vault: "beta", wantErr: api.CodeForbidden,
 			call:  func(c *api.Client) error { _, err := c.Status(ctx); return err },
 			check: func(t *testing.T, err error) { unboundMsg = api.AsError(err).Message }},
-		{name: "malformed header", key: "both", space: "Bad_Name", wantErr: api.CodeBadRequest,
+		{name: "malformed header", key: "both", vault: "Bad_Name", wantErr: api.CodeBadRequest,
 			call: func(c *api.Client) error { _, err := c.Status(ctx); return err }},
-		{name: "no header, one space", key: "onlyalpha",
+		{name: "no header, one vault", key: "onlyalpha",
 			call: func(c *api.Client) error {
 				st, err := c.Status(ctx)
-				if err == nil && st.Space != "alpha" {
-					return fmt.Errorf("status.space = %q", st.Space)
+				if err == nil && st.Vault != "alpha" {
+					return fmt.Errorf("status.vault = %q", st.Vault)
 				}
 				return err
 			}},
-		{name: "no header, several spaces, read", key: "both", wantErr: api.CodeSpaceRequired,
+		{name: "no header, several vaults, read", key: "both", wantErr: api.CodeVaultRequired,
 			call: func(c *api.Client) error {
 				_, err := c.Read(ctx, api.ReadRequest{Paths: []string{"codex-mem/topic/note.md"}})
 				return err
 			},
 			check: func(t *testing.T, err error) {
 				raw, _ := json.Marshal(api.AsError(err).Details)
-				var g []api.SpaceGrant
+				var g []api.VaultGrant
 				if json.Unmarshal(raw, &g) != nil || len(g) != 2 || g[0].Name != "alpha" || g[0].Description != "Alpha notes" || g[1].Name != "beta" {
 					t.Errorf("details = %s", raw)
 				}
 			}},
-		{name: "no header, several spaces, write", key: "both", wantErr: api.CodeSpaceRequired,
+		{name: "no header, several vaults, write", key: "both", wantErr: api.CodeVaultRequired,
 			call: func(c *api.Client) error {
 				_, err := c.Apply(ctx, api.ApplyRequest{Reason: "x", Ops: []api.Op{{Op: api.OpAppend, Path: "codex-mem/topic/note.md", Text: "x"}}})
 				return err
 			}},
-		{name: "no header, several spaces, search fans out", key: "both",
+		{name: "no header, several vaults, search fans out", key: "both",
 			call: func(c *api.Client) error {
 				r, err := c.Search(ctx, api.SearchRequest{Query: "zebra"})
-				if err == nil && (len(r.Hits) != 2 || r.Hits[0].Space != "alpha" || r.Hits[1].Space != "beta" || r.Total != 2) {
+				if err == nil && (len(r.Hits) != 2 || r.Hits[0].Vault != "alpha" || r.Hits[1].Vault != "beta" || r.Total != 2) {
 					return fmt.Errorf("hits = %+v total %d", r.Hits, r.Total)
 				}
 				return err
 			}},
-		{name: "no header, several spaces, grep fans out", key: "both",
+		{name: "no header, several vaults, grep fans out", key: "both",
 			call: func(c *api.Client) error {
 				r, err := c.Grep(ctx, api.GrepRequest{Pattern: "zebra"})
-				if err == nil && (len(r.Matches) != 2 || r.Matches[0].Space != "alpha" || r.Matches[1].Space != "beta") {
+				if err == nil && (len(r.Matches) != 2 || r.Matches[0].Vault != "alpha" || r.Matches[1].Vault != "beta") {
 					return fmt.Errorf("matches = %+v", r.Matches)
 				}
 				return err
 			}},
-		{name: "one space still stamps search hits", key: "onlybeta",
+		{name: "one vault still stamps search hits", key: "onlybeta",
 			call: func(c *api.Client) error {
 				r, err := c.Search(ctx, api.SearchRequest{Query: "zebra"})
-				if err == nil && (len(r.Hits) != 1 || r.Hits[0].Space != "beta") {
+				if err == nil && (len(r.Hits) != 1 || r.Hits[0].Vault != "beta") {
 					return fmt.Errorf("hits = %+v", r.Hits)
 				}
 				return err
 			}},
-		{name: "header narrows a search to one space", key: "both", space: "alpha",
+		{name: "header narrows a search to one vault", key: "both", vault: "alpha",
 			call: func(c *api.Client) error {
 				r, err := c.Search(ctx, api.SearchRequest{Query: "zebra"})
-				if err == nil && (len(r.Hits) != 1 || r.Hits[0].Space != "alpha") {
+				if err == nil && (len(r.Hits) != 1 || r.Hits[0].Vault != "alpha") {
 					return fmt.Errorf("hits = %+v", r.Hits)
 				}
 				return err
@@ -255,7 +255,7 @@ func TestSpaceSelection(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.call(e.client(tc.key, tc.space))
+			err := tc.call(e.client(tc.key, tc.vault))
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -271,12 +271,12 @@ func TestSpaceSelection(t *testing.T) {
 		})
 	}
 	if unknownMsg == "" || unknownMsg != unboundMsg {
-		t.Errorf("unknown and unbound spaces must look identical: %q vs %q", unknownMsg, unboundMsg)
+		t.Errorf("unknown and unbound vaults must look identical: %q vs %q", unknownMsg, unboundMsg)
 	}
 }
 
 func TestAuthOutcomes(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+	e := startVaults(t, baseYAML())
 	bodies := map[string]string{}
 	for _, tc := range []struct{ name, token string }{
 		{"unknown", "tok-nobody"}, {"expired", tok("stale")}, {"disabled", tok("offkey")}, {"missing", ""},
@@ -309,31 +309,31 @@ func TestAuthOutcomes(t *testing.T) {
 			t.Errorf("metrics lack %q", want)
 		}
 	}
-	// A legacy caller is a user and key of the same name bound to the space "default" only.
+	// A legacy caller is a user and key of the same name bound to the vault "default" only.
 	w, err := e.client("legacy", "").Whoami(context.Background())
-	if err != nil || w.User != "legacy" || w.Key != "legacy" || !reflect.DeepEqual(spaceNames(w.Spaces), []string{"default"}) {
+	if err != nil || w.User != "legacy" || w.Key != "legacy" || !reflect.DeepEqual(vaultNames(w.Vaults), []string{"default"}) {
 		t.Errorf("legacy whoami = %+v, %v", w, err)
 	}
 }
 
 func TestWhoami(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+	e := startVaults(t, baseYAML())
 	w, err := e.client("both", "").Whoami(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.User != "alice" || w.Key != "both" || w.Expires != nil || len(w.Spaces) != 2 ||
-		w.Spaces[0] != (api.SpaceGrant{Name: "alpha", Description: "Alpha notes"}) || w.Spaces[1].Name != "beta" {
+	if w.User != "alice" || w.Key != "both" || w.Expires != nil || len(w.Vaults) != 2 ||
+		w.Vaults[0] != (api.VaultGrant{Name: "alpha", Description: "Alpha notes"}) || w.Vaults[1].Name != "beta" {
 		t.Errorf("whoami = %+v", w)
 	}
 	w, err = e.client("onlybeta", "").Whoami(context.Background())
-	if err != nil || !reflect.DeepEqual(spaceNames(w.Spaces), []string{"beta"}) {
+	if err != nil || !reflect.DeepEqual(vaultNames(w.Vaults), []string{"beta"}) {
 		t.Errorf("onlybeta whoami = %+v, %v", w, err)
 	}
 }
 
-func TestSpaceIsolation(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+func TestVaultIsolation(t *testing.T) {
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	alpha := e.client("both", "alpha")
 	beta := e.client("both", "beta")
@@ -375,7 +375,7 @@ func TestSpaceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(ra.Results[0].Content, "from alpha") || !strings.Contains(rb.Results[0].Content, "from beta") || ra.Results[0].SHA256 == rb.Results[0].SHA256 {
-		t.Errorf("same path leaked across spaces: %q vs %q", ra.Results[0].Content, rb.Results[0].Content)
+		t.Errorf("same path leaked across vaults: %q vs %q", ra.Results[0].Content, rb.Results[0].Content)
 	}
 	// Editing one leaves the other alone.
 	sha := ra.Results[0].SHA256
@@ -386,7 +386,7 @@ func TestSpaceIsolation(t *testing.T) {
 	if rb2.Results[0].SHA256 != rb.Results[0].SHA256 {
 		t.Error("edit in alpha changed beta")
 	}
-	// Each space has its own git repository.
+	// Each vault has its own git repository.
 	if _, err := os.Stat(filepath.Join(e.root, "alpha", ".git")); err != nil {
 		t.Errorf("alpha repo: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestSpaceIsolation(t *testing.T) {
 }
 
 func TestFanOutMerge(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	alpha, beta := e.client("both", "alpha"), e.client("both", "beta")
 	for _, n := range []string{"a1", "a2", "a3"} {
@@ -415,14 +415,14 @@ func TestFanOutMerge(t *testing.T) {
 	}
 	for i := 1; i < len(r.Hits); i++ {
 		a, b := r.Hits[i-1], r.Hits[i]
-		ok := a.Score > b.Score || (a.Score == b.Score && (a.Space < b.Space || (a.Space == b.Space && a.Path <= b.Path)))
+		ok := a.Score > b.Score || (a.Score == b.Score && (a.Vault < b.Vault || (a.Vault == b.Vault && a.Path <= b.Path)))
 		if !ok {
 			t.Errorf("hits out of order at %d: %+v then %+v", i, a, b)
 		}
 	}
 	for _, h := range r.Hits {
-		if h.Space == "" {
-			t.Errorf("hit without space: %+v", h)
+		if h.Vault == "" {
+			t.Errorf("hit without vault: %+v", h)
 		}
 	}
 	// limit applies after merging; total stays the sum.
@@ -430,10 +430,10 @@ func TestFanOutMerge(t *testing.T) {
 	if err != nil || len(r2.Hits) != 2 || r2.Total != 5 {
 		t.Fatalf("limited: %+v, %v", r2, err)
 	}
-	if r2.Hits[0].Path != r.Hits[0].Path || r2.Hits[0].Space != r.Hits[0].Space || r2.Hits[1].Path != r.Hits[1].Path {
+	if r2.Hits[0].Path != r.Hits[0].Path || r2.Hits[0].Vault != r.Hits[0].Vault || r2.Hits[1].Path != r.Hits[1].Path {
 		t.Errorf("limited result is not a prefix of the merged result")
 	}
-	// grep merges in space-name order and keeps its truncation semantics.
+	// grep merges in vault-name order and keeps its truncation semantics.
 	g, err := all.Grep(ctx, api.GrepRequest{Pattern: "fanword", Limit: 100})
 	if err != nil || len(g.Matches) != 5 || g.Truncated {
 		t.Fatalf("grep: %+v, %v", g, err)
@@ -443,8 +443,8 @@ func TestFanOutMerge(t *testing.T) {
 		if i >= 3 {
 			want = "beta"
 		}
-		if m.Space != want {
-			t.Errorf("grep match %d in %q, want %q", i, m.Space, want)
+		if m.Vault != want {
+			t.Errorf("grep match %d in %q, want %q", i, m.Vault, want)
 		}
 	}
 	g2, err := all.Grep(ctx, api.GrepRequest{Pattern: "fanword", Limit: 4})
@@ -463,7 +463,7 @@ func gitAuthors(t *testing.T, dir string) []string {
 }
 
 func TestGitAuthorAndHistoryKey(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	cl := e.client("both", "alpha")
 	writeNote(t, cl, "codex-mem/topic/who.md", "# Who\n")
@@ -475,7 +475,7 @@ func TestGitAuthorAndHistoryKey(t *testing.T) {
 		t.Errorf("history = %+v, %v", h, err)
 	}
 	st, err := cl.Status(ctx)
-	if err != nil || st.Caller != "alice" || st.Key != "both" || st.Space != "alpha" {
+	if err != nil || st.Caller != "alice" || st.Key != "both" || st.Vault != "alpha" {
 		t.Errorf("status = %+v, %v", st, err)
 	}
 	// A legacy caller keeps its old author and email.
@@ -486,7 +486,7 @@ func TestGitAuthorAndHistoryKey(t *testing.T) {
 }
 
 func TestHotReload(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	writeNote(t, e.client("both", "alpha"), "codex-mem/topic/keep.md", "# Keep\n\nkeepword\n")
 
@@ -516,13 +516,13 @@ func TestHotReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	w, err := e.client("onlyalpha", "").Whoami(ctx)
-	if err != nil || !reflect.DeepEqual(spaceNames(w.Spaces), []string{"alpha", "beta"}) || w.Spaces[0].Description != "Alpha, edited" {
+	if err != nil || !reflect.DeepEqual(vaultNames(w.Vaults), []string{"alpha", "beta"}) || w.Vaults[0].Description != "Alpha, edited" {
 		t.Errorf("rebound whoami = %+v, %v", w, err)
 	}
 
 	// An invalid config leaves the running one in place.
 	bad := strings.Replace(rebound, keyYAML("onlybeta", "beta"), keyYAML("onlybeta", "ghost"), 1)
-	if err := e.setConfig(t, bad); err == nil || !strings.Contains(err.Error(), "unknown space") {
+	if err := e.setConfig(t, bad); err == nil || !strings.Contains(err.Error(), "unknown vault") {
 		t.Fatalf("invalid config: err = %v", err)
 	}
 	if _, err := e.client("onlyalpha", "").Whoami(ctx); err != nil {
@@ -532,7 +532,7 @@ func TestHotReload(t *testing.T) {
 		t.Errorf("reload metrics:\n%s", grepLines(m, "obs_config_reload"))
 	}
 
-	// A new space is usable right away; its directory is created and initialised.
+	// A new vault is usable right away; its directory is created and initialised.
 	withGamma := strings.Replace(rebound, "users:\n", "  - {name: gamma, description: \"Gamma notes\"}\nusers:\n", 1)
 	withGamma = strings.Replace(withGamma, keyYAML("onlybeta", "beta"), keyYAML("onlybeta", "beta", "gamma"), 1)
 	if err := e.setConfig(t, withGamma); err != nil {
@@ -540,31 +540,31 @@ func TestHotReload(t *testing.T) {
 	}
 	gamma := e.client("onlybeta", "gamma")
 	writeNote(t, gamma, "codex-mem/topic/g.md", "# G\n\ngammaword\n")
-	if r, err := gamma.Search(ctx, api.SearchRequest{Query: "gammaword"}); err != nil || len(r.Hits) != 1 || r.Hits[0].Space != "gamma" {
+	if r, err := gamma.Search(ctx, api.SearchRequest{Query: "gammaword"}); err != nil || len(r.Hits) != 1 || r.Hits[0].Vault != "gamma" {
 		t.Errorf("gamma search: %+v, %v", r, err)
 	}
 	if _, err := os.Stat(filepath.Join(e.root, "gamma", ".git")); err != nil {
 		t.Errorf("gamma repo: %v", err)
 	}
 
-	// A removed space answers 403 and its data stays on disk.
+	// A removed vault answers 403 and its data stays on disk.
 	if err := e.setConfig(t, rebound); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gamma.Status(ctx); !api.IsCode(err, api.CodeForbidden) {
-		t.Errorf("removed space: %v", err)
+		t.Errorf("removed vault: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(e.root, "gamma", "codex-mem", "topic", "g.md")); err != nil {
-		t.Errorf("data of the removed space is gone: %v", err)
+		t.Errorf("data of the removed vault is gone: %v", err)
 	}
-	// Existing spaces were not disturbed by any of it.
+	// Existing vaults were not disturbed by any of it.
 	if r, err := e.client("both", "alpha").Search(ctx, api.SearchRequest{Query: "keepword"}); err != nil || len(r.Hits) != 1 {
 		t.Errorf("alpha after reloads: %+v, %v", r, err)
 	}
 }
 
-func TestReloadKeepsDirAndZones(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+func TestReloadKeepsDirAndSpaces(t *testing.T) {
+	e := startVaults(t, baseYAML())
 	moved := strings.Replace(baseYAML(), `{name: alpha, description: "Alpha notes"}`, `{name: alpha, description: "Alpha notes", dir: `+filepath.Join(e.root, "elsewhere")+`}`, 1)
 	if err := e.setConfig(t, moved); err != nil {
 		t.Fatal(err)
@@ -577,7 +577,7 @@ func TestReloadKeepsDirAndZones(t *testing.T) {
 }
 
 func TestConfigFilePolling(t *testing.T) {
-	e := startSpacesEvery(t, baseYAML(), 50*time.Millisecond)
+	e := startVaultsEvery(t, baseYAML(), 50*time.Millisecond)
 	ctx := context.Background()
 	withNew := strings.Replace(baseYAML(), "  - name: bob\n", "  - name: carol\n    keys:\n      - "+keyYAML("polled", "alpha")+"\n  - name: bob\n", 1)
 	if err := os.WriteFile(e.cfgPath, []byte(withNew), 0o600); err != nil {
@@ -605,7 +605,7 @@ func TestConfigFilePolling(t *testing.T) {
 
 // Requests in flight while configs are swapped must not race; run with -race.
 func TestReloadWhileServing(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	writeNote(t, e.client("both", "alpha"), "codex-mem/topic/r.md", "# R\n\nraceword\n")
 	stop := make(chan struct{})
@@ -646,15 +646,15 @@ func grepLines(s, sub string) string {
 	return strings.Join(out, "\n")
 }
 
-func TestMCPSpaces(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+func TestMCPVaults(t *testing.T) {
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	writeNote(t, e.client("both", "alpha"), "codex-mem/topic/m.md", "# M\n\nmcpword alpha\n")
 	writeNote(t, e.client("both", "beta"), "codex-mem/topic/m.md", "# M\n\nmcpword beta\n")
 
 	connect := func(key, header string) *mcp.ClientSession {
 		t.Helper()
-		rt := &headerTransport{token: tok(key), space: header}
+		rt := &headerTransport{token: tok(key), vault: header}
 		sess, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
 			Endpoint: e.base + api.PathMCP, HTTPClient: &http.Client{Transport: rt},
 		}, nil)
@@ -687,25 +687,25 @@ func TestMCPSpaces(t *testing.T) {
 	if out, isErr := call(sess, "obs_whoami", nil); isErr || !strings.Contains(out, `"both"`) || !strings.Contains(out, "Beta notes") {
 		t.Errorf("whoami: %v %s", isErr, out)
 	}
-	// space argument selects; without it a multi-space key must choose for reads.
-	if out, isErr := call(sess, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}, "space": "beta"}); isErr || !strings.Contains(out, "mcpword beta") {
+	// vault argument selects; without it a multi-vault key must choose for reads.
+	if out, isErr := call(sess, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}, "vault": "beta"}); isErr || !strings.Contains(out, "mcpword beta") {
 		t.Errorf("read beta: %v %s", isErr, out)
 	}
-	if out, isErr := call(sess, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}}); !isErr || !strings.Contains(out, "space_required") {
-		t.Errorf("read without space: %v %s", isErr, out)
+	if out, isErr := call(sess, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}}); !isErr || !strings.Contains(out, "vault_required") {
+		t.Errorf("read without vault: %v %s", isErr, out)
 	}
 	if out, isErr := call(sess, "obs_search", map[string]any{"query": "mcpword"}); isErr || !strings.Contains(out, `"alpha"`) || !strings.Contains(out, `"beta"`) {
 		t.Errorf("fan-out search: %v %s", isErr, out)
 	}
-	if out, isErr := call(sess, "obs_status", map[string]any{"space": "nope"}); !isErr || !strings.Contains(out, "forbidden") {
-		t.Errorf("unknown space: %v %s", isErr, out)
+	if out, isErr := call(sess, "obs_status", map[string]any{"vault": "nope"}); !isErr || !strings.Contains(out, "forbidden") {
+		t.Errorf("unknown vault: %v %s", isErr, out)
 	}
 	// The tool argument wins over the header.
 	hs := connect("both", "alpha")
 	if out, isErr := call(hs, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}}); isErr || !strings.Contains(out, "mcpword alpha") {
 		t.Errorf("header default: %v %s", isErr, out)
 	}
-	if out, isErr := call(hs, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}, "space": "beta"}); isErr || !strings.Contains(out, "mcpword beta") {
+	if out, isErr := call(hs, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}, "vault": "beta"}); isErr || !strings.Contains(out, "mcpword beta") {
 		t.Errorf("argument over header: %v %s", isErr, out)
 	}
 
@@ -714,7 +714,7 @@ func TestMCPSpaces(t *testing.T) {
 	if err := e.setConfig(t, narrowed); err != nil {
 		t.Fatal(err)
 	}
-	if out, isErr := call(sess, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}, "space": "beta"}); !isErr || !strings.Contains(out, "forbidden") {
+	if out, isErr := call(sess, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}, "vault": "beta"}); !isErr || !strings.Contains(out, "forbidden") {
 		t.Errorf("unbound after reload: %v %s", isErr, out)
 	}
 	// A revoked key fails on the next call of an open session.
@@ -727,19 +727,19 @@ func TestMCPSpaces(t *testing.T) {
 	}
 }
 
-type headerTransport struct{ token, space string }
+type headerTransport struct{ token, vault string }
 
 func (h *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+h.token)
-	if h.space != "" {
-		r.Header.Set(api.HeaderSpace, h.space)
+	if h.vault != "" {
+		r.Header.Set(api.HeaderVault, h.vault)
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }
 
 func TestMetricsAndReadyzAreNotOnTheAPIPort(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+	e := startVaults(t, baseYAML())
 	resp, err := http.Get(e.base + api.PathMetrics)
 	if err != nil {
 		t.Fatal(err)
@@ -753,8 +753,8 @@ func TestMetricsAndReadyzAreNotOnTheAPIPort(t *testing.T) {
 	}
 }
 
-func TestMCPCallsRecordTheirSpace(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+func TestMCPCallsRecordTheirVault(t *testing.T) {
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
 	sess, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint: e.base + api.PathMCP, HTTPClient: &http.Client{Transport: &headerTransport{token: tok("both")}},
@@ -763,28 +763,28 @@ func TestMCPCallsRecordTheirSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	if _, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "obs_status", Arguments: map[string]any{"space": "beta"}}); err != nil {
+	if _, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "obs_status", Arguments: map[string]any{"vault": "beta"}}); err != nil {
 		t.Fatal(err)
 	}
 	// The request's metric is recorded after its response has been written,
 	// so the scrape can run first: wait for it instead of reading once.
 	var m string
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if m = e.metrics(t); strings.Contains(m, `op="mcp",space="beta"`) || time.Now().After(deadline) {
+		if m = e.metrics(t); strings.Contains(m, `op="mcp",vault="beta"`) || time.Now().After(deadline) {
 			break
 		}
 	}
-	if !strings.Contains(m, `op="mcp",space="beta"`) {
-		t.Errorf("no mcp request counted for space beta:\n%s", grepLines(m, "op=\"mcp\""))
+	if !strings.Contains(m, `op="mcp",vault="beta"`) {
+		t.Errorf("no mcp request counted for vault beta:\n%s", grepLines(m, "op=\"mcp\""))
 	}
 }
 
-func TestFanOutSkipsSpacesWithoutTheZone(t *testing.T) {
+func TestFanOutSkipsVaultsWithoutTheSpace(t *testing.T) {
 	yamlText := `
-spaces:
+vaults:
   - {name: alpha}
   - name: beta
-    zones:
+    spaces:
       - {name: only-beta, prefix: "ob/", git: true, write: allow, search_default: true}
       - {name: root, prefix: "", git: true, write: allow, search_default: true}
 users:
@@ -792,30 +792,30 @@ users:
     keys:
       - ` + keyYAML("both", "alpha", "beta") + `
 `
-	e := startSpaces(t, yamlText)
+	e := startVaults(t, yamlText)
 	ctx := context.Background()
 	empty := ""
-	if _, err := e.client("both", "beta").Apply(ctx, api.ApplyRequest{Reason: "x", Ops: []api.Op{{Op: api.OpWrite, Path: "ob/n.md", SHA256: &empty, Content: "zoneword\n"}}}); err != nil {
+	if _, err := e.client("both", "beta").Apply(ctx, api.ApplyRequest{Reason: "x", Ops: []api.Op{{Op: api.OpWrite, Path: "ob/n.md", SHA256: &empty, Content: "spaceword\n"}}}); err != nil {
 		t.Fatal(err)
 	}
 	all := e.client("both", "")
-	r, err := all.Search(ctx, api.SearchRequest{Query: "zoneword", Zones: []string{"only-beta"}})
-	if err != nil || len(r.Hits) != 1 || r.Hits[0].Space != "beta" {
+	r, err := all.Search(ctx, api.SearchRequest{Query: "spaceword", Spaces: []string{"only-beta"}})
+	if err != nil || len(r.Hits) != 1 || r.Hits[0].Vault != "beta" {
 		t.Errorf("search: %+v, %v", r, err)
 	}
-	g, err := all.Grep(ctx, api.GrepRequest{Pattern: "zoneword", Zones: []string{"only-beta"}})
+	g, err := all.Grep(ctx, api.GrepRequest{Pattern: "spaceword", Spaces: []string{"only-beta"}})
 	if err != nil || len(g.Matches) != 1 {
 		t.Errorf("grep: %+v, %v", g, err)
 	}
-	if _, err := all.Search(ctx, api.SearchRequest{Query: "zoneword", Zones: []string{"nowhere"}}); !api.IsCode(err, api.CodeBadRequest) {
-		t.Errorf("a zone no space has: %v", err)
+	if _, err := all.Search(ctx, api.SearchRequest{Query: "spaceword", Spaces: []string{"nowhere"}}); !api.IsCode(err, api.CodeBadRequest) {
+		t.Errorf("a space no vault has: %v", err)
 	}
 }
 
-// A reload that fails for a reason that may pass later (the new space's
+// A reload that fails for a reason that may pass later (the new vault's
 // directory cannot be created yet) is retried by the next poll.
 func TestPollRetriesATransientApplyFailure(t *testing.T) {
-	e := startSpacesEvery(t, baseYAML(), 50*time.Millisecond)
+	e := startVaultsEvery(t, baseYAML(), 50*time.Millisecond)
 	blocker := filepath.Join(e.root, "blocker")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)

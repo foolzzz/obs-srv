@@ -23,7 +23,7 @@ import (
 func TestSymlinkedConfigChangeIsAudited(t *testing.T) {
 	dir := t.TempDir()
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	raw := fmt.Sprintf("spaces:\n  - {name: alpha}\nusers:\n  - name: alice\n    keys:\n      - {name: k1, sha256: %s, spaces: [alpha]}\nadmins:\n  - {name: root, sha256: %s, expires: %s}\n",
+	raw := fmt.Sprintf("vaults:\n  - {name: alpha}\nusers:\n  - name: alice\n    keys:\n      - {name: k1, sha256: %s, vaults: [alpha]}\nadmins:\n  - {name: root, sha256: %s, expires: %s}\n",
 		auth.HashToken("obs_alice"), auth.HashToken("obs_root"), exp)
 	if err := os.WriteFile(filepath.Join(dir, "real.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestSymlinkedConfigChangeIsAudited(t *testing.T) {
 	if err := os.Symlink("real.yaml", cfgPath); err != nil {
 		t.Fatal(err)
 	}
-	base := &config.Config{VaultDir: t.TempDir(), ConfigFile: cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	base := &config.Config{DataDir: t.TempDir(), ConfigFile: cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
 	cfg, err := base.Parse([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
