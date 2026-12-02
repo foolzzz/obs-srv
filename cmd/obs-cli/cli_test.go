@@ -344,6 +344,26 @@ func TestConnectionPrecedence(t *testing.T) {
 	}
 }
 
+// Configs written before profiles had that name keep them under vaults:.
+func TestFormerVaultsKeyIsReadAsProfiles(t *testing.T) {
+	oldSrv := newFakeServer(t)
+	newSrv := newFakeServer(t)
+	home := t.TempDir()
+	writeConfig(t, home, "default: work\nvaults:\n  work: {url: \""+oldSrv.URL+"\", api_key: old-key}\n")
+	if r := runCLI(t, home, nil, "", "lint"); r.code != exitOK || oldSrv.last == nil || oldSrv.last.Header.Get("Authorization") != "Bearer old-key" {
+		t.Fatalf("vaults: only: exit %d %q", r.code, r.stderr)
+	}
+	if r := runCLI(t, home, map[string]string{"OBS_PROFILE": "work"}, "", "lint"); r.code != exitOK {
+		t.Fatalf("OBS_PROFILE with vaults: exit %d %q", r.code, r.stderr)
+	}
+	// profiles: wins when both are present.
+	writeConfig(t, home, "default: work\nprofiles:\n  work: {url: \""+newSrv.URL+"\", api_key: new-key}\nvaults:\n  work: {url: \""+oldSrv.URL+"\", api_key: old-key}\n")
+	oldSrv.last = nil
+	if r := runCLI(t, home, nil, "", "lint"); r.code != exitOK || newSrv.last == nil || oldSrv.last != nil {
+		t.Fatalf("profiles and vaults: exit %d %q", r.code, r.stderr)
+	}
+}
+
 func TestTokenCmd(t *testing.T) {
 	f := newFakeServer(t)
 	home := t.TempDir()

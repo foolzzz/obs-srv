@@ -84,6 +84,7 @@ users:
 兼容旧配置：
 
 - 没有 `vaults` 时，只有一个 vault，名字是 `default`，目录就是 `OBS_DATA_DIR`。现有部署不用搬数据。
+- 名字调整：vault 原来叫 space，vault 里的分区 space 原来叫 zone，obs-cli 的连接条目 profile 原来叫 vault。顶层 `spaces:` 的条目没有 `prefix`（旧的 vault 列表），或者配置里还有 `zones:`、key 下还有 `spaces:` 时，配置无效，错误信息提示改名。`OBS_DATA_DIR` 原来叫 `OBS_VAULT_DIR`，旧名字仍然有效。obs-cli 配置文件没有 `profiles:` 时，按 `vaults:` 读取，`login` 和 `logout` 写回时改成 `profiles:`。
 - `callers` 仍然可用。每个 caller 视为同名的 user，带一个同名的 key，只绑定名为 `default` 的 vault（没有 `vaults` 段时，那就是唯一的 vault）。新增 vault 不会自动授权给 caller，想让它访问别的 vault，要把它迁到 `users` 里。有 `callers` 但没有名为 `default` 的 vault，配置无效。`callers` 和 `users` 可以同时存在，名字不能冲突。管理接口只列出 caller，不修改。
 
 配置文件是唯一的数据来源。手工编辑和通过管理接口修改等价。

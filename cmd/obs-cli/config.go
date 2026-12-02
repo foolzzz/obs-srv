@@ -21,6 +21,8 @@ type fileConfig struct {
 	Default  string                  `yaml:"default"`
 	Profiles map[string]profileEntry `yaml:"profiles"`
 	Admin    adminEntry              `yaml:"admin"`
+	// Vaults is the former name of profiles, read when profiles is absent.
+	Vaults map[string]profileEntry `yaml:"vaults"`
 }
 
 // adminEntry is the admin interface's address and admin key file, written by
@@ -110,6 +112,9 @@ func (e *env) loadConfig() (fileConfig, error) {
 	}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", e.configPath(), err)
+	}
+	if cfg.Profiles == nil {
+		cfg.Profiles = cfg.Vaults
 	}
 	return cfg, nil
 }

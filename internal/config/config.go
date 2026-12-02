@@ -135,8 +135,9 @@ const (
 	DefaultMaxReadBytes   = 256 << 10
 )
 
-// Load reads env vars (OBS_DATA_DIR, OBS_LISTEN, OBS_CONFIG, OBS_READONLY,
-// OBS_SCAN_INTERVAL, OBS_EXTERNAL_QUIET) and the YAML file they point to.
+// Load reads env vars (OBS_DATA_DIR, or its former name OBS_VAULT_DIR,
+// OBS_LISTEN, OBS_CONFIG, OBS_READONLY, OBS_SCAN_INTERVAL, OBS_EXTERNAL_QUIET)
+// and the YAML file they point to.
 func Load() (*Config, error) { return LoadFile(env("OBS_CONFIG", DefaultConfigFile)) }
 
 // LoadFile is Load for the config file at path instead of OBS_CONFIG. It has
@@ -146,7 +147,7 @@ func Load() (*Config, error) { return LoadFile(env("OBS_CONFIG", DefaultConfigFi
 // inside a vault directory is refused.
 func LoadFile(path string) (*Config, error) {
 	c := &Config{
-		DataDir:       env("OBS_DATA_DIR", DefaultDataDir),
+		DataDir:       env("OBS_DATA_DIR", env("OBS_VAULT_DIR", DefaultDataDir)),
 		Listen:        env("OBS_LISTEN", DefaultListen),
 		AdminListen:   env("OBS_ADMIN_LISTEN", DefaultAdminListen),
 		ConfigFile:    path,
@@ -242,9 +243,67 @@ func (c *Config) parse(raw []byte) (*Config, error) {
 	if err := yaml.Unmarshal(raw, c); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", c.ConfigFile, err)
 	}
+	if err := checkRenamedKeys(raw); err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256(raw)
 	c.ConfigHash = hex.EncodeToString(sum[:])
 	return c, c.finish()
+}
+
+// checkRenamedKeys refuses a config written before the vault list was called
+// vaults and the in-vault partitions spaces. Such a file has its vault list
+// under spaces (entries with a name but no prefix), partitions under zones,
+// or key bindings under spaces. Read with the current names, the vault list
+// would turn into partitions and the zones would be ignored, so the file is
+// refused instead of being served differently.
+func checkRenamedKeys(raw []byte) error {
+	var doc struct {
+		Zones  any              `yaml:"zones"`
+		Spaces []map[string]any `yaml:"spaces"`
+		Vaults []struct {
+			Name   string           `yaml:"name"`
+			Zones  any              `yaml:"zones"`
+			Spaces []map[string]any `yaml:"spaces"`
+		} `yaml:"vaults"`
+		Users []struct {
+			Name string           `yaml:"name"`
+			Keys []map[string]any `yaml:"keys"`
+		} `yaml:"users"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil // not this shape; the typed decode and validation report it
+	}
+	spaces := func(where string, list []map[string]any) error {
+		for i, e := range list {
+			if _, ok := e["prefix"]; !ok {
+				return fmt.Errorf("config: %s entry %d (name %v) has no prefix. The vault list is now `vaults:`; `spaces:` entries are in-vault partitions and need a prefix (\"\" for the root space)", where, i+1, e["name"])
+			}
+		}
+		return nil
+	}
+	if doc.Zones != nil {
+		return fmt.Errorf("config: `zones:` is now `spaces:` (the in-vault partitions); rename the key")
+	}
+	if err := spaces("spaces:", doc.Spaces); err != nil {
+		return err
+	}
+	for _, v := range doc.Vaults {
+		if v.Zones != nil {
+			return fmt.Errorf("config: vault %q: `zones:` is now `spaces:` (the in-vault partitions); rename the key", v.Name)
+		}
+		if err := spaces(fmt.Sprintf("vault %q: spaces:", v.Name), v.Spaces); err != nil {
+			return err
+		}
+	}
+	for _, u := range doc.Users {
+		for _, k := range u.Keys {
+			if _, ok := k["spaces"]; ok {
+				return fmt.Errorf("config: key %s/%v: the vaults a key is bound to are now listed under `vaults:`, not `spaces:`", u.Name, k["name"])
+			}
+		}
+	}
+	return nil
 }
 
 // Hash returns the hex SHA-256 of raw, the form stored in ConfigHash.

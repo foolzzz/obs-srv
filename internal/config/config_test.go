@@ -54,6 +54,52 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
+func TestDataDirEnv(t *testing.T) {
+	t.Setenv("OBS_CONFIG", write(t, "callers:\n  - name: a\n    token_sha256: "+hash+"\n"))
+	for _, tc := range []struct{ data, old, want string }{
+		{"", "", DefaultDataDir},
+		{"", "/old", "/old"}, // the former name still works
+		{"/new", "/old", "/new"},
+	} {
+		t.Setenv("OBS_DATA_DIR", tc.data)
+		t.Setenv("OBS_VAULT_DIR", tc.old)
+		c, err := Load()
+		if err != nil || c.DataDir != tc.want {
+			t.Errorf("OBS_DATA_DIR=%q OBS_VAULT_DIR=%q: DataDir %q, %v; want %q", tc.data, tc.old, c.DataDir, err, tc.want)
+		}
+	}
+}
+
+// A config that uses the names from before vaults and spaces were renamed
+// must be refused, not read with a different meaning.
+func TestRenamedKeysAreRefused(t *testing.T) {
+	callers := "callers:\n  - {name: c, token_sha256: " + hash + "}\n"
+	cases := []struct{ name, body, want string }{
+		{"old vault list", "spaces:\n  - {name: default, description: General}\n" + callers, "The vault list is now `vaults:`"},
+		{"old vault list with dir", "spaces:\n  - {name: default, dir: /v/default}\n" + callers, "need a prefix"},
+		{"old top-level zones", "vaults:\n  - {name: default}\nzones:\n  - {name: x, prefix: x/}\n" + callers, "`zones:` is now `spaces:`"},
+		{"old per-vault zones", "vaults:\n  - name: default\n    zones: [{name: x, prefix: x/}]\n" + callers, "vault \"default\": `zones:` is now `spaces:`"},
+		{"per-vault space without prefix", "vaults:\n  - name: default\n    spaces: [{name: x}]\n" + callers, "need a prefix"},
+		{"old key binding", "vaults:\n  - {name: a}\nusers:\n  - name: u\n    keys:\n      - {name: k, sha256: " + hash + ", spaces: [a]}\n", "key u/k: the vaults a key is bound to are now listed under `vaults:`"},
+		{"spaces with prefixes", "spaces:\n  - {name: x, prefix: x/}\n  - {name: root, prefix: \"\", git: false}\n" + callers, ""},
+		{"per-vault spaces with prefixes", "vaults:\n  - name: default\n    spaces: [{name: x, prefix: x/}]\n" + callers, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := baseCfg().Parse([]byte(tc.body))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v; want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func baseCfg() *Config {
 	return &Config{DataDir: "/vault", ScanInterval: DefaultScanInterval, ExternalQuiet: DefaultExternalQuiet}
 }
