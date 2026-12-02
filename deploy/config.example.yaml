@@ -15,14 +15,14 @@ callers:
   - name: agent
     token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 
-# Host header allow-list. Each entry is a host or host:port.
-allowed_hosts:
-  - localhost
-  - 127.0.0.1
-
-# Origin header allow-list. A browser request whose Origin is not listed is
-# rejected. An empty list rejects every request that sends an Origin.
-allowed_origins: []
+# Optional hardening, off by default: any Host and any Origin is accepted,
+# because every data endpoint needs an API key. Set allowed_hosts (host or
+# host:port) and allowed_origins to reject other names, for example to stop
+# DNS rebinding against a server that listens on a laptop.
+# allowed_hosts:
+#   - notes.example.com
+# allowed_origins:
+#   - https://notes.example.com
 
 # Optional zone rules. Omit the key to use the built-in zones.
 # Each zone: name, prefix, git (commit writes), write (allow, flag,

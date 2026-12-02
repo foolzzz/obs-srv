@@ -37,10 +37,6 @@ cat > deploy/compose/config/config.yaml <<EOF
 callers:
   - name: agent
     token_sha256: "$SHA"
-allowed_hosts:
-  - localhost
-  - 127.0.0.1
-allowed_origins: []
 EOF
 echo "$OBS_API_KEY"
 ```
@@ -316,8 +312,8 @@ On Kubernetes, the same commands run in the pod: `make k8s-admin-key NAME=me` an
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `error: unauthorized` / HTTP 401 | Wrong API key, or `OBS_API_KEY` holds the sha256 instead of the key, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block your address for a minute |
-| 403 `host not allowed` | The `Host` header is not in `allowed_hosts`. Add the host (with `:port` if it is not 80/443) to `deploy/compose/config/config.yaml` and restart |
+| `error: unauthorized` / HTTP 401 | Wrong API key, or `OBS_API_KEY` holds the sha256 instead of the key, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block failed attempts from your address for a minute; a valid key still works |
+| 403 `host not allowed` / `origin not allowed` | Only happens when you set `allowed_hosts` or `allowed_origins`, and the request's `Host` or `Origin` is not listed. Add it (a `Host` entry may carry `:port`, which is ignored) or remove the list, then restart |
 | `address already in use` on `compose-up` | Port 8080 is taken. Use another port: `OBS_PORT=8090 make compose-up`, and `OBS_URL=http://127.0.0.1:8090` for the client |
 | `volume ... already has content; re-run with FORCE=1` | The volume already holds a vault (you started the service or imported before). `FORCE=1 make vault-import SRC=...` replaces its content; leave it off to keep what is there |
 | obs-cli exit 3 | Conflict. Re-read the file, redo the edit on the new content, retry. Never retry with the old sha |
@@ -347,11 +343,11 @@ The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the P
 
 The claim uses the cluster's default StorageClass. With no default, apply `deploy/k8s/overlays/storage-class` after naming a class in it ([details](docs/deploy.md#storage-class)).
 
-In-cluster clients send the Service name as `Host`, and each name must be in `allowed_hosts`: `obs-srv` is listed, and `obs-srv.<namespace>.svc` is the usual one to add. Ports are ignored. `obs-srv.<namespace>.svc.cluster.local` is a different name and gets 403 unless listed ([details](docs/deploy.md#in-cluster-access)).
+Any Service name works for in-cluster clients (`obs-srv`, `obs-srv.<namespace>.svc`, `obs-srv.<namespace>.svc.cluster.local`): the server does not restrict the `Host` header unless you set `allowed_hosts` ([details](docs/deploy.md#in-cluster-access)).
 
-The ingress overlay publishes `https://notes.example.com` and terminates TLS with Secret `obs-srv-tls` (a certificate for that host; the overlay does not create it). Before applying it, add `notes.example.com` to `allowed_hosts`. The base list does not include that host, and a `Host` header that is not listed is rejected.
+The ingress overlay publishes `https://notes.example.com` and terminates TLS with Secret `obs-srv-tls` (a certificate for that host; the overlay does not create it). The server accepts any `Host`, so the ingress needs no config change.
 
-Authentication failures are rate limited per client address (more than 10 in a minute blocks that address for a minute). Forwarded headers are ignored because clients can forge them, so behind an ingress every request appears to come from the ingress controller: repeated bad tokens from anyone briefly lock out all callers. Keep the ingress private (VPN or IP allow-list) if that matters for your setup.
+Failed authentication attempts are rate limited per client address (more than 10 in a minute blocks failed attempts from that address for a minute). A valid key is never blocked. Forwarded headers are ignored because clients can forge them, so behind an ingress every request appears to come from the ingress controller: repeated bad tokens from anyone briefly turn other bad tokens into 429, but callers with a valid key are unaffected.
 
 ```bash
 kubectl kustomize deploy/k8s/overlays/ingress
@@ -380,8 +376,8 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 | --- | --- |
 | `callers` | List of `{name, token_sha256}`. At least one caller. `token_sha256` is 64 hex characters, the SHA-256 of the bearer token |
 | `admins` | Admin keys, `{name, sha256, expires}`, `expires` required and at most 365 days ahead. Created only by `obs-srv admin-key gen`; never write them by hand |
-| `allowed_hosts` | `Host` header allow-list. Each entry is a host or `host:port`. Empty means localhost names only |
-| `allowed_origins` | `Origin` header allow-list. A request that sends any other `Origin` is rejected |
+| `allowed_hosts` | Optional hardening. `Host` header allow-list; each entry is a host or `host:port`. Absent or empty: any `Host` is accepted. Every data endpoint needs an API key, and the unauthenticated endpoints (`/healthz`, `/readyz`) reveal nothing |
+| `allowed_origins` | Optional hardening. `Origin` header allow-list. Absent or empty: any `Origin` is accepted. When set, a request that sends any other `Origin` is rejected |
 | `zones` | Optional zone rules: path prefix, write policy, whether the zone is in the default search. Omit to use the built-in zones |
 | `max_read_bytes` | Cap on a single read response. Default 262144 (256 KiB) |
 | `external_author` | Git author for commits of out-of-band edits. Default `external` |

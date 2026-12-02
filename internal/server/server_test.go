@@ -253,10 +253,14 @@ func TestAuthFailuresAreRateLimitedPerClientAndRecover(t *testing.T) {
 	if c := bad("192.0.2.1:2"); c != 429 {
 		t.Fatalf("11th failure: status = %d, want 429", c)
 	}
-	// A blocked client stays blocked, even with a valid token and a new port.
-	w := h.do("POST", api.PathSearch, `{"query":"x"}`, withToken(testToken), withRemote("192.0.2.1:3"))
+	// A blocked address keeps getting 429 for failed attempts on a new port.
+	w := h.do("POST", api.PathSearch, `{"query":"x"}`, withToken("nope"), withRemote("192.0.2.1:3"))
 	if w.Code != 429 || errCode(t, w) != api.CodeRateLimited || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("blocked client: status = %d body %s", w.Code, w.Body)
+	}
+	// A valid key always passes, so a blocked address cannot lock out real clients.
+	if w := h.do("POST", api.PathSearch, `{"query":"x"}`, withToken(testToken), withRemote("192.0.2.1:3")); w.Code != 200 {
+		t.Fatalf("valid key from blocked address: status = %d, want 200", w.Code)
 	}
 	// Other clients are unaffected.
 	if w := h.do("POST", api.PathSearch, `{"query":"x"}`, withToken(testToken), withRemote("192.0.2.2:1")); w.Code != 200 {
@@ -306,20 +310,20 @@ func TestHostCheck(t *testing.T) {
 		path    string
 		want    int
 	}{
-		{"default localhost", nil, "localhost:8080", api.PathStatus, 200},
-		{"default loopback", nil, "127.0.0.1:8080", api.PathStatus, 200},
-		{"default ipv6", nil, "[::1]:8080", api.PathStatus, 200},
-		{"default no port", nil, "localhost", api.PathStatus, 200},
-		{"default case", nil, "LocalHost:1", api.PathStatus, 200},
-		{"default foreign", nil, "evil.example", api.PathStatus, 403},
-		{"default foreign with port", nil, "evil.example:8080", api.PathStatus, 403},
+		{"nil list accepts localhost", nil, "localhost:8080", api.PathStatus, 200},
+		{"nil list accepts any host", nil, "evil.example", api.PathStatus, 200},
+		{"nil list accepts any host with port", nil, "evil.example:8080", api.PathStatus, 200},
+		{"empty list accepts any host", []string{}, "notes.example", api.PathStatus, 200},
 		{"list match ignores port", []string{"notes.example"}, "notes.example:9000", api.PathStatus, 200},
 		{"list entry with port", []string{"notes.example:8080"}, "notes.example:9000", api.PathStatus, 200},
 		{"list match case", []string{"Notes.Example"}, "notes.EXAMPLE", api.PathStatus, 200},
 		{"list excludes localhost", []string{"notes.example"}, "localhost", api.PathStatus, 403},
 		{"star allows any", []string{"*"}, "anything.test", api.PathStatus, 200},
-		{"healthz exempt", nil, "evil.example", api.PathHealthz, 200},
-		{"readyz exempt", nil, "evil.example", api.PathReadyz, 200},
+		{"list rejects foreign", []string{"notes.example"}, "evil.example:8080", api.PathStatus, 403},
+		{"healthz exempt", []string{"notes.example"}, "evil.example", api.PathHealthz, 200},
+		{"readyz exempt", []string{"notes.example"}, "evil.example", api.PathReadyz, 200},
+		{"healthz without list", nil, "evil.example", api.PathHealthz, 200},
+		{"readyz without list", nil, "evil.example", api.PathReadyz, 200},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,7 +347,8 @@ func TestOriginCheck(t *testing.T) {
 		want    int
 	}{
 		{"no origin header", nil, "", 200},
-		{"origin not listed", nil, "https://evil.example", 403},
+		{"nil list accepts any origin", nil, "https://evil.example", 200},
+		{"empty list accepts any origin", []string{}, "https://evil.example", 200},
 		{"listed origin", []string{"https://notes.example"}, "https://notes.example", 200},
 		{"listed origin case and slash", []string{"https://Notes.example/"}, "https://notes.EXAMPLE", 200},
 		{"other origin", []string{"https://notes.example"}, "https://evil.example", 403},

@@ -191,8 +191,8 @@ Markdown 解析用 goldmark 加 wikilink 扩展。已实测：它能跳过代码
 - 请求带 `Authorization: Bearer <key>`，用请求头 `Obs-Space` 指明 space。key 只绑定一个 space 时可以省略。绑定多个时：搜索和 grep 覆盖全部并在结果里标明 space；其他操作（包括写入）必须指明，否则拒绝并列出可选的 space。
 - `whoami` 返回当前 key 绑定的 space 和说明，agent 据此决定写到哪里。
 - 配置文件里只存 key 的 SHA-256。配置热生效；也可以用 `obs-cli admin` 通过管理接口修改。管理接口只监听回环地址，用独立的 admin key。
-- 校验 `Host` 请求头在允许列表里；带 `Origin` 头时它也必须在允许列表里。这是为了防止浏览器里的恶意网页通过 DNS 重绑定访问本机端口。
-- 同一来源连续 10 次鉴权失败后限流 1 分钟。
+- 主端口默认不限制 `Host` 和 `Origin`（服务会部署在任意域名之后）：每个数据接口都要 API key，不带 key 的接口（`/healthz`、`/readyz`）不泄露内容。`allowed_hosts` / `allowed_origins` 是可选加固，配置了就严格校验（`Host` 不在列表里、或带了不在列表里的 `Origin` 都返回 403），用于防止浏览器里的恶意网页通过 DNS 重绑定访问本机端口。
+- 同一来源连续 10 次鉴权失败后，该来源的失败请求限流 1 分钟（返回 429）；带有效 key 的请求始终放行，因此网页无法靠刷失败请求锁死共用 127.0.0.1 的其他本地客户端。
 
 ### 9.2 分区规则
 
@@ -267,7 +267,7 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 |---|---|---|
 | `OBS_VAULT_DIR` | vault 目录 | `/vault` |
 | `OBS_LISTEN` | 监听地址 | `0.0.0.0:8080` |
-| `OBS_CONFIG` | 配置文件路径（space、user、key、区的定义、允许的 Host） | `/etc/obs-srv/config.yaml` |
+| `OBS_CONFIG` | 配置文件路径（space、user、key、区的定义、可选的允许 Host） | `/etc/obs-srv/config.yaml` |
 | `OBS_READONLY` | 只读模式：只建索引和提供读接口，不提交外部改动，写接口返回 403 | `false` |
 | `OBS_SCAN_INTERVAL` | 扫描间隔 | `2s` |
 | `OBS_EXTERNAL_QUIET` | 外部改动静止多久后提交 | `60s` |

@@ -10,7 +10,7 @@
 # It deploys the base into a fresh namespace through a temporary overlay with
 # a freshly generated token, then checks: Ready, write/read/search through the
 # API, a git commit in the pod, persistence across a pod restart, clean import,
-# backup bundle and archive, in-cluster Host header handling, and the admin
+# backup bundle and archive, in-cluster access by any Service name, and the admin
 # interface (admin key, key add and revoke taking effect, the config surviving
 # a pod restart). The namespace is deleted on exit. Nothing under deploy/k8s is modified.
 #
@@ -103,11 +103,6 @@ spaces:
 callers:
   - name: e2e
     token_sha256: "$hash"
-allowed_hosts:
-  - localhost
-  - 127.0.0.1
-  - obs-srv
-  - obs-srv.$NS.svc
 EOF
 cat >"$overlay/kustomization.yaml" <<EOF
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -242,7 +237,7 @@ tar -C "$work/unpacked" -xzf "$work/vault.tar.gz"
 unpacked=$(find "$work/unpacked" -name '.?*' -prune -o -name '*.md' -type f -print | wc -l | tr -d ' ')
 [ "$unpacked" = "$want" ] || fail "archive has $unpacked notes, want $want"
 
-# --- 6. in-cluster Host header ------------------------------------------
+# --- 6. in-cluster access by any Host ------------------------------------------
 log "6. in-cluster access by Service name"
 curl_img=${CURL_IMAGE:-curlimages/curl:8.11.1}
 # curl sends the Host header from the URL, so each call exercises one DNS name.
@@ -253,9 +248,12 @@ code() { # code <service-dns-name>
 		-H "Authorization: Bearer $token" \
 		"http://$1:8080/v1/status" 2>/dev/null || true
 }
-[ "$(code "obs-srv.$NS.svc")" = 200 ] || fail "obs-srv.$NS.svc is in allowed_hosts and should get 200"
-[ "$(code obs-srv)" = 200 ] || fail "short name obs-srv is in allowed_hosts and should get 200"
-[ "$(code "obs-srv.$NS.svc.cluster.local")" = 403 ] || fail "obs-srv.$NS.svc.cluster.local is not in allowed_hosts and should get 403"
+# No allowed_hosts is configured, so every name that reaches the Service works.
+# Rejection of an unlisted Host when allowed_hosts is set is covered by
+# TestHostCheck in internal/server.
+[ "$(code "obs-srv.$NS.svc")" = 200 ] || fail "obs-srv.$NS.svc should get 200"
+[ "$(code obs-srv)" = 200 ] || fail "short name obs-srv should get 200"
+[ "$(code "obs-srv.$NS.svc.cluster.local")" = 200 ] || fail "obs-srv.$NS.svc.cluster.local should get 200"
 
 # The admin port is the pod's loopback: the Service does not carry it.
 adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
