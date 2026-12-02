@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
@@ -68,6 +69,8 @@ type handler struct {
 	log     *slog.Logger
 	now     func() time.Time
 	hist    *History
+	snapMu  sync.Mutex
+	snaps   map[string]int // running backups and archives per space
 	limiter *limiter
 	sess    *sessions
 	dummy   string        // bcrypt hash compared when a login names no such account
@@ -87,6 +90,8 @@ func New(d Deps) http.Handler {
 	if h.hist == nil {
 		h.hist = NewHistory(d.Config.ConfigFile)
 	}
+	h.snaps = map[string]int{}
+	sweepSnapshots(h.log)
 	h.limiter = newLimiter(h.now)
 	h.sess = newSessions(h.now)
 	// A real hash of a random password at the production cost, so that an
@@ -105,7 +110,7 @@ func New(d Deps) http.Handler {
 // reqInfo is filled in by the handlers for the access log and metrics.
 type reqInfo struct {
 	op, admin, result string
-	w                 http.ResponseWriter // for handlers that tune the connection (uploads)
+	w                 http.ResponseWriter // for handlers that tune the connection (uploads and downloads)
 }
 
 type infoKey struct{}
@@ -173,12 +178,8 @@ func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
 		return h.whoami(c)
 	})
-	h.route(http.MethodGet, api.PathAdminBackup, "backup", func(ctx context.Context, r *http.Request, _ call) (any, error) {
-		return h.backup(ctx, r)
-	})
-	h.route(http.MethodGet, api.PathAdminArchive, "archive", func(ctx context.Context, r *http.Request, _ call) (any, error) {
-		return h.archive(ctx, r)
-	})
+	h.route(http.MethodGet, api.PathAdminBackup, "backup", h.audited("space.backup", h.backup))
+	h.route(http.MethodGet, api.PathAdminArchive, "archive", h.audited("space.archive", h.archive))
 	h.route(http.MethodGet, api.PathAdminAudit, "audit", func(ctx context.Context, r *http.Request, _ call) (any, error) {
 		return h.audit(ctx, r)
 	})

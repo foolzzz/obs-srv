@@ -102,7 +102,7 @@ func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
 	if !vaultNameRE.MatchString(vault) {
 		return usageErrorf("invalid vault name %q (letters, digits, '.', '_' and '-')", vault)
 	}
-	if vault == "admin" { // admin.key is the admin key's file
+	if strings.EqualFold(vault, "admin") { // keep the name free for the admin key, also on case-insensitive file systems
 		return usageErrorf("the vault name \"admin\" is reserved for the admin key; pick another name")
 	}
 	prompts := !keyStdin

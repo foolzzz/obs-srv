@@ -111,6 +111,20 @@ func (h *History) Record(ctx context.Context, admin, op, target, source string) 
 	return hash, nil
 }
 
+// RecordEvent records something that changed no file, a read of the data (a
+// backup or an archive), as an empty commit with the same author, subject and
+// source line as a change, so it shows in the audit listing. The caller holds
+// the config lock.
+func (h *History) RecordEvent(ctx context.Context, admin, op, target, source string) error {
+	if err := h.Ensure(ctx); err != nil {
+		return err
+	}
+	if _, err := h.g.CommitEmpty(ctx, admin, op+" "+target+"\n\nsource: "+source); err != nil {
+		return fmt.Errorf("config history: %w", err)
+	}
+	return nil
+}
+
 // Log returns the newest limit changes, newest first. A config directory
 // without history yields none.
 func (h *History) Log(ctx context.Context, limit int) ([]api.AdminAuditEntry, error) {

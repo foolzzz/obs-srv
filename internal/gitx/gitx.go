@@ -307,6 +307,30 @@ func (g *Git) Commit(ctx context.Context, paths []string, author, message string
 	return g.Head(ctx)
 }
 
+// CommitEmpty records an event as a commit that changes no file (git commit
+// --allow-empty), with the given author name and message. It returns the new
+// commit hash.
+func (g *Git) CommitEmpty(ctx context.Context, author, message string) (string, error) {
+	mctx, cancel, err := mutating(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	name := sanitizeName(author)
+	local := sanitizeEmailLocal(author)
+	env := []string{
+		"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + local + "@obs-srv.local",
+		"GIT_COMMITTER_NAME=" + name, "GIT_COMMITTER_EMAIL=" + local + "@obs-srv.local",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
+	}
+	if _, err := g.run(mctx, nil, env, "commit", "-q", "--allow-empty", "-m", message); err != nil {
+		return "", err
+	}
+	return g.Head(ctx)
+}
+
 // CommitIndexed is Commit for paths git already knows (modified or deleted
 // tracked files, not new ones): it skips the staging and the "anything
 // staged?" probe, so a typical write costs one git process instead of four.
