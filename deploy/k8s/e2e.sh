@@ -112,7 +112,7 @@ for _ in $(seq 1 30); do
 done
 curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null || fail "port-forward not serving"
 
-export OBS_URL="http://127.0.0.1:$PORT" OBS_TOKEN="$token"
+export OBS_URL="http://127.0.0.1:$PORT" OBS_API_KEY="$token"
 cli="$work/obs-cli"
 
 printf 'k8s e2e marker zebra-quartz-42\n' | "$cli" write codex-mem/e2e-note.md --new -m "e2e write" >/dev/null
