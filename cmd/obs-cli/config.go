@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
 // fileConfig is ~/.config/obs-cli/config.yaml.
@@ -25,6 +27,7 @@ type vaultEntry struct {
 	Token     string `yaml:"token"`
 	TokenFile string `yaml:"token_file"`
 	TokenCmd  string `yaml:"token_cmd"`
+	Space     string `yaml:"space"`
 }
 
 const tokenCmdTimeout = 10 * time.Second
@@ -61,6 +64,7 @@ func (e *env) loadConfig() (fileConfig, error) {
 type connection struct {
 	URL   string
 	Token string
+	Space string
 }
 
 // resolveConnection applies precedence flags > environment > config file.
@@ -68,7 +72,13 @@ type connection struct {
 // OBS_URL/OBS_TOKEN, since it is itself a flag.
 func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection, error) {
 	var conn connection
-	conn.URL, conn.Token = g.url, g.token
+	conn.URL, conn.Token, conn.Space = g.url, g.token, g.space
+	if conn.Space == "" {
+		conn.Space = e.getenv("OBS_SPACE")
+	}
+	if err := checkSpace(conn.Space, "--space/OBS_SPACE"); err != nil {
+		return conn, err
+	}
 
 	explicitVault := g.vault != ""
 	if !explicitVault {
@@ -100,6 +110,12 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 	entry, ok := cfg.Vaults[name]
 	if !ok {
 		return conn, usageErrorf("vault %q not found in %s", name, e.configPath())
+	}
+	if conn.Space == "" {
+		conn.Space = entry.Space
+		if err := checkSpace(conn.Space, fmt.Sprintf("space of vault %q", name)); err != nil {
+			return conn, err
+		}
 	}
 	if conn.URL == "" {
 		conn.URL = entry.URL
@@ -148,4 +164,12 @@ func (e *env) expandHome(p string) string {
 		return filepath.Join(e.homeDir(), strings.TrimPrefix(p, "~"))
 	}
 	return p
+}
+
+// checkSpace rejects a malformed space name before any request is made.
+func checkSpace(space, what string) error {
+	if space != "" && !api.ValidSpaceName(space) {
+		return usageErrorf("%s: invalid space name %q (lowercase letters, digits and '-', 1 to 32 characters)", what, space)
+	}
+	return nil
 }
