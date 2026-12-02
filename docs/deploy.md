@@ -341,6 +341,6 @@ export OBS_LISTEN=127.0.0.1:8080
 ./bin/obs-srv serve
 ```
 
-`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_TOKEN`.
+`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_API_KEY` (or `obs-cli login`).
 
 The admin interface listens on `127.0.0.1:8081` of the same machine once you set `OBS_ADMIN_LISTEN=127.0.0.1:8081` (it is off by default), so no container hop is needed: `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, which must be writable and outside `OBS_VAULT_DIR`), and `OBS_ADMIN_KEY=<key> ./bin/obs-cli admin key list` uses it.
