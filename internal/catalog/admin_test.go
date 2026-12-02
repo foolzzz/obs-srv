@@ -178,12 +178,19 @@ func TestBackupUnderLoad(t *testing.T) {
 	}
 	cancel()
 	wg.Wait()
-	entries := must[[]AuditEntry](t)(c.ListAudit(context.Background(), MaxAuditPage, 0))
+	// The writer can add more than one page of rows, so read every page.
 	n := 0
-	for _, e := range entries {
-		if e.Op == "catalog.backup" {
-			n++
+	for before := int64(0); ; {
+		entries := must[[]AuditEntry](t)(c.ListAudit(context.Background(), MaxAuditPage, before))
+		if len(entries) == 0 {
+			break
 		}
+		for _, e := range entries {
+			if e.Op == "catalog.backup" {
+				n++
+			}
+		}
+		before = entries[len(entries)-1].ID
 	}
 	if n != 5 {
 		t.Errorf("%d catalog.backup rows, want 5", n)
