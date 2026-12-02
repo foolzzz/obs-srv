@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
-	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
@@ -23,6 +25,7 @@ import (
 	"github.com/foolzzz/obs-srv/internal/service"
 	"github.com/foolzzz/obs-srv/internal/store"
 	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
 const (
@@ -37,6 +40,14 @@ type Options struct {
 	Listener net.Listener
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+	// ReloadInterval is how often the config file is polled for changes
+	// (default DefaultReloadInterval). Polling is off when cfg.ConfigFile is empty.
+	ReloadInterval time.Duration
+	// MetricsListener, if set, serves /metrics instead of listening on
+	// cfg.MetricsListen. The server takes ownership and closes it.
+	MetricsListener net.Listener
+	// Control, if set, is bound to the running server so embedders can act on it.
+	Control *Control
 }
 
 // Run starts obs-srv and blocks until ctx is cancelled, then shuts down
@@ -51,37 +62,82 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	if log == nil {
 		log = slog.Default()
 	}
-	a, err := build(ctx, cfg, version, log)
-	if err != nil {
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	defer stopLoop()
+	m := metrics.New()
+	h := newHost(loopCtx, cfg, version, log, m)
+	if err := h.apply(cfg); err != nil {
 		if opts.Listener != nil {
 			_ = opts.Listener.Close()
 		}
+		h.stopAll()
 		return err
+	}
+	if opts.Control != nil {
+		opts.Control.h = h
 	}
 	ln := opts.Listener
 	if ln == nil {
+		var err error
 		if ln, err = net.Listen("tcp", cfg.Listen); err != nil {
+			h.stopAll()
 			return fmt.Errorf("listen %s: %w", cfg.Listen, err)
 		}
 	}
-
+	mln := opts.MetricsListener
+	if mln == nil && cfg.MetricsListen != "" {
+		var err error
+		if mln, err = net.Listen("tcp", cfg.MetricsListen); err != nil {
+			_ = ln.Close()
+			h.stopAll()
+			return fmt.Errorf("listen metrics %s: %w", cfg.MetricsListen, err)
+		}
+	}
+	handler := server.New(h.hub, server.Options{
+		Auth:           h.hub,
+		AllowedHosts:   cfg.AllowedHosts,
+		AllowedOrigins: cfg.AllowedOrigins,
+		MCP:            mcpsrv.NewHandler(h.hub, version),
+		Ready:          h.hub.Ready,
+		Version:        version,
+		Metrics:        m,
+		Logger:         log,
+	})
 	httpSrv := &http.Server{
-		Handler:           a.handler,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	loopCtx, stopLoop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		a.loop(loopCtx)
-	}()
+	if cfg.ConfigFile != "" {
+		interval := opts.ReloadInterval
+		if interval <= 0 {
+			interval = DefaultReloadInterval
+		}
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+		defer signal.Stop(hup)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.watch(loopCtx, interval, hup)
+		}()
+	}
 
+	// /metrics names spaces and users, so it has its own listener, off the
+	// API port (loopback by default).
+	var metricsSrv *http.Server
+	if mln != nil {
+		mux := http.NewServeMux()
+		mux.Handle(api.PathMetrics, m.Handler())
+		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		go func() { _ = metricsSrv.Serve(mln) }()
+		log.Info("metrics listening", "addr", mln.Addr().String())
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
-	log.Info("listening", "addr", ln.Addr().String(), "read_only", cfg.ReadOnly, "version", version)
+	log.Info("listening", "addr", ln.Addr().String(), "read_only", cfg.ReadOnly, "version", version, "spaces", len(h.hub.State().Spaces))
 
 	var runErr error
 	select {
@@ -97,21 +153,25 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	}
 	stopLoop()
 	wg.Wait()
+	h.stopAll()
+	if metricsSrv != nil {
+		_ = metricsSrv.Close()
+	}
 	if errors.Is(runErr, http.ErrServerClosed) {
 		return nil
 	}
 	return runErr
 }
 
-// app holds the wired components shared by the HTTP handlers and the loop.
+// app is one space: its index, store and background loop state.
 type app struct {
-	cfg     *config.Config
+	name    string
+	cfg     *config.Config // startup settings (scan interval, read-only, ...)
 	log     *slog.Logger
 	zones   *zone.Set
 	ix      *index.Index
 	store   *store.Store
 	metrics *metrics.Metrics
-	handler http.Handler
 
 	lastScan    atomic.Int64 // unix nanos of the last successful scan
 	lastExtScan time.Time    // last CommitExternal run (loop goroutine only)
@@ -120,33 +180,42 @@ type app struct {
 	readyWindow time.Duration
 }
 
-func build(ctx context.Context, cfg *config.Config, version string, log *slog.Logger) (*app, error) {
-	zones, err := zone.NewSet(cfg.Zones)
+// newSpace creates the vault directory if needed, initialises git, builds the
+// index and returns the space with the service that fronts it. The space is
+// ready to serve but its loop is not running yet.
+func newSpace(ctx context.Context, cfg *config.Config, spec config.SpaceSpec, version string, m *metrics.Metrics, log *slog.Logger) (*app, service.API, error) {
+	log = log.With("space", spec.Name)
+	zones, err := zone.NewSet(spec.Zones)
 	if err != nil {
-		return nil, fmt.Errorf("zones: %w", err)
+		return nil, nil, fmt.Errorf("space %s: zones: %w", spec.Name, err)
 	}
-	m := metrics.New()
 	a := &app{
-		cfg: cfg, log: log, zones: zones, metrics: m,
+		name: spec.Name, cfg: cfg, log: log, zones: zones, metrics: m,
 		readyWindow: max(minReadyWindow, 10*cfg.ScanInterval),
 	}
-	g := gitx.New(cfg.VaultDir)
-	a.ix = index.New(cfg.VaultDir, zones)
-	a.store = store.New(cfg.VaultDir, zones, g, a.ix.Current, store.Options{
+	g := gitx.New(spec.Dir)
+	a.ix = index.New(spec.Dir, zones)
+	a.store = store.New(spec.Dir, zones, g, a.ix.Current, store.Options{
 		ExternalAuthor: cfg.ExternalAuthor,
 		Phase:          func(phase string, d time.Duration) { m.WritePhase(phase, d.Seconds()) },
 	})
 	if !cfg.ReadOnly {
 		if err := a.store.Init(ctx); err != nil {
 			m.GitError("init")
-			return nil, fmt.Errorf("init vault: %w", err)
+			return nil, nil, fmt.Errorf("space %s: init vault: %w", spec.Name, err)
 		}
 	}
 
+	if !cfg.ReadOnly {
+		// Writes must land in this space's own repository.
+		if ok, err := g.IsRoot(ctx); err != nil || !ok {
+			return nil, nil, fmt.Errorf("space %s: %s is not the top level of a git repository (err %v)", spec.Name, spec.Dir, err)
+		}
+	}
 	var svcGit service.Git
 	if ok, err := g.IsRepo(ctx); err != nil {
 		m.GitError("is_repo")
-		return nil, fmt.Errorf("check git repository: %w", err)
+		return nil, nil, fmt.Errorf("space %s: check git repository: %w", spec.Name, err)
 	} else if ok {
 		svcGit = g
 	} else {
@@ -155,9 +224,9 @@ func build(ctx context.Context, cfg *config.Config, version string, log *slog.Lo
 
 	start := time.Now()
 	if err := a.ix.Rebuild(ctx); err != nil {
-		return nil, fmt.Errorf("build index: %w", err)
+		return nil, nil, fmt.Errorf("space %s: build index: %w", spec.Name, err)
 	}
-	m.SetRebuildSeconds(time.Since(start).Seconds())
+	m.SetRebuildSeconds(spec.Name, time.Since(start).Seconds())
 	a.lastScan.Store(time.Now().UnixNano())
 	a.updateIndexMetrics()
 
@@ -165,28 +234,19 @@ func build(ctx context.Context, cfg *config.Config, version string, log *slog.Lo
 	if cfg.Timezone != "" {
 		l, err := time.LoadLocation(cfg.Timezone)
 		if err != nil {
-			return nil, fmt.Errorf("timezone %q: %w", cfg.Timezone, err)
+			return nil, nil, fmt.Errorf("timezone %q: %w", cfg.Timezone, err)
 		}
 		loc = l
 	}
 	svc := service.New(service.Deps{
+		Space:    spec.Name,
 		Location: loc,
 		Index:    a.ix, Store: a.store, Git: svcGit, Zones: zones,
-		Root: cfg.VaultDir, ReadOnly: cfg.ReadOnly, MaxReadBytes: cfg.MaxReadBytes,
+		Root: spec.Dir, ReadOnly: cfg.ReadOnly, MaxReadBytes: cfg.MaxReadBytes,
 		Version: version, ExternalAuthor: cfg.ExternalAuthor,
 		LastScan: a.lastScanTime, Metrics: m, Logger: log,
 	})
-	a.handler = server.New(svc, server.Options{
-		Verifier:       auth.NewVerifier(cfg.CallerHashes()),
-		AllowedHosts:   cfg.AllowedHosts,
-		AllowedOrigins: cfg.AllowedOrigins,
-		MCP:            mcpsrv.NewHandler(svc, version),
-		Ready:          a.ready,
-		Version:        version,
-		Metrics:        m,
-		Logger:         log,
-	})
-	return a, nil
+	return a, svc, nil
 }
 
 func (a *app) lastScanTime() time.Time { return time.Unix(0, a.lastScan.Load()) }
@@ -301,7 +361,7 @@ func (a *app) updateIndexMetrics() {
 	}
 	lag := time.Since(a.lastScanTime()).Seconds()
 	if snap == a.metricsSnap {
-		a.metrics.SetIndex(len(snap.Notes), nil, lag)
+		a.metrics.SetIndex(a.name, len(snap.Notes), nil, lag)
 		return
 	}
 	a.metricsSnap = snap
@@ -320,5 +380,5 @@ func (a *app) updateIndexMetrics() {
 			}
 		}
 	}
-	a.metrics.SetIndex(len(snap.Notes), unresolved, lag)
+	a.metrics.SetIndex(a.name, len(snap.Notes), unresolved, lag)
 }

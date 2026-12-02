@@ -3,6 +3,7 @@ package gitx
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -463,5 +464,27 @@ func TestCommitSurvivesCancellationAfterStart(t *testing.T) {
 	}
 	if out, _ := g.Run(context.Background(), "status", "--porcelain"); out != "M a.md" {
 		t.Fatalf("status = %q", out)
+	}
+}
+
+func TestIsRootDistinguishesNestedDirectories(t *testing.T) {
+	outer := t.TempDir()
+	ctx := context.Background()
+	if out, err := exec.Command("git", "-C", outer, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	inner := filepath.Join(outer, "inner")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := New(outer).IsRoot(ctx); err != nil || !ok {
+		t.Errorf("outer IsRoot = %v, %v", ok, err)
+	}
+	g := New(inner)
+	if ok, err := g.IsRepo(ctx); err != nil || !ok {
+		t.Errorf("inner IsRepo = %v, %v (still inside the outer work tree)", ok, err)
+	}
+	if ok, err := g.IsRoot(ctx); err != nil || ok {
+		t.Errorf("inner IsRoot = %v, %v; want false", ok, err)
 	}
 }

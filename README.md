@@ -330,7 +330,7 @@ Compose interpolates these. Only `OBS_READONLY` is passed into the process. The 
 | `OBS_CONFIG_FILE` | Host path of the config file, mounted read-only | `deploy/compose/config.yaml` |
 | `OBS_IMAGE` | Image tag compose runs | `obs-srv:local` |
 
-`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text.
+`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `127.0.0.1:9464`, `off` disables it), not on the API port. `/readyz` answers 503 without naming the space that is not ready; the reason is in the log.
 
 The image runs `git config --system --add safe.directory /vault` so git accepts `/vault` when its owner is not the process uid. The named volume is chowned to uid 10001, which is the process uid. If you change `OBS_VAULT_DIR`, mark the new path safe as well.
 

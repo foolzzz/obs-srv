@@ -3,11 +3,13 @@ package mcpsrv
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -100,15 +102,15 @@ func (f *fakeService) Lint(ctx context.Context, _ api.LintRequest) (api.LintResp
 
 // authMiddleware stands in for the HTTP server's bearer auth: it verifies the
 // token and stores the caller in the request context.
-func authMiddleware(v *auth.Verifier, next http.Handler) http.Handler {
+func authMiddleware(v *auth.Registry, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		c, ok := v.Verify(tok)
-		if !ok {
+		pr, err := v.Verify(tok, time.Now())
+		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), c)))
+		next.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), pr.Caller())))
 	})
 }
 
@@ -128,9 +130,9 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	svc := &fakeService{}
-	v := auth.NewVerifier(map[string]string{
-		"alice": auth.HashToken("tok-alice"),
-		"bob":   auth.HashToken("tok-bob"),
+	v := auth.NewRegistry([]auth.Entry{
+		{User: "alice", Key: "alice", SHA256: auth.HashToken("tok-alice"), Spaces: []string{"default"}},
+		{User: "bob", Key: "bob", SHA256: auth.HashToken("tok-bob"), Spaces: []string{"default"}},
 	})
 	srv := httptest.NewServer(authMiddleware(v, NewHandler(svc, "9.9.9")))
 	t.Cleanup(srv.Close)
@@ -437,5 +439,24 @@ func TestErrorDetailsAreIncludedInToolErrors(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("error text %q missing %q", got, want)
 		}
+	}
+}
+
+func TestServerCacheSharesByInstructions(t *testing.T) {
+	c := &serverCache{m: map[string]*mcp.Server{}}
+	builds := 0
+	build := func() *mcp.Server { builds++; return newServer(&fakeService{}, "x", "i") }
+	a, b := c.get("one", build), c.get("one", build)
+	if a != b || builds != 1 {
+		t.Errorf("same instructions rebuilt the server (%d builds)", builds)
+	}
+	if c.get("two", build) == a || builds != 2 {
+		t.Error("different instructions must get their own server")
+	}
+	for i := 0; i < maxCachedServers+5; i++ {
+		c.get(fmt.Sprint("k", i), build)
+	}
+	if len(c.m) > maxCachedServers {
+		t.Errorf("cache grew to %d", len(c.m))
 	}
 }

@@ -1,4 +1,4 @@
-// Package auth carries the authenticated caller through request contexts and
+// Package auth carries the authenticated identity through request contexts and
 // verifies bearer tokens against configured SHA-256 hashes.
 package auth
 
@@ -7,12 +7,18 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
+	"sort"
 	"strings"
+	"time"
 )
 
-// Caller is an authenticated client. Name is used as the git commit author.
+// Caller is the identity the service layer sees. Name is the user, which
+// becomes the git commit author; Key is the key the request authenticated
+// with, which becomes the commit's email local part.
 type Caller struct {
 	Name string
+	Key  string
 }
 
 type ctxKey struct{}
@@ -34,33 +40,120 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Verifier maps token hashes to callers.
-type Verifier struct {
-	byHash map[string]Caller
+// Failure reasons, used as the obs_auth_failures_total label and in logs.
+// Callers never see them: every failure looks the same from outside.
+const (
+	ReasonUnknown  = "unknown"
+	ReasonExpired  = "expired"
+	ReasonDisabled = "disabled"
+)
+
+// Failure is why a token or key was refused.
+type Failure struct{ Reason string }
+
+func (f *Failure) Error() string { return "authentication failed: " + f.Reason }
+
+// Entry is one key as the registry stores it.
+type Entry struct {
+	User, Key string
+	SHA256    string // lowercase hex
+	Spaces    []string
+	Expires   *time.Time
+	Disabled  bool // the owning user is disabled
 }
 
-// NewVerifier builds a Verifier from name -> sha256 hex pairs.
-func NewVerifier(hashes map[string]string) *Verifier {
-	v := &Verifier{byHash: map[string]Caller{}}
-	for name, h := range hashes {
-		v.byHash[strings.ToLower(h)] = Caller{Name: name}
+// Principal is an authenticated key with its bindings as of the lookup.
+type Principal struct {
+	User, Key string
+	Spaces    []string // bound spaces, sorted
+	Expires   *time.Time
+}
+
+// Caller converts p to the identity the service layer uses.
+func (p Principal) Caller() Caller { return Caller{Name: p.User, Key: p.Key} }
+
+// Binds reports whether the key is bound to space.
+func (p Principal) Binds(space string) bool {
+	i := sort.SearchStrings(p.Spaces, space)
+	return i < len(p.Spaces) && p.Spaces[i] == space
+}
+
+// Registry is an immutable set of keys.
+type Registry struct {
+	entries []Entry
+	byID    map[[2]string]int
+}
+
+// NewRegistry builds a Registry from entries.
+func NewRegistry(entries []Entry) *Registry {
+	r := &Registry{entries: make([]Entry, len(entries)), byID: make(map[[2]string]int, len(entries))}
+	for i, e := range entries {
+		e.SHA256 = strings.ToLower(e.SHA256)
+		e.Spaces = append([]string(nil), e.Spaces...)
+		sort.Strings(e.Spaces)
+		r.entries[i] = e
+		r.byID[[2]string{e.User, e.Key}] = i
 	}
-	return v
+	return r
 }
 
-// Verify returns the caller for a presented token. The comparison is constant
-// time per configured hash.
-func (v *Verifier) Verify(token string) (Caller, bool) {
+// Verify checks a presented token. The comparison against every configured
+// hash is constant time and never stops early. The error is a *Failure.
+func (r *Registry) Verify(token string, now time.Time) (Principal, error) {
 	if token == "" {
-		return Caller{}, false
+		return Principal{}, &Failure{Reason: ReasonUnknown}
 	}
-	h := HashToken(token)
-	var found Caller
-	ok := false
-	for known, c := range v.byHash {
-		if subtle.ConstantTimeCompare([]byte(known), []byte(h)) == 1 {
-			found, ok = c, true
+	h := []byte(HashToken(token))
+	found := -1
+	for i := range r.entries {
+		if subtle.ConstantTimeCompare([]byte(r.entries[i].SHA256), h) == 1 {
+			found = i
 		}
 	}
-	return found, ok
+	if found < 0 {
+		return Principal{}, &Failure{Reason: ReasonUnknown}
+	}
+	return r.principal(r.entries[found], now)
+}
+
+// Lookup re-evaluates a key that authenticated earlier (an MCP session)
+// against this registry: revoked, expired or disabled keys fail.
+func (r *Registry) Lookup(user, key string, now time.Time) (Principal, error) {
+	i, ok := r.byID[[2]string{user, key}]
+	if !ok {
+		return Principal{}, &Failure{Reason: ReasonUnknown}
+	}
+	return r.principal(r.entries[i], now)
+}
+
+func (r *Registry) principal(e Entry, now time.Time) (Principal, error) {
+	switch {
+	case e.Disabled:
+		return Principal{}, &Failure{Reason: ReasonDisabled}
+	case e.Expires != nil && !now.Before(*e.Expires):
+		return Principal{}, &Failure{Reason: ReasonExpired}
+	}
+	return Principal{User: e.User, Key: e.Key, Spaces: e.Spaces, Expires: e.Expires}, nil
+}
+
+// FailureReason extracts the reason from err, defaulting to unknown.
+func FailureReason(err error) string {
+	var f *Failure
+	if errors.As(err, &f) {
+		return f.Reason
+	}
+	return ReasonUnknown
+}
+
+type principalKey struct{}
+
+// WithPrincipal returns a context carrying p.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, principalKey{}, p)
+}
+
+// PrincipalFrom returns the principal stored in ctx.
+func PrincipalFrom(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(principalKey{}).(Principal)
+	return p, ok
 }

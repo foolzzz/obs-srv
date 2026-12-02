@@ -20,10 +20,12 @@ type Metrics struct {
 	denied          *prometheus.CounterVec
 	writes          *prometheus.CounterVec
 	externalCommits prometheus.Counter
-	indexNotes      prometheus.Gauge
+	indexNotes      *prometheus.GaugeVec
 	unresolved      *prometheus.GaugeVec
-	indexLag        prometheus.Gauge
-	rebuildSeconds  prometheus.Gauge
+	indexLag        *prometheus.GaugeVec
+	rebuildSeconds  *prometheus.GaugeVec
+	authFailures    *prometheus.CounterVec
+	configReloads   *prometheus.CounterVec
 	gitErrors       *prometheus.CounterVec
 	writePhase      *prometheus.HistogramVec
 }
@@ -33,12 +35,12 @@ type Metrics struct {
 func New() *Metrics {
 	m := &Metrics{reg: prometheus.NewRegistry()}
 	m.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "obs_srv_requests_total", Help: "Requests by operation, caller and HTTP status code."},
-		[]string{"op", "caller", "code"})
+		Name: "obs_srv_requests_total", Help: "Requests by operation, caller, space and HTTP status code. Space is - when none was selected and * for a search over several spaces."},
+		[]string{"op", "caller", "space", "code"})
 	m.duration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name: "obs_srv_request_duration_seconds", Help: "Request latency by operation.",
+		Name: "obs_srv_request_duration_seconds", Help: "Request latency by operation and space.",
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}},
-		[]string{"op"})
+		[]string{"op", "space"})
 	m.denied = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_srv_denied_total", Help: "Requests denied by zone rules or path validation."},
 		[]string{"caller", "zone", "op", "reason"})
@@ -47,15 +49,24 @@ func New() *Metrics {
 		[]string{"caller", "op", "result"})
 	m.externalCommits = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "obs_srv_external_commits_total", Help: "Commits created for out-of-band edits."})
-	m.indexNotes = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "obs_srv_index_notes", Help: "Notes in the current index snapshot."})
+	m.indexNotes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "obs_srv_index_notes", Help: "Notes in the current index snapshot."},
+		[]string{"space"})
 	m.unresolved = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "obs_srv_index_unresolved_links", Help: "Unresolved links per zone."},
-		[]string{"zone"})
-	m.indexLag = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "obs_srv_index_lag_seconds", Help: "Seconds since the last completed scan."})
-	m.rebuildSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "obs_srv_index_rebuild_seconds", Help: "Duration of the last full index rebuild."})
+		[]string{"space", "zone"})
+	m.indexLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "obs_srv_index_lag_seconds", Help: "Seconds since the last completed scan."},
+		[]string{"space"})
+	m.rebuildSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "obs_srv_index_rebuild_seconds", Help: "Duration of the last full index rebuild."},
+		[]string{"space"})
+	m.authFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "obs_auth_failures_total", Help: "Rejected bearer tokens by real reason (unknown, expired, disabled); clients always see the same 401."},
+		[]string{"reason"})
+	m.configReloads = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "obs_config_reload_total", Help: "Config reload attempts by result (ok, error)."},
+		[]string{"result"})
 	m.gitErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "obs_srv_git_errors_total", Help: "Failed git operations."},
 		[]string{"op"})
@@ -64,7 +75,7 @@ func New() *Metrics {
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}},
 		[]string{"phase"})
 	m.reg.MustRegister(m.writePhase, m.requests, m.duration, m.denied, m.writes, m.externalCommits,
-		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors,
+		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors, m.authFailures, m.configReloads,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -78,12 +89,12 @@ func (m *Metrics) Handler() http.Handler {
 }
 
 // Request records one finished HTTP request.
-func (m *Metrics) Request(op, caller, code string, seconds float64) {
+func (m *Metrics) Request(op, caller, space, code string, seconds float64) {
 	if m == nil {
 		return
 	}
-	m.requests.WithLabelValues(op, caller, code).Inc()
-	m.duration.WithLabelValues(op).Observe(seconds)
+	m.requests.WithLabelValues(op, caller, space, code).Inc()
+	m.duration.WithLabelValues(op, space).Observe(seconds)
 }
 
 // Denied records a request rejected by zone rules or path validation.
@@ -118,25 +129,53 @@ func (m *Metrics) GitError(op string) {
 	m.gitErrors.WithLabelValues(op).Inc()
 }
 
-// SetIndex updates the index gauges. unresolved maps zone name to count; zones
-// absent from the map are reset to zero by the caller passing every zone.
-func (m *Metrics) SetIndex(notes int, unresolved map[string]int, lagSeconds float64) {
+// SetIndex updates one space's index gauges. unresolved maps zone name to
+// count; the caller passes every zone so none is left stale.
+func (m *Metrics) SetIndex(space string, notes int, unresolved map[string]int, lagSeconds float64) {
 	if m == nil {
 		return
 	}
-	m.indexNotes.Set(float64(notes))
+	m.indexNotes.WithLabelValues(space).Set(float64(notes))
 	for z, n := range unresolved {
-		m.unresolved.WithLabelValues(z).Set(float64(n))
+		m.unresolved.WithLabelValues(space, z).Set(float64(n))
 	}
-	m.indexLag.Set(lagSeconds)
+	m.indexLag.WithLabelValues(space).Set(lagSeconds)
 }
 
-// SetRebuildSeconds records the duration of a full rebuild.
-func (m *Metrics) SetRebuildSeconds(s float64) {
+// SetRebuildSeconds records the duration of a space's last full rebuild.
+func (m *Metrics) SetRebuildSeconds(space string, s float64) {
 	if m == nil {
 		return
 	}
-	m.rebuildSeconds.Set(s)
+	m.rebuildSeconds.WithLabelValues(space).Set(s)
+}
+
+// DropSpace removes a space's index series (the space is no longer served).
+func (m *Metrics) DropSpace(space string) {
+	if m == nil {
+		return
+	}
+	l := prometheus.Labels{"space": space}
+	m.indexNotes.DeletePartialMatch(l)
+	m.unresolved.DeletePartialMatch(l)
+	m.indexLag.DeletePartialMatch(l)
+	m.rebuildSeconds.DeletePartialMatch(l)
+}
+
+// AuthFailure counts one rejected token by its real reason.
+func (m *Metrics) AuthFailure(reason string) {
+	if m == nil {
+		return
+	}
+	m.authFailures.WithLabelValues(reason).Inc()
+}
+
+// ConfigReload counts one config reload attempt ("ok" or "error").
+func (m *Metrics) ConfigReload(result string) {
+	if m == nil {
+		return
+	}
+	m.configReloads.WithLabelValues(result).Inc()
 }
 
 // WritePhase records the duration of one phase of a write.

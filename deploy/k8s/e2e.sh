@@ -46,6 +46,35 @@ cleanup() {
 	rm -rf "$work"
 	exit "$rc"
 }
+# git_log_has SUBJECT LABEL: the pod's `git log --oneline` must contain SUBJECT.
+# A failing `kubectl exec` (dial error, container not found right after Ready,
+# stream reset) says nothing about the history, so it is retried; only a
+# successful exec that lacks the subject is a failure, and then the repository
+# state is dumped.
+git_log_has() {
+	local subject=$1 label=$2 out rc attempt
+	for attempt in 1 2 3 4 5; do
+		set +e
+		out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline 2>"$work/exec.err")
+		rc=$?
+		set -e
+		if [ "$rc" -eq 0 ]; then
+			printf '%s\n' "$out" | grep -q -- "$subject" && return 0
+			diag_git
+			fail "$label"
+		fi
+		echo "exec attempt $attempt rc=$rc: $(cat "$work/exec.err")" >&2
+		sleep 2
+	done
+	fail "$label (kubectl exec kept failing)"
+}
+
+diag_git() {
+	echo "--- git state in the pod" >&2
+	kubectl -n "$NS" exec obs-srv-0 -- sh -c 'id; git -C /vault log --oneline; echo "log rc=$?"; git -C /vault rev-parse --show-toplevel HEAD; git -C /vault reflog -5; git -C /vault status --porcelain | head; ls -ln /vault /vault/.git | head -40' >&2 2>&1 || true
+	kubectl -n "$NS" logs obs-srv-0 --tail=60 >&2 2>&1 || true
+}
+
 trap cleanup EXIT
 
 : "${KUBECONFIG:?set KUBECONFIG to the test cluster}"
@@ -118,7 +147,7 @@ cli="$work/obs-cli"
 printf 'k8s e2e marker zebra-quartz-42\n' | "$cli" write codex-mem/e2e-note.md --new -m "e2e write" >/dev/null
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "read-back did not return the note"
 "$cli" search zebra-quartz-42 | grep -q 'codex-mem/e2e-note.md' || fail "search did not find the note"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e write' || fail "no commit for the write in the pod"
+git_log_has "e2e write" "no commit for the write in the pod"
 
 # --- 3. persistence ------------------------------------------------------
 log "3. persistence across pod restart"
@@ -135,7 +164,26 @@ for _ in $(seq 1 30); do
 	sleep 1
 done
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "note lost after restart"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e write' || fail "history lost after restart"
+git_log_has "e2e write" "history lost after restart"
+
+# A few more write and restart rounds, so a real durability problem would
+# show up here and not only as a one-off.
+for n in 1 2 3 4 5; do
+	printf 'round %s\n' "$n" | "$cli" write "codex-mem/round-$n.md" --new -m "round write $n" >/dev/null
+	git_log_has "round write $n" "round $n: commit missing right after the write"
+	kill "$pf_pid" 2>/dev/null || true
+	wait "$pf_pid" 2>/dev/null || true
+	kubectl -n "$NS" delete pod obs-srv-0 --wait=true >/dev/null
+	kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s >/dev/null
+	kubectl -n "$NS" wait --for=condition=Ready pod/obs-srv-0 --timeout=60s >/dev/null
+	kubectl -n "$NS" port-forward svc/obs-srv "$PORT:8080" >"$work/pf.log" 2>&1 &
+	pf_pid=$!
+	for _ in $(seq 1 30); do
+		curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
+		sleep 1
+	done
+	git_log_has "round write $n" "round $n: history lost after restart"
+done
 
 # --- 4. import -----------------------------------------------------------
 log "4. clean import"
@@ -158,7 +206,7 @@ grep -q 'FORCE=1' "$work/refuse.log" || fail "refusal message missing FORCE=1 hi
 kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s
 make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" FORCE=1
 kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/.git || fail ".git did not arrive"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e imported tree' || fail "imported commit not in pod history"
+git_log_has "e2e imported tree" "imported commit not in pod history"
 
 kubectl -n "$NS" port-forward svc/obs-srv "$PORT:8080" >"$work/pf.log" 2>&1 &
 pf_pid=$!
