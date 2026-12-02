@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/foolzzz/obs-srv/internal/admin"
 	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/metrics"
@@ -173,6 +174,18 @@ func (h *host) apply(cfg *config.Config) error {
 	}
 	h.running = next
 	return nil
+}
+
+// spaceData returns the directory and write lock of the running space name,
+// for backups through the admin interface.
+func (h *host) spaceData(name string) (admin.SpaceData, bool) {
+	h.mu.Lock()
+	r := h.running[name]
+	h.mu.Unlock()
+	if r == nil {
+		return admin.SpaceData{}, false
+	}
+	return admin.SpaceData{Dir: r.spec.Dir, WithLock: r.app.store.WithWriteLock}, true
 }
 
 // reload re-reads the config file and applies it. A poll skips unchanged

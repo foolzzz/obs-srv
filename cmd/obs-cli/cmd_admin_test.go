@@ -161,7 +161,7 @@ func TestAdminCLIErrors(t *testing.T) {
 	}
 
 	// The token can come from a file.
-	file := filepath.Join(t.TempDir(), "admin.key")
+	file := filepath.Join(t.TempDir(), ".admin.key")
 	if err := os.WriteFile(file, []byte(cliAdminToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestAdminURLCheck(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.url, func(t *testing.T) {
 			r := runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": tc.url, "OBS_ADMIN_KEY": "obs_x"}, "", "admin", "space", "list")
-			refused := r.code == exitUsage && strings.Contains(r.stderr, "OBS_ADMIN_URL")
+			refused := r.code == exitUsage && strings.Contains(r.stderr, "admin URL")
 			if tc.ok == refused {
 				t.Errorf("exit %d stderr %q, want refused=%v", r.code, r.stderr, !tc.ok)
 			}

@@ -20,14 +20,42 @@ func TestAdminListenValidation(t *testing.T) {
 	ok := []string{"", "off", "127.0.0.1:8081", "127.5.5.5:1", "localhost:8081", "[::1]:8081"}
 	bad := []string{"0.0.0.0:8081", ":8081", "[::]:8081", "10.0.0.1:8081", "192.168.1.5:8081", "example.com:8081", "8081", "127.0.0.1", "localhost:"}
 	for _, a := range ok {
-		if err := ValidateAdminListen(a); err != nil {
+		if err := ValidateAdminListen(a, false); err != nil {
 			t.Errorf("%q refused: %v", a, err)
 		}
 	}
 	for _, a := range bad {
-		if err := ValidateAdminListen(a); err == nil {
+		if err := ValidateAdminListen(a, false); err == nil {
 			t.Errorf("%q accepted", a)
 		}
+	}
+}
+
+// OBS_ADMIN_ALLOW_PUBLISHED is the only way to a non-loopback admin address.
+func TestAdminListenAllowPublished(t *testing.T) {
+	for _, a := range []string{"0.0.0.0:6066", ":6066", "[::]:6066", "10.0.0.5:6066", "127.0.0.1:6066", "off", ""} {
+		if err := ValidateAdminListen(a, true); err != nil {
+			t.Errorf("%q refused with the switch: %v", a, err)
+		}
+	}
+	for _, a := range []string{"6066", "0.0.0.0", "host:"} { // still has to be host:port
+		if err := ValidateAdminListen(a, true); err == nil {
+			t.Errorf("%q accepted with the switch", a)
+		}
+	}
+	t.Setenv("OBS_CONFIG", write(t, "callers:\n  - {name: a, token_sha256: "+hash+"}\n"))
+	t.Setenv("OBS_ADMIN_LISTEN", "0.0.0.0:6066")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "OBS_ADMIN_ALLOW_PUBLISHED") {
+		t.Fatalf("without the switch: %v", err)
+	}
+	t.Setenv("OBS_ADMIN_ALLOW_PUBLISHED", "true")
+	c, err := Load()
+	if err != nil || !c.AdminAllowPublished || c.AdminListen != "0.0.0.0:6066" {
+		t.Fatalf("with the switch: %+v %v", c, err)
+	}
+	t.Setenv("OBS_ADMIN_ALLOW_PUBLISHED", "maybe")
+	if _, err := Load(); err == nil {
+		t.Error("an unparsable OBS_ADMIN_ALLOW_PUBLISHED was accepted")
 	}
 }
 
