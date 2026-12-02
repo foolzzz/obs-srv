@@ -43,9 +43,9 @@ type seedDoc struct {
 		} `yaml:"keys"`
 	} `yaml:"users"`
 	Vaults []struct {
-		Name        string      `yaml:"name"`
-		Description string      `yaml:"description"`
-		Dir         string      `yaml:"dir"`
+		Name        string       `yaml:"name"`
+		Description string       `yaml:"description"`
+		Dir         string       `yaml:"dir"`
 		Spaces      *[]seedSpace `yaml:"spaces"` // nil: the top-level spaces; empty: none
 	} `yaml:"vaults"`
 	Spaces *[]seedSpace `yaml:"spaces"` // of every vault that lists none; nil: the legacy four; empty: none
