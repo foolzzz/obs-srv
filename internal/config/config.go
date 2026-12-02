@@ -96,8 +96,8 @@ type Config struct {
 	Users          []User      `yaml:"users,omitempty"`
 	Spaces         []Space     `yaml:"spaces,omitempty"` // empty = one space "default" at OBS_VAULT_DIR
 	Admins         []Admin     `yaml:"admins,omitempty"` // admin keys; only the local `obs-srv admin-key` command changes them
-	AllowedHosts   []string    `yaml:"allowed_hosts"`    // Host header allow-list (host[:port] or host); empty = localhost names only
-	AllowedOrigins []string    `yaml:"allowed_origins"`  // Origin header allow-list; requests with other Origins are rejected
+	AllowedHosts   []string    `yaml:"allowed_hosts"`    // optional Host allow-list (host[:port] or host); empty = any Host
+	AllowedOrigins []string    `yaml:"allowed_origins"`  // optional Origin allow-list; empty = any Origin
 	Zones          []zone.Zone `yaml:"zones"`            // empty = zone.Default()
 	MaxReadBytes   int         `yaml:"max_read_bytes"`   // per read result; default 256 KiB
 	ExternalAuthor string      `yaml:"external_author"`  // author for commits of out-of-band edits; default "external"
