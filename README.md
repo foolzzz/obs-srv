@@ -90,7 +90,7 @@ export PATH="$PATH:$HOME/.local/bin"                 # add this line to your she
 obs-cli --help
 ```
 
-With the GitHub CLI: `gh release download "$TAG" -R foolzzz/obs-srv -p "*_${PLATFORM}.tar.gz" -p SHA256SUMS`. The shasum line must print `OK`. Copy `skills/` from the extracted folder as described in step 6.
+With the GitHub CLI: `gh release download "$TAG" -R foolzzz/obs-srv -p "*_${PLATFORM}.tar.gz" -p SHA256SUMS`. The shasum line must print `OK`. Copy `skills/` from the extracted folder as described under "Connect AI agents".
 
 The macOS binaries are not notarized. A file downloaded with a browser may be quarantined and refuse to start; clear it with `xattr -d com.apple.quarantine obs-cli obs-srv`. Downloads with `curl` or `gh` are not quarantined.
 
