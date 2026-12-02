@@ -57,6 +57,14 @@ const (
 const obsPrompt = "The knowledge vault is only reachable through obs-cli."
 const filesPrompt = "The knowledge vault is the current directory (Markdown notes, git repository). Commit changes with git: one commit per task, message = a one-line reason."
 
+// runLayout places the vault copy where a data directory keeps its vault
+// "default" (<data>/vaults/default), so a server started on dataDir serves the
+// copy without any vault path in the seed.
+func runLayout(tmp string) (dataDir, copyDir string) {
+	dataDir = filepath.Join(tmp, "data")
+	return dataDir, filepath.Join(dataDir, "vaults", "default")
+}
+
 // RunOne executes one task in one mode on a fresh copy of the vault.
 func RunOne(ctx context.Context, o Options, t Task, mode string) (res RunResult) {
 	res = RunResult{Task: t.ID, Mode: mode, PurityViolations: []string{}, Metrics: &Metrics{ToolsByName: map[string]int{}}}
@@ -74,7 +82,7 @@ func RunOne(ctx context.Context, o Options, t Task, mode string) (res RunResult)
 	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
 		return fail(err)
 	}
-	copyDir := filepath.Join(tmp, "vault")
+	dataDir, copyDir := runLayout(tmp)
 	if err := copyVault(ctx, o.Vault, copyDir); err != nil {
 		return fail(err)
 	}
@@ -95,7 +103,7 @@ func RunOne(ctx context.Context, o Options, t Task, mode string) (res RunResult)
 		if err != nil {
 			return fail(err)
 		}
-		url, stop, err := startSrv(ctx, o, copyDir, tmp)
+		url, stop, err := startSrv(ctx, o, dataDir, tmp)
 		if err != nil {
 			return fail(err)
 		}
@@ -254,8 +262,10 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// startSrv launches obs-srv over copyDir on a free loopback port and waits for /readyz.
-func startSrv(ctx context.Context, o Options, copyDir, tmp string) (string, func(), error) {
+// startSrv launches obs-srv on a fresh data directory (whose vaults/default is
+// the vault copy) on a free loopback port and waits for /readyz. The first
+// start creates the catalog in dataDir and imports o.ConfigFile as the seed.
+func startSrv(ctx context.Context, o Options, dataDir, tmp string) (string, func(), error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -263,7 +273,8 @@ func startSrv(ctx context.Context, o Options, copyDir, tmp string) (string, func
 	addr := ln.Addr().String()
 	ln.Close()
 	cmd := exec.Command(o.SrvBin, "serve")
-	cmd.Env = append(os.Environ(), "OBS_DATA_DIR="+copyDir, "OBS_LISTEN="+addr, "OBS_CONFIG="+o.ConfigFile)
+	// childEnv drops ambient OBS_* settings that would redirect the server.
+	cmd.Env = childEnv([]string{"OBS_DATA_DIR=" + dataDir, "OBS_LISTEN=" + addr, "OBS_SEED=" + o.ConfigFile})
 	logf, err := os.Create(filepath.Join(tmp, "srv.log"))
 	if err != nil {
 		return "", nil, err
