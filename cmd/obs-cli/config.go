@@ -22,15 +22,52 @@ type fileConfig struct {
 	Vaults  map[string]vaultEntry `yaml:"vaults"`
 }
 
+// vaultEntry is one config entry. token, token_file and token_cmd are the
+// former names of api_key, api_key_file and api_key_cmd and still work.
 type vaultEntry struct {
-	URL       string `yaml:"url"`
-	Token     string `yaml:"token"`
-	TokenFile string `yaml:"token_file"`
-	TokenCmd  string `yaml:"token_cmd"`
-	Space     string `yaml:"space"`
+	URL        string `yaml:"url"`
+	APIKey     string `yaml:"api_key"`
+	APIKeyFile string `yaml:"api_key_file"`
+	APIKeyCmd  string `yaml:"api_key_cmd"`
+	Token      string `yaml:"token"`
+	TokenFile  string `yaml:"token_file"`
+	TokenCmd   string `yaml:"token_cmd"`
+	Space      string `yaml:"space"`
 }
 
-const tokenCmdTimeout = 10 * time.Second
+// normalize folds the old key names into the new ones. An entry that uses
+// both forms is rejected.
+func (v vaultEntry) normalize() (vaultEntry, error) {
+	pairs := []struct {
+		newName, oldName string
+		newVal, oldVal   *string
+	}{
+		{"api_key", "token", &v.APIKey, &v.Token},
+		{"api_key_file", "token_file", &v.APIKeyFile, &v.TokenFile},
+		{"api_key_cmd", "token_cmd", &v.APIKeyCmd, &v.TokenCmd},
+	}
+	var oldUsed, newUsed []string
+	for _, p := range pairs {
+		if *p.newVal != "" {
+			newUsed = append(newUsed, p.newName)
+		}
+		if *p.oldVal != "" {
+			oldUsed = append(oldUsed, p.oldName)
+		}
+	}
+	if len(oldUsed) > 0 && len(newUsed) > 0 {
+		return v, fmt.Errorf("mixes the old and new key names (%s and %s); use only api_key, api_key_file or api_key_cmd",
+			strings.Join(newUsed, ", "), strings.Join(oldUsed, ", "))
+	}
+	for _, p := range pairs {
+		if *p.newVal == "" {
+			*p.newVal = *p.oldVal
+		}
+	}
+	return v, nil
+}
+
+const apiKeyCmdTimeout = 10 * time.Second
 
 func (e *env) homeDir() string {
 	if h := e.getenv("HOME"); h != "" {
@@ -40,8 +77,17 @@ func (e *env) homeDir() string {
 	return h
 }
 
+// configDir is $XDG_CONFIG_HOME/obs-cli when XDG_CONFIG_HOME is set, else
+// ~/.config/obs-cli.
+func (e *env) configDir() string {
+	if x := e.getenv("XDG_CONFIG_HOME"); x != "" {
+		return filepath.Join(x, "obs-cli")
+	}
+	return filepath.Join(e.homeDir(), ".config", "obs-cli")
+}
+
 func (e *env) configPath() string {
-	return filepath.Join(e.homeDir(), ".config", "obs-cli", "config.yaml")
+	return filepath.Join(e.configDir(), "config.yaml")
 }
 
 // loadConfig reads the config file; a missing file is an empty config.
@@ -62,17 +108,20 @@ func (e *env) loadConfig() (fileConfig, error) {
 
 // connection is the resolved server address and credentials.
 type connection struct {
-	URL   string
-	Token string
-	Space string
+	URL    string
+	APIKey string
+	Space  string
 }
+
+// errNotConfigured means neither a URL/API key pair nor a config entry exists.
+var errNotConfigured = errors.New("no API key configured")
 
 // resolveConnection applies precedence flags > environment > config file.
 // An explicit --vault selects a config entry and takes precedence over
-// OBS_URL/OBS_TOKEN, since it is itself a flag.
+// OBS_URL/OBS_API_KEY, since it is itself a flag.
 func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection, error) {
 	var conn connection
-	conn.URL, conn.Token, conn.Space = g.url, g.token, g.space
+	conn.URL, conn.APIKey, conn.Space = g.url, g.apiKey, g.space
 	if conn.Space == "" {
 		conn.Space = e.getenv("OBS_SPACE")
 	}
@@ -85,11 +134,14 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 		if conn.URL == "" {
 			conn.URL = e.getenv("OBS_URL")
 		}
-		if conn.Token == "" {
-			conn.Token = e.getenv("OBS_TOKEN")
+		if conn.APIKey == "" {
+			conn.APIKey = e.getenv("OBS_API_KEY")
+		}
+		if conn.APIKey == "" {
+			conn.APIKey = e.getenv("OBS_TOKEN") // former name
 		}
 	}
-	if conn.URL != "" && conn.Token != "" {
+	if conn.URL != "" && conn.APIKey != "" {
 		return conn, nil
 	}
 
@@ -102,10 +154,7 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 		name = cfg.Default
 	}
 	if name == "" {
-		if conn.URL == "" {
-			return conn, usageErrorf("no server configured: set OBS_URL and OBS_TOKEN, or create %s", e.configPath())
-		}
-		return conn, usageErrorf("no token: set OBS_TOKEN or configure a vault in %s", e.configPath())
+		return conn, errNotConfigured
 	}
 	entry, ok := cfg.Vaults[name]
 	if !ok {
@@ -120,8 +169,12 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 	if conn.URL == "" {
 		conn.URL = entry.URL
 	}
-	if conn.Token == "" {
-		conn.Token, err = e.tokenFromEntry(ctx, entry)
+	entry, err = entry.normalize()
+	if err != nil {
+		return conn, usageErrorf("vault %q %v", name, err)
+	}
+	if conn.APIKey == "" {
+		conn.APIKey, err = e.apiKeyFromEntry(ctx, entry)
 		if err != nil {
 			return conn, fmt.Errorf("vault %q: %w", name, err)
 		}
@@ -129,30 +182,31 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 	if conn.URL == "" {
 		return conn, usageErrorf("vault %q has no url", name)
 	}
-	if conn.Token == "" {
-		return conn, usageErrorf("vault %q has no token, token_file or token_cmd", name)
+	if conn.APIKey == "" {
+		return conn, usageErrorf("vault %q has no api_key, api_key_file or api_key_cmd", name)
 	}
 	return conn, nil
 }
 
-func (e *env) tokenFromEntry(ctx context.Context, v vaultEntry) (string, error) {
+// apiKeyFromEntry reads the key of a normalized entry.
+func (e *env) apiKeyFromEntry(ctx context.Context, v vaultEntry) (string, error) {
 	switch {
-	case v.Token != "":
-		return v.Token, nil
-	case v.TokenFile != "":
-		data, err := os.ReadFile(e.expandHome(v.TokenFile))
+	case v.APIKey != "":
+		return v.APIKey, nil
+	case v.APIKeyFile != "":
+		data, err := os.ReadFile(e.expandHome(v.APIKeyFile))
 		if err != nil {
-			return "", fmt.Errorf("read token_file: %w", err)
+			return "", fmt.Errorf("read api_key_file: %w", err)
 		}
 		return strings.TrimSpace(string(data)), nil
-	case v.TokenCmd != "":
-		ctx, cancel := context.WithTimeout(ctx, tokenCmdTimeout)
+	case v.APIKeyCmd != "":
+		ctx, cancel := context.WithTimeout(ctx, apiKeyCmdTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "sh", "-c", v.TokenCmd)
+		cmd := exec.CommandContext(ctx, "sh", "-c", v.APIKeyCmd)
 		cmd.Stderr = e.stderr
 		out, err := cmd.Output()
 		if err != nil {
-			return "", fmt.Errorf("token_cmd failed: %w", err)
+			return "", fmt.Errorf("api_key_cmd failed: %w", err)
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
