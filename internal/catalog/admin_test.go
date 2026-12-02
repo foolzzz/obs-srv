@@ -1,0 +1,160 @@
+package catalog
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestInitialAdmin(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newCatalog(t)
+	created, err := c.EnsureInitialAdmin(ctx, "admin", "s3cret-initial", testBcrypt)
+	if err != nil || !created {
+		t.Fatalf("created %v, %v", created, err)
+	}
+	p := c.InitialPasswordPath()
+	if p != filepath.Join(c.DataDir(), InitialAdminPasswordFile) {
+		t.Errorf("password file at %s", p)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || string(raw) != "s3cret-initial\n" {
+		t.Fatalf("password file = %q, %v", raw, err)
+	}
+	if got := perm(t, p); got != 0o600 {
+		t.Errorf("password file mode %o", got)
+	}
+	s := must[*Snapshot](t)(c.Load(ctx))
+	if a, ok := s.AdminAccount("admin"); !ok || !a.MustChangePassword {
+		t.Fatalf("account = %+v", a)
+	}
+	// Never twice.
+	if created, err := c.EnsureInitialAdmin(ctx, "admin", "other", testBcrypt); err != nil || created {
+		t.Fatalf("second: %v %v", created, err)
+	}
+	// Changing the password removes the file.
+	if err := c.SetAdminPassword(ctx, Actor{Name: "admin", Source: "127.0.0.1"}, "admin-password.change", "admin", testBcrypt, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("password file still there: %v", err)
+	}
+	// Even with every account gone, it is not created again.
+	if _, err := c.db.Exec(`DELETE FROM admin_accounts`); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := c.EnsureInitialAdmin(ctx, "admin", "again", testBcrypt); err != nil || created {
+		t.Fatalf("after removal: %v %v", created, err)
+	}
+}
+
+func TestInitialAdminSkippedWithCredentials(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newCatalog(t)
+	must[bool](t)(c.PutAdminKey(ctx, Local, "k", hashOf("k"), c.now().Add(time.Hour)))
+	if created, err := c.EnsureInitialAdmin(ctx, "admin", "pw", testBcrypt); err != nil || created {
+		t.Fatalf("created %v %v", created, err)
+	}
+	if _, err := os.Stat(c.InitialPasswordPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("password file written without an account")
+	}
+}
+
+func TestInitialAdminCommitFailureRemovesFile(t *testing.T) {
+	c, _ := newCatalog(t)
+	commitHook = func() error { return errors.New("disk full") }
+	defer func() { commitHook = nil }()
+	if _, err := c.EnsureInitialAdmin(context.Background(), "admin", "pw", testBcrypt); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(c.InitialPasswordPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("password file left behind by a failed commit")
+	}
+	if s := must[*Snapshot](t)(c.Load(context.Background())); len(s.AdminAccounts) != 0 {
+		t.Fatal("account committed")
+	}
+}
+
+// A backup taken while writers run is a consistent, private, openable copy:
+// every user in it has its audit row in it.
+func TestBackupUnderLoad(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	c, _ := newCatalog(t)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ctx.Err() == nil; i++ {
+			if _, err := c.AddUser(context.Background(), admin, "u"+strconv.Itoa(i)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for range 5 {
+		b, err := c.Backup(context.Background(), Actor{Name: "ops", Source: "127.0.0.1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := perm(t, b.Name()); got != 0o600 {
+			t.Errorf("backup mode %o", got)
+		}
+		if b.Size <= 0 {
+			t.Errorf("size %d", b.Size)
+		}
+		db, err := sql.Open("sqlite", b.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ok string
+		var users, rows int
+		if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&ok); err != nil || ok != "ok" {
+			t.Errorf("integrity: %s %v", ok, err)
+		}
+		if err := db.QueryRow(`SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM audit WHERE op = 'user.add')`).Scan(&users, &rows); err != nil {
+			t.Fatal(err)
+		}
+		if users != rows {
+			t.Errorf("backup has %d users but %d user.add rows", users, rows)
+		}
+		db.Close()
+		dir := filepath.Dir(b.Name())
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Error("backup scratch directory left behind")
+		}
+	}
+	cancel()
+	wg.Wait()
+	entries := must[[]AuditEntry](t)(c.ListAudit(context.Background(), MaxAuditPage, 0))
+	n := 0
+	for _, e := range entries {
+		if e.Op == "catalog.backup" {
+			n++
+		}
+	}
+	if n != 5 {
+		t.Errorf("%d catalog.backup rows, want 5", n)
+	}
+}
+
+func TestStaleBackupsRemovedOnOpen(t *testing.T) {
+	c, _ := newCatalog(t)
+	stale := filepath.Join(c.DataDir(), backupPrefix+"123")
+	if err := os.Mkdir(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	openAt(t, c.DataDir(), newClock().Now)
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("stale backup directory not removed")
+	}
+}
