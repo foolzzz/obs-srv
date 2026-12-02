@@ -356,7 +356,7 @@ func TestTokenCmd(t *testing.T) {
 
 	writeConfig(t, home, "default: work\nvaults:\n  work: {url: \""+f.URL+"\", token_cmd: \"exit 3\"}\n")
 	r = runCLI(t, home, nil, "", "lint")
-	if r.code != exitError || !strings.Contains(r.stderr, "token_cmd") {
+	if r.code != exitError || !strings.Contains(r.stderr, "api_key_cmd") {
 		t.Fatalf("failing token_cmd: exit %d stderr %q", r.code, r.stderr)
 	}
 }
