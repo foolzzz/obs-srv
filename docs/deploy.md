@@ -341,6 +341,6 @@ export OBS_LISTEN=127.0.0.1:8080
 ./bin/obs-srv serve
 ```
 
-`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_TOKEN`.
+`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_API_KEY` (or `obs-cli login`).
 
 The admin interface is off by default. Set `OBS_ADMIN_LISTEN=127.0.0.1:6066` to turn it on, then `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, or the one named with `--config`; the file must be writable and outside `OBS_VAULT_DIR`), and `./bin/obs-cli admin login` saves it.

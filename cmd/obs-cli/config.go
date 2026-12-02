@@ -125,8 +125,9 @@ type connection struct {
 var errNotConfigured = errors.New("no API key configured")
 
 // resolveConnection applies precedence flags > environment > config file.
-// An explicit --vault selects a config entry and takes precedence over
-// OBS_URL/OBS_API_KEY, since it is itself a flag.
+// A vault named by --vault, or else by OBS_VAULT, selects a config entry and
+// takes precedence over OBS_URL/OBS_API_KEY. OBS_VAULT lets each agent use
+// its own entry (and so its own API key) without the key in its environment.
 func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection, error) {
 	var conn connection
 	conn.URL, conn.APIKey, conn.Space = g.url, g.apiKey, g.space
@@ -137,7 +138,11 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 		return conn, err
 	}
 
-	explicitVault := g.vault != ""
+	vault := g.vault
+	if vault == "" {
+		vault = strings.TrimSpace(e.getenv("OBS_VAULT"))
+	}
+	explicitVault := vault != ""
 	if !explicitVault {
 		if conn.URL == "" {
 			conn.URL = e.getenv("OBS_URL")
@@ -157,7 +162,7 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 	if err != nil {
 		return conn, err
 	}
-	name := g.vault
+	name := vault
 	if name == "" {
 		name = cfg.Default
 	}

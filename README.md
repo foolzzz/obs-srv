@@ -224,6 +224,40 @@ Any other MCP client needs only the URL and that header. The tools:
 | `obs_templates`, `obs_template_read` | List templates, read one with variables resolved |
 | `obs_daily` | Daily note path for a date and its template |
 | `obs_bases`, `obs_base_views`, `obs_base_query` | List `.base` files and their views, evaluate a view |
+| `obs_whoami` | The key's user, name, expiry and the spaces it can use, with their descriptions |
+
+### One API key per agent
+
+Give every agent its own key. Commits then name the agent's user and key, each key is bound only to the spaces that agent needs, and one key can be revoked without touching the others.
+
+1. Create a key per agent (each command prints its key once; see [Administration](#administration) for the admin key):
+
+   ```bash
+   make admin ARGS="user add me"
+   make admin ARGS="key add --user me --name claude-code --space default"
+   make admin ARGS="key add --user me --name codex --space default"
+   ```
+
+2. Store each key under its own obs-cli entry; paste the matching key at the prompt:
+
+   ```bash
+   obs-cli login --vault claude-code --url http://127.0.0.1:8080
+   obs-cli login --vault codex --url http://127.0.0.1:8080
+   ```
+
+3. Tell each agent which entry to use with `OBS_VAULT`, set in the environment the agent gives its shell commands. The key stays in its file and never appears in the agent's configuration:
+
+   | Agent | Setting |
+   | --- | --- |
+   | Claude Code | `~/.claude/settings.json`: `"env": {"OBS_VAULT": "claude-code"}` |
+   | Codex | `~/.codex/config.toml`: `[shell_environment_policy]` with `set = { OBS_VAULT = "codex" }` |
+   | Other agents | Whatever sets environment variables for the agent's commands |
+
+   `obs-cli whoami` run by the agent shows which key it uses. `--vault` on the command line still wins over `OBS_VAULT`, and `OBS_VAULT` wins over `OBS_URL`/`OBS_API_KEY`.
+
+4. For MCP, put each agent's own key in its MCP entry: `--header "Authorization: Bearer <key>"` for Claude Code, and for Codex `--bearer-token-env-var` naming a variable that holds that agent's key.
+
+Agents that run as the same operating-system user can read each other's key files. Separate keys give attribution, per-agent spaces and independent revocation; they do not isolate agents that share an account.
 
 ## Using obs-cli
 

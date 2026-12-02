@@ -322,6 +322,8 @@ func TestConnectionPrecedence(t *testing.T) {
 		{"env url with config token", map[string]string{"OBS_URL": envSrv.URL}, []string{"lint"}, envSrv, "cfg-token"},
 		{"vault flag selects entry and beats env", map[string]string{"OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"--vault", "other", "lint"}, otherSrv, "file-token"},
 		{"vault flag after subcommand", nil, []string{"lint", "--vault", "other"}, otherSrv, "file-token"},
+		{"OBS_VAULT selects entry and beats env", map[string]string{"OBS_VAULT": "other", "OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"lint"}, otherSrv, "file-token"},
+		{"vault flag beats OBS_VAULT", map[string]string{"OBS_VAULT": "other"}, []string{"--vault", "work", "lint"}, cfgSrv, "cfg-token"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
