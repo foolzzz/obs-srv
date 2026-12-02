@@ -16,6 +16,8 @@ import (
 type runFunc = func(ctx context.Context, c *runCtx, args []string) error
 
 var commands = []command{
+	{name: "login", usage: "login [--vault NAME] [--url URL] [--api-key-stdin]", help: "Ask for the server URL and API key, check them with the server and save them to the config file. With --url and --api-key-stdin nothing is asked and the key is read from stdin. The key is never taken from an argument.", setup: setupLogin, local: true},
+	{name: "logout", usage: "logout [--vault NAME]", help: "Remove a config entry and its key file (only a key file inside the obs-cli config directory).", setup: setupLogout, local: true},
 	{name: "status", usage: "status", help: "Show server version, note counts and the authenticated caller.", setup: setupStatus},
 	{name: "whoami", usage: "whoami", help: "Show the user and key in use, its expiry and the spaces it can use, with what each space is for.", setup: setupWhoami},
 	{name: "search", usage: "search <query...> [--obsidian] [--limit N] [--zone Z]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher. With --obsidian the query uses Obsidian search syntax (operators, \"phrases\", OR, -negation, (groups), /regex/); results are sorted by path.", setup: setupSearch},
@@ -72,13 +74,13 @@ func findCommand(name string) *command {
 
 func topUsage() string {
 	var b strings.Builder
-	b.WriteString("usage: obs-cli [--vault NAME] [--space NAME] [--json] [--url URL] [--token TOKEN] <command> [args]\n\ncommands:\n")
+	b.WriteString("usage: obs-cli [--vault NAME] [--space NAME] [--json] [--url URL] [--api-key KEY] <command> [args]\n\ncommands:\n")
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %s\n", c.usage)
 	}
 	b.WriteString("\nServer administration (spaces, users, API keys; needs an admin key, see obs-cli admin help):\n")
 	b.WriteString(adminUsageLines())
-	b.WriteString("\nConnection: --url/--token, else OBS_URL/OBS_TOKEN, else ~/.config/obs-cli/config.yaml (--vault picks an entry).\n")
+	b.WriteString("\nConnection: --url/--api-key, else OBS_URL/OBS_API_KEY, else ~/.config/obs-cli/config.yaml (--vault picks an entry).\n")
 	b.WriteString("Space: --space, else OBS_SPACE, else the config entry's space. Needed when the key is bound to several spaces (see whoami).\n")
 	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage or space_required, 3 conflict (re-read and retry), 4 not found.\n")
 	return b.String()

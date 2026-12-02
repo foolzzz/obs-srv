@@ -32,18 +32,19 @@ func usageErrorf(format string, args ...any) error {
 
 // globalFlags are accepted before and after the subcommand name.
 type globalFlags struct {
-	vault string
-	json  bool
-	url   string
-	token string
-	space string
+	vault  string
+	json   bool
+	url    string
+	apiKey string
+	space  string
 }
 
 func (g *globalFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&g.vault, "vault", g.vault, "vault name from the config file")
 	fs.BoolVar(&g.json, "json", g.json, "print the raw JSON response")
 	fs.StringVar(&g.url, "url", g.url, "server URL (overrides OBS_URL)")
-	fs.StringVar(&g.token, "token", g.token, "bearer token (discouraged: visible in process lists; prefer OBS_TOKEN or the config file)")
+	fs.StringVar(&g.apiKey, "api-key", g.apiKey, "API key (discouraged: visible in process lists; prefer OBS_API_KEY or the config file)")
+	fs.StringVar(&g.apiKey, "token", g.apiKey, "") // hidden alias of --api-key
 	fs.StringVar(&g.space, "space", g.space, "space to work on (overrides OBS_SPACE)")
 }
 
@@ -60,12 +61,15 @@ type command struct {
 	usage string
 	help  string
 	setup func(fs *flag.FlagSet) func(ctx context.Context, c *runCtx, args []string) error
+	// local commands (login, logout) work on the config file and need no server.
+	local bool
 }
 
 // runCtx is what a running subcommand needs.
 type runCtx struct {
 	env    *env
-	client *api.Client
+	client *api.Client // nil for local commands
+	g      *globalFlags
 	json   bool
 	out    io.Writer
 }
@@ -113,15 +117,16 @@ func run(ctx context.Context, e *env, args []string) int {
 		return e.fail(usageErrorf("%s: %v\nusage: obs-cli %s", cmd.name, err, cmd.usage))
 	}
 
-	conn, err := e.resolveConnection(ctx, g)
-	if err != nil {
-		return e.fail(err)
-	}
-	rc := &runCtx{
-		env:    e,
-		client: &api.Client{BaseURL: conn.URL, Token: conn.Token, Space: conn.Space},
-		json:   g.json,
-		out:    e.stdout,
+	rc := &runCtx{env: e, g: g, json: g.json, out: e.stdout}
+	if !cmd.local {
+		conn, err := e.resolveConnection(ctx, g)
+		if errors.Is(err, errNotConfigured) {
+			conn, err = e.firstRun(ctx, g)
+		}
+		if err != nil {
+			return e.fail(err)
+		}
+		rc.client = &api.Client{BaseURL: conn.URL, Token: conn.APIKey, Space: conn.Space}
 	}
 	if err := do(ctx, rc, pos); err != nil {
 		var ue *usageError
@@ -167,6 +172,13 @@ func parseInterspersed(fs *flag.FlagSet, args []string, stopAtFirst bool) ([]str
 
 // fail prints the error and returns the matching exit code.
 func (e *env) fail(err error) int {
+	var xe *exitErr
+	if errors.As(err, &xe) {
+		if xe.msg != "" {
+			fmt.Fprintf(e.stderr, "error: %s\n", xe.msg)
+		}
+		return xe.code
+	}
 	var ue *usageError
 	if errors.As(err, &ue) {
 		fmt.Fprintf(e.stderr, "error: usage: %s\n", ue.msg)

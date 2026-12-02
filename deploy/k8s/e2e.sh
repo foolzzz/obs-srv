@@ -47,6 +47,35 @@ cleanup() {
 	rm -rf "$work"
 	exit "$rc"
 }
+# git_log_has SUBJECT LABEL: the pod's `git log --oneline` must contain SUBJECT.
+# A failing `kubectl exec` (dial error, container not found right after Ready,
+# stream reset) says nothing about the history, so it is retried; only a
+# successful exec that lacks the subject is a failure, and then the repository
+# state is dumped.
+git_log_has() {
+	local subject=$1 label=$2 out rc attempt
+	for attempt in 1 2 3 4 5; do
+		set +e
+		out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /vault/default log --oneline 2>"$work/exec.err")
+		rc=$?
+		set -e
+		if [ "$rc" -eq 0 ]; then
+			printf '%s\n' "$out" | grep -q -- "$subject" && return 0
+			diag_git
+			fail "$label"
+		fi
+		echo "exec attempt $attempt rc=$rc: $(cat "$work/exec.err")" >&2
+		sleep 2
+	done
+	fail "$label (kubectl exec kept failing)"
+}
+
+diag_git() {
+	echo "--- git state in the pod" >&2
+	kubectl -n "$NS" exec obs-srv-0 -- sh -c 'id; git -C /vault/default log --oneline; echo "log rc=$?"; git -C /vault/default rev-parse --show-toplevel HEAD; git -C /vault/default reflog -5; git -C /vault/default status --porcelain | head; ls -ln /vault /vault/default/.git | head -40' >&2 2>&1 || true
+	kubectl -n "$NS" logs obs-srv-0 --tail=60 >&2 2>&1 || true
+}
+
 trap cleanup EXIT
 
 : "${KUBECONFIG:?set KUBECONFIG to the test cluster}"
@@ -115,13 +144,13 @@ for _ in $(seq 1 30); do
 done
 curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null || fail "port-forward not serving"
 
-export OBS_URL="http://127.0.0.1:$PORT" OBS_TOKEN="$token"
+export OBS_URL="http://127.0.0.1:$PORT" OBS_API_KEY="$token"
 cli="$work/obs-cli"
 
 printf 'k8s e2e marker zebra-quartz-42\n' | "$cli" write codex-mem/e2e-note.md --new -m "e2e write" >/dev/null
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "read-back did not return the note"
 "$cli" search zebra-quartz-42 | grep -q 'codex-mem/e2e-note.md' || fail "search did not find the note"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault/default log --oneline | grep -q 'e2e write' || fail "no commit for the write in the pod"
+git_log_has "e2e write" "no commit for the write in the pod"
 kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the config was not seeded onto the volume"
 
 # --- 3. persistence ------------------------------------------------------
@@ -139,7 +168,26 @@ for _ in $(seq 1 30); do
 	sleep 1
 done
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "note lost after restart"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault/default log --oneline | grep -q 'e2e write' || fail "history lost after restart"
+git_log_has "e2e write" "history lost after restart"
+
+# A few more write and restart rounds, so a real durability problem would
+# show up here and not only as a one-off.
+for n in 1 2 3 4 5; do
+	printf 'round %s\n' "$n" | "$cli" write "codex-mem/round-$n.md" --new -m "round write $n" >/dev/null
+	git_log_has "round write $n" "round $n: commit missing right after the write"
+	kill "$pf_pid" 2>/dev/null || true
+	wait "$pf_pid" 2>/dev/null || true
+	kubectl -n "$NS" delete pod obs-srv-0 --wait=true >/dev/null
+	kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s >/dev/null
+	kubectl -n "$NS" wait --for=condition=Ready pod/obs-srv-0 --timeout=60s >/dev/null
+	kubectl -n "$NS" port-forward svc/obs-srv "$PORT:8080" >"$work/pf.log" 2>&1 &
+	pf_pid=$!
+	for _ in $(seq 1 30); do
+		curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
+		sleep 1
+	done
+	git_log_has "round write $n" "round $n: history lost after restart"
+done
 
 # --- 4. import -----------------------------------------------------------
 log "4. clean import"
@@ -163,7 +211,7 @@ kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s
 make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=default FORCE=1
 kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail ".git did not arrive"
 kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the import removed the config directory"
-kubectl -n "$NS" exec obs-srv-0 -- git -C /vault/default log --oneline | grep -q 'e2e imported tree' || fail "imported commit not in pod history"
+git_log_has "e2e imported tree" "imported commit not in pod history"
 
 kubectl -n "$NS" port-forward svc/obs-srv "$PORT:8080" >"$work/pf.log" 2>&1 &
 pf_pid=$!
@@ -230,21 +278,21 @@ adm user add e2e-bot >/dev/null
 newkey=$(adm key add --user e2e-bot --name k1 --space default | awk '/^key:/ {print $2}')
 [ -n "$newkey" ] || fail "key add printed no key"
 # Used over the main port at once, with no restart.
-st=$(OBS_TOKEN="$newkey" "$cli" status)
+st=$(OBS_API_KEY="$newkey" "$cli" status)
 grep -q 'e2e-bot' <<<"$st" || fail "the new key does not work"
 # The tree imported into the space "default" is readable through a key bound to it.
-note=$(OBS_TOKEN="$newkey" "$cli" read codex-mem/cooking/sourdough.md)
+note=$(OBS_API_KEY="$newkey" "$cli" read codex-mem/cooking/sourdough.md)
 grep -q 'sourdough' <<<"$note" || fail "the imported note is not readable through the new key"
 list=$(adm key list)
 grep -q 'e2e-bot' <<<"$list" || fail "key list lacks the new key"
 if grep -qF "$newkey" <<<"$list"; then fail "key list shows the key"; fi
 # An admin key is no API key, and an API key is no admin key.
-if OBS_TOKEN="$OBS_ADMIN_KEY" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
+if OBS_API_KEY="$OBS_ADMIN_KEY" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
 if OBS_ADMIN_KEY="$newkey" make --no-print-directory k8s-admin NS="$NS" ARGS="key list" >/dev/null 2>&1; then fail "an API key worked on the admin interface"; fi
 adm key revoke --user e2e-bot --name k1 >/dev/null
 revoked=""
 for _ in $(seq 1 10); do
-	if ! OBS_TOKEN="$newkey" "$cli" status >/dev/null 2>&1; then revoked=1; break; fi
+	if ! OBS_API_KEY="$newkey" "$cli" status >/dev/null 2>&1; then revoked=1; break; fi
 	sleep 1
 done
 [ -n "$revoked" ] || fail "the revoked key still works after 10s"
