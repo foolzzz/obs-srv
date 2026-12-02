@@ -33,9 +33,14 @@ func (c *Catalog) Watch(ctx context.Context, interval time.Duration) error {
 	}
 	backoff := interval
 	for ctx.Err() == nil {
+		started := time.Now()
 		err := c.watch(ctx, interval)
 		if ctx.Err() != nil {
 			return nil
+		}
+		// A connection that worked for a while starts the backoff over.
+		if time.Since(started) > maxWatchBackoff {
+			backoff = interval
 		}
 		c.refreshed("error")
 		c.log.Error("catalog watch failed; local changes are not picked up until it works again", "err", err.Error(), "retry_in", backoff.String())
