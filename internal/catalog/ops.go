@@ -1089,12 +1089,14 @@ func (c *Catalog) EnsureInitialAdmin(ctx context.Context, name, password, passwo
 		wrote = true
 		return map[string]any{"must_change_password": true, "password_file": c.InitialPasswordPath()}, nil
 	})
-	if errors.Is(err, errNoChange) {
-		return false, nil
-	}
 	if err != nil {
+		// The file may come from a dry run whose change did not happen (an
+		// error, or another process made an admin credential in between).
 		if wrote {
 			c.removeInitialPassword()
+		}
+		if errors.Is(err, errNoChange) {
+			return false, nil
 		}
 		return false, err
 	}
