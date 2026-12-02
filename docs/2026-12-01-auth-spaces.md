@@ -172,7 +172,7 @@ users:
 
 管理口永远不对外发布，从服务所在的位置进去：
 
-- 本机 Docker：compose 不映射 8081。用 `make admin ARGS="key list"`，它在容器里执行 `obs-cli admin ...`（`docker compose exec -T -e OBS_ADMIN_TOKEN obs-srv obs-cli admin ...`），admin key 从宿主机的 `OBS_ADMIN_TOKEN` 或 `OBS_ADMIN_TOKEN_FILE` 读，经环境变量传入容器，不出现在命令行里。
+- 本机 Docker：compose 不映射 8081。用 `make admin ARGS="key list"`，它在容器里执行 `obs-cli admin ...`（`docker compose exec -T -e OBS_ADMIN_KEY obs-srv obs-cli admin ...`），admin key 从宿主机的 `OBS_ADMIN_KEY` 或 `OBS_ADMIN_KEY_FILE` 读，经环境变量传入容器，不出现在命令行里。
 - k8s：不放进 Service 和 Ingress。`kubectl exec obs-srv-0 -- obs-cli admin ...`（密钥经 stdin 传入，`make k8s-admin`），或 `kubectl port-forward pod/obs-srv-0 8081`：port-forward 的终点是 Pod 自己的回环，所以能到达只监听回环的管理口。
 
 接口修改的就是配置文件：读入、修改、校验、原子写回，然后立即走第 9 节的热生效流程，调用返回时改动已经生效。应用失败（例如新 space 的目录建不出来）时，把改动前的文件内容写回并重新加载，错误返回给调用方。配置文件要放在服务可写的位置：

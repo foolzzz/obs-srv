@@ -212,9 +212,9 @@ adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
 log "7. admin interface"
 # The admin key is created in the pod; it reaches the CLI over stdin, not argv.
 out=$(make --no-print-directory k8s-admin-key NS="$NS" NAME=e2e-admin EXPIRES=30d)
-OBS_ADMIN_TOKEN=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
-export OBS_ADMIN_TOKEN
-[ -n "$OBS_ADMIN_TOKEN" ] || fail "no admin key printed"
+OBS_ADMIN_KEY=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
+export OBS_ADMIN_KEY
+[ -n "$OBS_ADMIN_KEY" ] || fail "no admin key printed"
 # The server notices the new admin key at its next config poll (every 5s). Wait
 # it out: failed attempts count toward the admin rate limit.
 sleep 7
@@ -232,8 +232,8 @@ list=$(adm key list)
 grep -q 'e2e-bot' <<<"$list" || fail "key list lacks the new key"
 if grep -qF "$newkey" <<<"$list"; then fail "key list shows the key"; fi
 # An admin key is no API key, and an API key is no admin key.
-if OBS_TOKEN="$OBS_ADMIN_TOKEN" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
-if OBS_ADMIN_TOKEN="$newkey" make --no-print-directory k8s-admin NS="$NS" ARGS="key list" >/dev/null 2>&1; then fail "an API key worked on the admin interface"; fi
+if OBS_TOKEN="$OBS_ADMIN_KEY" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
+if OBS_ADMIN_KEY="$newkey" make --no-print-directory k8s-admin NS="$NS" ARGS="key list" >/dev/null 2>&1; then fail "an API key worked on the admin interface"; fi
 adm key revoke --user e2e-bot --name k1 >/dev/null
 revoked=""
 for _ in $(seq 1 10); do

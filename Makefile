@@ -74,8 +74,8 @@ compose-down:
 # published, so these targets run the commands inside the container.
 #   make admin-key NAME=me [EXPIRES=90d|YYYY-MM-DD]   create an admin key (printed once)
 #   make admin ARGS="key list"                        any `obs-cli admin` command
-# `admin` reads the admin key from OBS_ADMIN_TOKEN, or from the file named by
-# OBS_ADMIN_TOKEN_FILE. It reaches the container through the environment, not
+# `admin` reads the admin key from OBS_ADMIN_KEY, or from the file named by
+# OBS_ADMIN_KEY_FILE. It reaches the container through the environment, not
 # the command line, so it does not show in a process list.
 admin-key:
 	@set -eu; \
@@ -85,10 +85,10 @@ admin-key:
 admin:
 	@set -eu; \
 	if [ -z "$(ARGS)" ]; then echo 'admin: ARGS is required (make admin ARGS="key list")' >&2; exit 1; fi; \
-	tok="$${OBS_ADMIN_TOKEN:-}"; \
-	if [ -z "$$tok" ] && [ -n "$${OBS_ADMIN_TOKEN_FILE:-}" ]; then tok=$$(cat "$$OBS_ADMIN_TOKEN_FILE"); fi; \
-	if [ -z "$$tok" ]; then echo "admin: set OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE to an admin key (make admin-key NAME=me creates one)" >&2; exit 1; fi; \
-	OBS_ADMIN_TOKEN="$$tok" $(COMPOSE) exec -T -e OBS_ADMIN_TOKEN obs-srv obs-cli admin $(ARGS)
+	tok="$${OBS_ADMIN_KEY:-}"; \
+	if [ -z "$$tok" ] && [ -n "$${OBS_ADMIN_KEY_FILE:-}" ]; then tok=$$(cat "$$OBS_ADMIN_KEY_FILE"); fi; \
+	if [ -z "$$tok" ]; then echo "admin: set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE to an admin key (make admin-key NAME=me creates one)" >&2; exit 1; fi; \
+	OBS_ADMIN_KEY="$$tok" $(COMPOSE) exec -T -e OBS_ADMIN_KEY obs-srv obs-cli admin $(ARGS)
 
 k8s-render:
 	kubectl kustomize deploy/k8s/base
@@ -113,8 +113,8 @@ K8S_IMPORT_POD := deploy/k8s/tools/import-pod.yaml
 K8S_VAULT = $(VAULT_PATH)
 
 # k8s-admin-key creates an admin key in the pod (printed once); k8s-admin runs
-# an `obs-cli admin` command there. The admin key is read from OBS_ADMIN_TOKEN
-# or OBS_ADMIN_TOKEN_FILE and travels over stdin, not the command line.
+# an `obs-cli admin` command there. The admin key is read from OBS_ADMIN_KEY
+# or OBS_ADMIN_KEY_FILE and travels over stdin, not the command line.
 #   make k8s-admin-key NAME=me [EXPIRES=90d]
 #   make k8s-admin ARGS="key list"
 k8s-admin-key:
@@ -125,10 +125,10 @@ k8s-admin-key:
 k8s-admin:
 	@set -eu; \
 	if [ -z "$(ARGS)" ]; then echo 'k8s-admin: ARGS is required (make k8s-admin ARGS="key list")' >&2; exit 1; fi; \
-	tok="$${OBS_ADMIN_TOKEN:-}"; \
-	if [ -z "$$tok" ] && [ -n "$${OBS_ADMIN_TOKEN_FILE:-}" ]; then tok=$$(cat "$$OBS_ADMIN_TOKEN_FILE"); fi; \
-	if [ -z "$$tok" ]; then echo "k8s-admin: set OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE to an admin key (make k8s-admin-key NAME=me creates one)" >&2; exit 1; fi; \
-	printf '%s' "$$tok" | $(KUBECTL) exec -i obs-srv-0 -- sh -c 'OBS_ADMIN_TOKEN=$$(cat) exec obs-cli admin "$$@"' sh $(ARGS)
+	tok="$${OBS_ADMIN_KEY:-}"; \
+	if [ -z "$$tok" ] && [ -n "$${OBS_ADMIN_KEY_FILE:-}" ]; then tok=$$(cat "$$OBS_ADMIN_KEY_FILE"); fi; \
+	if [ -z "$$tok" ]; then echo "k8s-admin: set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE to an admin key (make k8s-admin-key NAME=me creates one)" >&2; exit 1; fi; \
+	printf '%s' "$$tok" | $(KUBECTL) exec -i obs-srv-0 -- sh -c 'OBS_ADMIN_KEY=$$(cat) exec obs-cli admin "$$@"' sh $(ARGS)
 
 # k8s-vault-import stops the server (scale 0), copies SRC into the claim
 # through a helper pod, then starts the server and waits until it is Ready.

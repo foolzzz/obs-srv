@@ -102,12 +102,12 @@ The admin interface (spaces, users, API keys) is a second listener on `127.0.0.1
 
 ```bash
 make admin-key NAME=me                      # create an admin key; printed once
-export OBS_ADMIN_TOKEN_FILE=~/.config/obs-cli/admin.token   # a file holding the key, mode 600
+export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.token   # a file holding the key, mode 600
 make admin ARGS="space list"
 make admin ARGS="key add --user bot --name main --space default"
 ```
 
-`make admin` reads the admin key from `OBS_ADMIN_TOKEN` or from the file `OBS_ADMIN_TOKEN_FILE` on the host and hands it to the container through the environment, not the command line. Without make, the same thing is `docker compose -f deploy/compose/docker-compose.yaml exec -T -e OBS_ADMIN_TOKEN obs-srv obs-cli admin key list`.
+`make admin` reads the admin key from `OBS_ADMIN_KEY` or from the file `OBS_ADMIN_KEY_FILE` on the host and hands it to the container through the environment, not the command line. Without make, the same thing is `docker compose -f deploy/compose/docker-compose.yaml exec -T -e OBS_ADMIN_KEY obs-srv obs-cli admin key list`.
 
 Every change is one commit in the config directory's own git repository (`git -C deploy/compose/config log -p`): author = the admin key's name, message = operation, target and source address. `make admin ARGS=audit` lists them. The server also refuses to start with a config file inside a space directory, since the key hashes in it would be committed with the notes.
 
@@ -212,15 +212,15 @@ The admin interface listens on `127.0.0.1:8081` in the pod (`OBS_ADMIN_LISTEN`).
 
 ```bash
 make k8s-admin-key NAME=me NS=obs                         # create an admin key; printed once
-export OBS_ADMIN_TOKEN_FILE=~/.config/obs-cli/admin.token # a file holding the key, mode 600
+export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.token # a file holding the key, mode 600
 make k8s-admin ARGS="key list" NS=obs                     # kubectl exec obs-srv-0 -- obs-cli admin key list
 ```
 
-`make k8s-admin` sends the key over stdin to `sh -c 'OBS_ADMIN_TOKEN=$(cat) exec obs-cli admin ...'`, so it never shows in a process list. Or forward the pod's loopback and use a local `obs-cli`:
+`make k8s-admin` sends the key over stdin to `sh -c 'OBS_ADMIN_KEY=$(cat) exec obs-cli admin ...'`, so it never shows in a process list. Or forward the pod's loopback and use a local `obs-cli`:
 
 ```bash
 kubectl port-forward pod/obs-srv-0 8081:8081
-OBS_ADMIN_URL=http://127.0.0.1:8081 OBS_ADMIN_TOKEN_FILE=... obs-cli admin key list
+OBS_ADMIN_URL=http://127.0.0.1:8081 OBS_ADMIN_KEY_FILE=... obs-cli admin key list
 ```
 
 A port-forward ends in the pod's own loopback, which is why it reaches a listener that no Service exposes. Keep it to the time you need it.
@@ -317,4 +317,4 @@ export OBS_LISTEN=127.0.0.1:8080
 
 `/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_TOKEN`.
 
-The admin interface listens on `127.0.0.1:8081` of the same machine (`OBS_ADMIN_LISTEN`), so no container hop is needed: `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, which must be writable and outside `OBS_VAULT_DIR`), and `OBS_ADMIN_TOKEN=<key> ./bin/obs-cli admin key list` uses it.
+The admin interface listens on `127.0.0.1:8081` of the same machine (`OBS_ADMIN_LISTEN`), so no container hop is needed: `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, which must be writable and outside `OBS_VAULT_DIR`), and `OBS_ADMIN_KEY=<key> ./bin/obs-cli admin key list` uses it.

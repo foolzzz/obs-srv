@@ -17,7 +17,7 @@ import (
 // The admin interface: spaces, users and API keys. It talks to the server's
 // loopback admin listener with an admin key, not with the key the other
 // commands use: OBS_ADMIN_URL (default http://127.0.0.1:8081) and
-// OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE.
+// OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE.
 const defaultAdminURL = "http://127.0.0.1:8081"
 
 type adminCtx struct {
@@ -61,7 +61,7 @@ func adminUsageLines() string {
 
 func adminTopUsage() string {
 	return "usage: obs-cli admin <command> [args] [--json]\n\ncommands:\n" + adminUsageLines() +
-		"\nConnection: OBS_ADMIN_URL (default " + defaultAdminURL + "), OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE (an admin key).\n" +
+		"\nConnection: OBS_ADMIN_URL (default " + defaultAdminURL + "), OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE (an admin key).\n" +
 		"The admin interface listens on the server's loopback address only; run this inside the container or pod, or through kubectl port-forward.\n"
 }
 
@@ -128,22 +128,22 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 	return exitOK
 }
 
-// adminToken reads the admin key from OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE.
+// adminToken reads the admin key from OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE.
 func (e *env) adminToken() (string, error) {
-	if t := strings.TrimSpace(e.getenv("OBS_ADMIN_TOKEN")); t != "" {
+	if t := strings.TrimSpace(e.getenv("OBS_ADMIN_KEY")); t != "" {
 		return t, nil
 	}
-	if f := e.getenv("OBS_ADMIN_TOKEN_FILE"); f != "" {
+	if f := e.getenv("OBS_ADMIN_KEY_FILE"); f != "" {
 		data, err := os.ReadFile(e.expandHome(f))
 		if err != nil {
-			return "", fmt.Errorf("read OBS_ADMIN_TOKEN_FILE: %w", err)
+			return "", fmt.Errorf("read OBS_ADMIN_KEY_FILE: %w", err)
 		}
 		if t := strings.TrimSpace(string(data)); t != "" {
 			return t, nil
 		}
-		return "", usageErrorf("OBS_ADMIN_TOKEN_FILE %s is empty", f)
+		return "", usageErrorf("OBS_ADMIN_KEY_FILE %s is empty", f)
 	}
-	return "", usageErrorf("no admin key: set OBS_ADMIN_TOKEN or OBS_ADMIN_TOKEN_FILE (create one with `obs-srv admin-key gen --name NAME` on the server)")
+	return "", usageErrorf("no admin key: set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE (create one with `obs-srv admin-key gen --name NAME` on the server)")
 }
 
 func newTab(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 2, 2, ' ', 0) }

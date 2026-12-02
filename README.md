@@ -249,7 +249,7 @@ An admin key opens only this interface; it cannot read a single note, and an API
 ```bash
 mkdir -p ~/.config/obs-cli
 (umask 077; make -s admin-key NAME=me | awk '/^key:/ {printf "%s", $2}' > ~/.config/obs-cli/admin.token)
-export OBS_ADMIN_TOKEN_FILE=~/.config/obs-cli/admin.token
+export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.token
 ```
 
 Run `make admin-key NAME=me` without the pipe to see the key on the terminal instead; losing it means creating another (the same `NAME` replaces the old one).

@@ -42,7 +42,7 @@ func adminServer(t *testing.T) (srv *httptest.Server, cfgPath string) {
 func TestAdminCLI(t *testing.T) {
 	srv, cfgPath := adminServer(t)
 	home := t.TempDir()
-	envs := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_TOKEN": cliAdminToken}
+	envs := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": cliAdminToken}
 	cli := func(args ...string) result { return runCLI(t, home, envs, "", args...) }
 	ok := func(args ...string) string {
 		t.Helper()
@@ -130,7 +130,7 @@ func TestAdminCLI(t *testing.T) {
 func TestAdminCLIErrors(t *testing.T) {
 	srv, _ := adminServer(t)
 	home := t.TempDir()
-	good := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_TOKEN": cliAdminToken}
+	good := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": cliAdminToken}
 
 	tests := []struct {
 		name string
@@ -139,10 +139,10 @@ func TestAdminCLIErrors(t *testing.T) {
 		code int
 		want string
 	}{
-		{"no token", map[string]string{"OBS_ADMIN_URL": srv.URL}, []string{"admin", "key", "list"}, exitUsage, "OBS_ADMIN_TOKEN"},
-		{"wrong token", map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_TOKEN": "obs_nope"}, []string{"admin", "key", "list"}, exitError, "unauthorized"},
-		{"normal OBS_TOKEN is not used", map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_TOKEN": cliAdminToken}, []string{"admin", "key", "list"}, exitUsage, "OBS_ADMIN_TOKEN"},
-		{"unreachable", map[string]string{"OBS_ADMIN_URL": "http://127.0.0.1:1", "OBS_ADMIN_TOKEN": cliAdminToken}, []string{"admin", "key", "list"}, exitError, "127.0.0.1:1"},
+		{"no token", map[string]string{"OBS_ADMIN_URL": srv.URL}, []string{"admin", "key", "list"}, exitUsage, "OBS_ADMIN_KEY"},
+		{"wrong token", map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": "obs_nope"}, []string{"admin", "key", "list"}, exitError, "unauthorized"},
+		{"normal OBS_TOKEN is not used", map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_TOKEN": cliAdminToken}, []string{"admin", "key", "list"}, exitUsage, "OBS_ADMIN_KEY"},
+		{"unreachable", map[string]string{"OBS_ADMIN_URL": "http://127.0.0.1:1", "OBS_ADMIN_KEY": cliAdminToken}, []string{"admin", "key", "list"}, exitError, "127.0.0.1:1"},
 		{"no subcommand", good, []string{"admin"}, exitUsage, "usage: obs-cli admin"},
 		{"unknown subcommand", good, []string{"admin", "frob"}, exitUsage, "unknown admin command"},
 		{"key add without space", good, []string{"admin", "key", "add", "--user", "alice", "--name", "x"}, exitUsage, "--space"},
@@ -165,7 +165,7 @@ func TestAdminCLIErrors(t *testing.T) {
 	if err := os.WriteFile(file, []byte(cliAdminToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := runCLI(t, home, map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_TOKEN_FILE": file}, "", "admin", "space", "list")
+	r := runCLI(t, home, map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY_FILE": file}, "", "admin", "space", "list")
 	if r.code != 0 {
 		t.Errorf("token file: %+v", r)
 	}
