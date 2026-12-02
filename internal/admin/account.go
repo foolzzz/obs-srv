@@ -3,11 +3,10 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
-	"os"
 
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -86,6 +85,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info.admin = acct.Name
+	h.record(call{admin: acct.Name, source: ip}, "admin.login", acct.Name, nil)
 	h.writeJSON(w, api.AdminLoginResponse{Token: tok, ExpiresAt: exp, MustChangePassword: acct.MustChangePassword})
 }
 
@@ -137,100 +137,22 @@ func (h *handler) passwd(ctx context.Context, c call, req api.AdminPasswdRequest
 	h.sess.setPending(c.sess.key, newHash)
 	done := false
 	defer func() { h.sess.rekey(c.sess.key, c.admin, newHash, done) }()
-	_, err := h.d.Config.TransactAdminAccounts(func(a *[]config.AdminAccount) error {
-		for i := range *a {
-			if (*a)[i].Name != c.admin {
-				continue
-			}
-			// Under the lock again: the account may have changed since the check above.
-			if !config.CheckAdminPassword((*a)[i].PasswordBcrypt, req.Old) {
+	// The old password is checked again inside the transaction: the account
+	// may have changed since the check above. The initial password file, if
+	// this is the initial account, goes once the change is committed.
+	_, err := h.d.Catalog.SetAdminPassword(ctx, c.actor(), "admin.passwd", catalog.PasswordChange{
+		Name: c.admin, PasswordBcrypt: newHash,
+		Check: func(cur string) error {
+			if !config.CheckAdminPassword(cur, req.Old) {
 				return badf("the old password is wrong")
 			}
-			(*a)[i].PasswordBcrypt, (*a)[i].MustChangePassword = newHash, false
 			return nil
-		}
-		return api.Errorf(api.CodeNotFound, "no admin account %q", c.admin)
-	}, config.Steps{
-		Ensure: func() error { return h.hist.Ensure(ctx) },
-		Apply:  h.d.Reload,
-		Record: func() error {
-			_, err := h.hist.Record(ctx, c.admin, "admin.passwd", c.admin, c.source)
-			return err
 		},
 	})
 	if err != nil {
-		return nil, h.txError("admin.passwd", err)
+		return nil, h.catErr("admin.passwd", err)
 	}
 	done = true
-	config.RemoveInitialPassword(h.d.Config.ConfigFile)
 	h.log.Info("admin change", "op", "admin.passwd", "target", c.admin, "admin", c.admin, "remote", c.source)
 	return api.AdminPasswdResponse{Name: c.admin}, nil
-}
-
-// freshConfig reports whether the config file has neither an admins nor an
-// admin_accounts key (an operator who removed the last credential leaves an
-// empty list, and must not get the default account back).
-func freshConfig(cfg *config.Config) bool {
-	raw, err := os.ReadFile(cfg.ConfigFile)
-	return err == nil && config.CredentialKeysAbsent(raw)
-}
-
-var errAccountsExist = errors.New("an admin credential exists")
-
-// EnsureDefaultAccount creates the account admin on a fresh config (no admin
-// key, no admin account, and neither key in the file) with a random initial
-// password that must be changed at the first login. Only the bcrypt hash goes
-// into the config; the plaintext is written once to the initial-admin-password
-// file next to the config file (mode 0600, never staged in the history, never
-// logged). The creation is one config transaction with a history commit by
-// "local". It returns the config to run with (the new one when the account was
-// created, cfg otherwise) and the path of the password file.
-func EnsureDefaultAccount(ctx context.Context, cfg *config.Config, hist *History) (next *config.Config, pwFile string, err error) {
-	if len(cfg.AdminAccounts)+len(cfg.Admins) > 0 || !freshConfig(cfg) {
-		return cfg, "", nil
-	}
-	pw, err := config.NewInitialPassword()
-	if err != nil {
-		return cfg, "", err
-	}
-	hash, err := config.HashAdminPassword(pw)
-	if err != nil {
-		return cfg, "", err
-	}
-	if hist == nil {
-		hist = NewHistory(cfg.ConfigFile)
-	}
-	written := false
-	ch, err := cfg.TransactAdminAccounts(func(a *[]config.AdminAccount) error {
-		// Re-check under the lock: the local commands may have just added one.
-		cur, err := config.Reload(cfg)
-		if err != nil {
-			return err
-		}
-		if len(cur.AdminAccounts)+len(cur.Admins) > 0 || !freshConfig(cfg) {
-			return errAccountsExist
-		}
-		if pwFile, err = config.WriteInitialPassword(cfg.ConfigFile, pw); err != nil {
-			return err
-		}
-		written = true
-		*a = append(*a, config.AdminAccount{Name: config.DefaultAdminName, PasswordBcrypt: hash, MustChangePassword: true})
-		return nil
-	}, config.Steps{
-		Ensure: func() error { return hist.Ensure(ctx) },
-		Record: func() error {
-			_, err := hist.Record(ctx, LocalAuthor, "admin.account.default", config.DefaultAdminName, LocalAuthor)
-			return err
-		},
-	})
-	if err != nil {
-		if written {
-			config.RemoveInitialPassword(cfg.ConfigFile) // no account, so no password to keep
-		}
-		if errors.Is(err, errAccountsExist) {
-			err = nil
-		}
-		return cfg, "", err
-	}
-	return ch.Next, pwFile, nil
 }

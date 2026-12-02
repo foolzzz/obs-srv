@@ -106,9 +106,21 @@ func (c *AdminClient) KeyRevoke(ctx context.Context, req AdminKeyRevokeRequest) 
 
 // Audit calls PathAdminAudit; limit <= 0 uses the server default.
 func (c *AdminClient) Audit(ctx context.Context, limit int) (AdminAuditResponse, error) {
-	path := PathAdminAudit
+	return c.AuditBefore(ctx, limit, 0)
+}
+
+// AuditBefore is Audit for the entries older than the id before (> 0).
+func (c *AdminClient) AuditBefore(ctx context.Context, limit int, before int64) (AdminAuditResponse, error) {
+	q := url.Values{}
 	if limit > 0 {
-		path += "?limit=" + strconv.Itoa(limit)
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if before > 0 {
+		q.Set("before", strconv.FormatInt(before, 10))
+	}
+	path := PathAdminAudit
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
 	var out AdminAuditResponse
 	err := c.c().do(ctx, http.MethodGet, path, nil, &out)
@@ -145,22 +157,56 @@ func (c *AdminClient) Passwd(ctx context.Context, req AdminPasswdRequest) (Admin
 // Backup streams the git bundle of a vault (PathAdminBackup) to w and returns
 // the number of bytes written.
 func (c *AdminClient) Backup(ctx context.Context, vault string, w io.Writer) (int64, error) {
-	return c.download(ctx, PathAdminBackup, vault, w)
+	return c.download(ctx, PathAdminBackup, "?vault="+url.QueryEscape(vault), w)
 }
 
 // Archive streams the tar.gz of a vault (PathAdminArchive) to w.
 func (c *AdminClient) Archive(ctx context.Context, vault string, w io.Writer) (int64, error) {
-	return c.download(ctx, PathAdminArchive, vault, w)
+	return c.download(ctx, PathAdminArchive, "?vault="+url.QueryEscape(vault), w)
+}
+
+// CatalogBackup streams a consistent copy of the catalog
+// (PathAdminCatalogBackup) to w.
+func (c *AdminClient) CatalogBackup(ctx context.Context, w io.Writer) (int64, error) {
+	return c.download(ctx, PathAdminCatalogBackup, "", w)
+}
+
+// Spaces calls PathAdminSpaces for vault.
+func (c *AdminClient) Spaces(ctx context.Context, vault string) (AdminSpacesResponse, error) {
+	var out AdminSpacesResponse
+	err := c.c().do(ctx, http.MethodGet, PathAdminSpaces+"?vault="+url.QueryEscape(vault), nil, &out)
+	return out, err
+}
+
+// SpaceAdd calls PathAdminSpaceAdd.
+func (c *AdminClient) SpaceAdd(ctx context.Context, req AdminSpace) (AdminSpace, error) {
+	var out AdminSpace
+	err := c.c().do(ctx, http.MethodPost, PathAdminSpaceAdd, req, &out)
+	return out, err
+}
+
+// SpaceUpdate calls PathAdminSpaceUpdate.
+func (c *AdminClient) SpaceUpdate(ctx context.Context, req AdminSpaceUpdateRequest) (AdminSpace, error) {
+	var out AdminSpace
+	err := c.c().do(ctx, http.MethodPost, PathAdminSpaceUpdate, req, &out)
+	return out, err
+}
+
+// SpaceRemove calls PathAdminSpaceRemove and returns the removed space.
+func (c *AdminClient) SpaceRemove(ctx context.Context, req AdminSpaceRemoveRequest) (AdminSpace, error) {
+	var out AdminSpace
+	err := c.c().do(ctx, http.MethodPost, PathAdminSpaceRemove, req, &out)
+	return out, err
 }
 
 // download is a GET whose body is a file. It has no overall timeout (a vault
-// can be large); ctx bounds it.
-func (c *AdminClient) download(ctx context.Context, path, vault string, w io.Writer) (int64, error) {
+// can be large); ctx bounds it. query starts with "?" or is empty.
+func (c *AdminClient) download(ctx context.Context, path, query string, w io.Writer) (int64, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path+"?vault="+url.QueryEscape(vault), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path+query, nil)
 	if err != nil {
 		return 0, fmt.Errorf("build request: %w", err)
 	}

@@ -5,9 +5,9 @@ resources:
   - statefulset.yaml
   - service.yaml
 
-# Key in the Secret is config.yaml. The Secret is the seed of the config: an
-# init container copies it to /vault/.obs-srv/config.yaml on first start, and
-# the server uses that copy (OBS_CONFIG).
+# Key in the Secret is config.yaml: the seed of an empty catalog, imported
+# once on the first start (OBS_SEED). The catalog on the volume is the
+# configuration from then on; changing the Secret has no effect on it.
 secretGenerator:
   - name: obs-srv-config
     files:

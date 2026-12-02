@@ -439,8 +439,8 @@ func (h *handler) importVault(ctx context.Context, r *http.Request, c call) (any
 	if h.d.Import == nil {
 		return nil, api.Errorf(api.CodeInternal, "import is not available")
 	}
-	if filepath.Clean(sd.Dir) == filepath.Clean(h.d.Config.DataDir) {
-		return nil, badf("vault %q is the data directory itself (this config has no vaults: list), so it cannot be swapped; list the vaults in the config, whose directories are then <data dir>/<name>, to import", vault)
+	if h.d.Catalog != nil && filepath.Clean(sd.Dir) == filepath.Clean(h.d.Catalog.DataDir()) {
+		return nil, badf("vault %q is the data directory itself, so it cannot be swapped", vault) // the catalog refuses such a vault; kept as a guard
 	}
 	if !force {
 		empty, err := VaultIsEmpty(ctx, sd.Dir)
@@ -477,6 +477,7 @@ func (h *handler) importVault(ctx context.Context, r *http.Request, c call) (any
 		return nil, api.Errorf(api.CodeInternal, "import into vault %s failed, the vault is unchanged: %v", vault, err)
 	}
 	h.log.Info("admin import", "vault", vault, "files", stats.Files, "bytes", stats.Bytes, "force", force, "replaced", replaced, "admin", c.admin, "remote", c.source)
+	h.record(c, "vault.import", vault, map[string]any{"files": stats.Files, "bytes": stats.Bytes, "force": force, "replaced": replaced != ""})
 	return api.AdminImportResponse{Vault: vault, Files: stats.Files, Bytes: stats.Bytes, Replaced: replaced}, nil
 }
 

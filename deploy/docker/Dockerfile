@@ -1,6 +1,9 @@
 # Static obs-srv and obs-cli, then a small runtime image with git.
-# /vault is marked safe so git accepts a data directory owned by the host
-# user. Compose often runs as that uid, which is not the image user.
+# /data is the data directory: the catalog /data/obs-srv.db and the vaults in
+# /data/vaults/<name>. It belongs to the image user (uid 10001) and is private
+# to it. Git accepts repositories owned by another uid (a host bind mount):
+# obs-srv passes safe.directory on every git call, and the system config
+# below covers git run by hand in the container.
 
 # Match the go directive in go.mod. The official image sets GOTOOLCHAIN=local,
 # so an older tag will not download the toolchain the module asks for.
@@ -27,9 +30,10 @@ FROM alpine:3.20
 RUN apk add --no-cache git ca-certificates \
     && addgroup -g 10001 -S obs \
     && adduser -u 10001 -S -D -H -h /tmp -G obs obs \
-    && git config --system --add safe.directory /vault \
-    && mkdir -p /vault \
-    && chown obs:obs /vault
+    && git config --system --add safe.directory '*' \
+    && mkdir -p /data/vaults \
+    && chown -R obs:obs /data \
+    && chmod 700 /data
 
 # The StatefulSet mounts the root filesystem read-only. /tmp is the scratch
 # emptyDir; git and the process must not need a home under /.
@@ -40,7 +44,7 @@ COPY --from=builder /out/obs-srv /out/obs-cli /usr/local/bin/
 
 USER obs
 
-VOLUME /vault
+VOLUME /data
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

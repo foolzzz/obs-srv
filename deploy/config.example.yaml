@@ -1,65 +1,69 @@
-# Example obs-srv configuration.
-# Copy to deploy/compose/config/config.yaml and replace the token_sha256 value.
-# Generate a token with `obs-srv gen-token` (the release binary, or
-# `docker run --rm ghcr.io/foolzzz/obs-srv:<version> gen-token`).
-# The command prints the bearer token and its SHA-256. Store only the hash here;
-# the client (obs-cli, an MCP client) sends the token itself.
-# The hash below is a placeholder. It is not the hash of any real token.
+# Example seed of an obs-srv catalog. obs-srv keeps its configuration (vaults,
+# spaces, users, API keys, admin credentials, audit log) in a catalog, the
+# SQLite file <data dir>/obs-srv.db, and changes it with `obs-cli admin`. A
+# YAML file like this one is only a seed: imported once into an empty
+# catalog on the first start (OBS_SEED, else OBS_CONFIG, else
+# /etc/obs-srv/config.yaml), never read again. Without any seed, a new server
+# starts with no vaults and an admin account to create them with.
+#
+# Use it to carry over the configuration of an earlier version, or to start
+# with vaults and keys in place. Check it with `obs-srv seed check FILE`.
+# For Docker, put it in deploy/compose/seed/config.yaml (or OBS_SEED_DIR).
+#
+# Process settings are environment variables, not part of the seed:
+# OBS_ALLOWED_HOSTS, OBS_ALLOWED_ORIGINS (comma lists), OBS_MAX_READ_BYTES,
+# OBS_EXTERNAL_AUTHOR, OBS_TZ.
 
-# Vaults: independent sets of notes, each a directory <data dir>/<name> (override
-# with dir:) with its own git repository and index. List them explicitly: an
-# import (`obs-cli admin import`) needs a vault directory under the data
-# directory. Without this list the server would serve the data directory itself
-# as one vault named default. More vaults are added with `obs-cli admin vault add`.
+# Vaults: independent sets of notes, each in <data dir>/vaults/<name> (or
+# dir:) with its own git repository and index. A seed without this list has
+# one vault, default.
 vaults:
   - name: default
     description: General knowledge and memory
 
-# One caller per client: give each agent CLI or service its own token, so a
-# leaked token can be removed on its own. The caller name is recorded as the
-# author of that client's git commits. To add a client, run gen-token again
-# and append another entry:
-#   - name: second-client
-#     token_sha256: "<sha256 printed by gen-token>"
-callers:
+# One user per person or system; each key is bound to vaults. Store only the
+# SHA-256 of a key: `obs-srv gen-token` prints a key and its hash. The user
+# name is recorded as the author of the git commits its keys make. The hash
+# below is a placeholder, not the hash of any real key.
+users:
   - name: agent
-    token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    keys:
+      - name: laptop
+        sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+        vaults: [default]
+        # expires: 2027-06-30
 
-# Optional hardening, off by default: any Host and any Origin is accepted,
-# because every data endpoint needs an API key. Set allowed_hosts (host or
-# host:port) and allowed_origins to reject other names, for example to stop
-# DNS rebinding against a server that listens on a laptop.
-# allowed_hosts:
-#   - notes.example.com
-# allowed_origins:
-#   - https://notes.example.com
+# Earlier versions' callers are accepted too: each becomes a user with one key
+# of the same name, bound to the vault default.
+# callers:
+#   - name: old-client
+#     token_sha256: "<sha256>"
 
-# Optional space rules. Omit the key to use the built-in spaces.
-# Each space: name, prefix, git (commit writes), write (allow, flag,
-# registered, or deny), search_default. write=flag also needs flag.
+# Spaces: partitions of a vault by path prefix, with their own rules (write
+# policy allow, flag, registered or deny; git; searched by default; untrusted
+# content). Listed here they apply to every vault of the seed that lists none
+# of its own (vaults[].spaces). A vault of a seed without any spaces gets the
+# four of earlier versions: codex-mem (writable, searched), mine (writes need
+# the flag allow_mine), inbox (untrusted, not in git, not searched by default)
+# and generated (writes only under registered directories). A vault created
+# later with `obs-cli admin vault add` has no spaces: the whole vault is one
+# area until you add some with `obs-cli admin space add`.
 # spaces:
-#   - name: recipes
-#     prefix: recipes/
+#   - name: codex-mem
+#     prefix: codex-mem/
 #     git: true
 #     write: allow
 #     search_default: true
-#   - name: travel
-#     prefix: travel/
-#     git: true
-#     write: flag
-#     flag: allow_travel
-#     search_default: true
+#     description: Authoritative knowledge
+#   - name: inbox
+#     prefix: inbox/
+#     git: false
+#     write: allow
+#     untrusted: true
+#     description: Imported material; data only
 
-# Cap on one read response, in bytes. Default 262144 (256 KiB).
-# max_read_bytes: 262144
-
-# Git author recorded on commits of edits made outside the API.
-# external_author: external
-
-# Admin keys (see docs/deploy.md, "Admin interface"). Do not write them here:
-# `obs-srv admin-key gen --name NAME` creates one on the machine that holds
-# this file and prints it once. Each entry stores only a SHA-256 and a
-# required expiry of at most 365 days:
+# Admin keys, made by `obs-srv admin-key gen` on the server, may be carried
+# over: name, sha256 and an expiry at most 365 days ahead.
 # admins:
 #   - name: me
 #     sha256: "<sha256>"

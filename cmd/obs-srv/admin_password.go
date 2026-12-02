@@ -14,11 +14,11 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/foolzzz/obs-srv/internal/admin"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 )
 
-const adminPasswordUsage = "usage: obs-srv admin-password reset --name NAME [--config PATH] [--stdin]\n(the new password is read twice from the terminal, or one line from stdin with --stdin; PATH defaults to OBS_CONFIG, then /etc/obs-srv/config.yaml)"
+const adminPasswordUsage = "usage: obs-srv admin-password reset --name NAME [--data-dir DIR] [--stdin]\n(the new password is read twice from the terminal, or one line from stdin with --stdin; DIR holds the catalog and defaults to OBS_DATA_DIR, then /data)"
 
 // terminalPassword reads one line from the terminal without echo. A variable
 // so that tests can stand in for the terminal.
@@ -35,9 +35,10 @@ var terminalPassword = func(prompt string) (string, error) {
 
 // adminPassword is the local recovery path for the admin login: it sets the
 // password of an admin account (creating the account when it does not exist)
-// and clears must_change_password. Like admin-key it runs where the config
-// file is, under the same ownership check and config transaction; a running
-// server picks the change up on its next poll and ends the account's sessions.
+// and clears must_change_password. Like admin-key it runs where the data
+// directory is, under the same ownership check; the change and its audit row
+// are one catalog transaction. A running server applies it within a few
+// seconds and ends the account's sessions.
 func adminPassword(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 || args[0] != "reset" {
 		return fmt.Errorf("%s", adminPasswordUsage)
@@ -45,7 +46,7 @@ func adminPassword(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("admin-password reset", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	name := fs.String("name", "", "admin account name")
-	cfgPath := fs.String("config", "", "config file to edit (default OBS_CONFIG)")
+	dataDir := fs.String("data-dir", "", "data directory holding the catalog (default OBS_DATA_DIR)")
 	fromStdin := fs.Bool("stdin", false, "read the new password as one line from stdin")
 	if err := fs.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%v\n%s", err, adminPasswordUsage)
@@ -53,21 +54,8 @@ func adminPassword(args []string, stdin io.Reader, stdout io.Writer) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q\n%s", fs.Arg(0), adminPasswordUsage)
 	}
-	if !config.ValidName(*name) {
+	if !catalog.ValidName(*name) {
 		return fmt.Errorf("admin-password: --name is required (letters, digits, '.', '_' and '-', 1 to 64 characters)")
-	}
-	var cfg *config.Config
-	var err error
-	if *cfgPath != "" {
-		cfg, err = config.LoadFile(*cfgPath)
-	} else {
-		cfg, err = config.Load()
-	}
-	if err != nil {
-		return err
-	}
-	if err := config.CheckOwner(cfg.ConfigFile); err != nil {
-		return err
 	}
 	pw, err := newPassword(*fromStdin, stdin)
 	if err != nil {
@@ -82,33 +70,20 @@ func adminPassword(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	hist := admin.NewHistory(cfg.ConfigFile)
-	created := true
-	if _, err := cfg.TransactAdminAccounts(func(a *[]config.AdminAccount) error {
-		for i := range *a {
-			if (*a)[i].Name == *name {
-				(*a)[i].PasswordBcrypt, (*a)[i].MustChangePassword = hash, false
-				created = false
-				return nil
-			}
-		}
-		*a = append(*a, config.AdminAccount{Name: *name, PasswordBcrypt: hash})
-		return nil
-	}, config.Steps{
-		Ensure: func() error { return hist.Ensure(ctx) },
-		Record: func() error {
-			_, err := hist.Record(ctx, admin.LocalAuthor, "admin-password.reset", *name, admin.LocalAuthor)
-			return err
-		},
-	}); err != nil {
+	cat, err := openCatalog(ctx, *dataDir)
+	if err != nil {
 		return err
 	}
-	config.RemoveInitialPassword(cfg.ConfigFile)
+	defer cat.Close()
+	created, err := cat.SetAdminPassword(ctx, catalog.Local, "admin-password.reset", catalog.PasswordChange{Name: *name, PasswordBcrypt: hash, Create: true})
+	if err != nil {
+		return err
+	}
 	verb := "reset the password of"
 	if created {
 		verb = "created"
 	}
-	fmt.Fprintf(stdout, "%s admin account %s; a running server applies it within 5 seconds and ends the account's sessions\n", verb, *name)
+	fmt.Fprintf(stdout, "%s admin account %s; a running server applies it within a few seconds and ends the account's sessions\n", verb, *name)
 	return nil
 }
 

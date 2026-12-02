@@ -40,17 +40,22 @@ type adminCommand struct {
 }
 
 var adminCommands = []adminCommand{
-	{name: "login", usage: "admin login [--url URL] [--password-stdin [--name NAME]] [--api-key-stdin]", help: "Log in with an account name (default admin) and password, both typed (the password without echo). A new server has the account admin with a random initial password in the file initial-admin-password next to its config file; the first login asks for a new password. The session token (12 hours) is saved to the obs-cli config directory (.admin.key, mode 0600) with the address, only after the server accepted it. --password-stdin takes the password from stdin for scripts; --api-key-stdin saves an admin key from stdin instead.", setup: setupAdminLogin, local: true},
+	{name: "login", usage: "admin login [--url URL] [--password-stdin [--name NAME]] [--api-key-stdin]", help: "Log in with an account name (default admin) and password, both typed (the password without echo). A new server has the account admin with a random initial password in the file initial-admin-password in its data directory; the first login asks for a new password. The session token (12 hours) is saved to the obs-cli config directory (.admin.key, mode 0600) with the address, only after the server accepted it. --password-stdin takes the password from stdin for scripts; --api-key-stdin saves an admin key from stdin instead.", setup: setupAdminLogin, local: true},
 	{name: "logout", usage: "admin logout", help: "Forget the saved admin login (session token or key) and address.", setup: setupAdminLogout, local: true},
 	{name: "passwd", usage: "admin passwd", help: "Change the password of the account you are logged in as (old password, then the new one twice; at least 12 characters). Ends the account's other sessions.", setup: setupAdminPasswd},
 	{name: "whoami", usage: "admin whoami", help: "Show how you are authenticated: the account and when its session expires, or the admin key and its expiry.", setup: setupAdminWhoami},
 	{name: "import", usage: "admin import --vault V [--force] DIR", help: "Upload a vault directory (hidden entries and .git included) into a vault that exists. The vault must be empty unless --force, which keeps its old content in a directory next to it on the server and says where.", setup: setupAdminImport},
 	{name: "backup", usage: "admin backup --vault V [-o FILE]", help: "Download a git bundle of every ref of a vault (consistent: taken under the vault's write lock). Default file obs-srv-<vault>-YYYY-MM-DD.bundle.", setup: setupAdminBackup(false)},
 	{name: "archive", usage: "admin archive --vault V [-o FILE]", help: "Download a tar.gz of the vault directory, including the files git does not track (consistent: taken under the vault's write lock). Default file obs-srv-<vault>-YYYY-MM-DD.tar.gz.", setup: setupAdminBackup(true)},
-	{name: "vault add", usage: "admin vault add <name> [--description D]", help: "Create a vault (a directory, a git repository and an index of its own) and serve it at once.", setup: setupAdminVaultAdd},
+	{name: "vault add", usage: "admin vault add <name> [--description D]", help: "Create a vault (a directory, a git repository and an index of its own) and serve it at once. It has no spaces: the whole vault is one area until you add some.", setup: setupAdminVaultAdd},
 	{name: "vault update", usage: "admin vault update <name> --description D", help: "Change a vault's description.", setup: setupAdminVaultUpdate},
-	{name: "vault remove", usage: "admin vault remove <name> [--force]", help: "Stop serving a vault. Its data stays on disk. Refused while keys are bound to it, unless --force, which unbinds them.", setup: setupAdminVaultRemove},
+	{name: "vault remove", usage: "admin vault remove <name> [--force]", help: "Remove a vault and its spaces from the catalog and stop serving it. Its data stays on disk; the audit log keeps the removed definition. Refused while keys are bound to it, unless --force, which unbinds them.", setup: setupAdminVaultRemove},
 	{name: "vault list", usage: "admin vault list", help: "List the vaults.", setup: setupAdminVaultList},
+	{name: "space list", usage: "admin space list --vault V", help: "List the spaces of a vault: path prefixes with their own rules. A vault without spaces is one area: writable, in git, searched, trusted.", setup: setupAdminSpaceList},
+	{name: "space add", usage: "admin space add --vault V <name> --prefix P [--write allow|flag|registered|deny] [--flag F] [--registered DIR]... [--git=false] [--search-default=false] [--untrusted] [--description D]", help: "Add a space to a vault: the notes under the prefix follow its rules (write policy, git, default search, trust). The vault is reindexed at once; other vaults are not touched.", setup: setupAdminSpaceAdd},
+	{name: "space update", usage: "admin space update --vault V <name> [--prefix P] [--write W] [--flag F] [--registered DIR]... [--git=BOOL] [--search-default=BOOL] [--untrusted=BOOL] [--description D]", help: "Change the rules of a space; only the flags given change. The vault is reindexed at once.", setup: setupAdminSpaceUpdate},
+	{name: "space remove", usage: "admin space remove --vault V <name>", help: "Remove a space. Its notes stay and follow the vault's remaining spaces (or the fallback).", setup: setupAdminSpaceRemove},
+	{name: "catalog-backup", usage: "admin catalog-backup [-o FILE]", help: "Download a consistent copy of the catalog (vaults, spaces, users, keys, admin credentials, audit) as a SQLite file. It holds key and password hashes: keep it private.", setup: setupAdminCatalogBackup},
 	{name: "user add", usage: "admin user add <name>", help: "Create a user (the git author of what its keys write).", setup: setupAdminUserAdd},
 	{name: "user disable", usage: "admin user disable <name>", help: "Disable a user: its keys stop working at once.", setup: setupAdminUserSet(true)},
 	{name: "user enable", usage: "admin user enable <name>", help: "Enable a disabled user.", setup: setupAdminUserSet(false)},
@@ -60,7 +65,7 @@ var adminCommands = []adminCommand{
 	{name: "key unbind", usage: "admin key unbind --user U --name N --vault V", help: "Remove a vault from a key (it keeps at least one).", setup: setupAdminKeyBind(false)},
 	{name: "key revoke", usage: "admin key revoke --user U --name N", help: "Delete a key: it stops working at once.", setup: setupAdminKeyRevoke},
 	{name: "key list", usage: "admin key list", help: "List the keys (never the keys themselves or their hashes).", setup: setupAdminKeyList},
-	{name: "audit", usage: "admin audit [--limit N]", help: "List the changes made through the admin interface, newest first.", setup: setupAdminAudit},
+	{name: "audit", usage: "admin audit [--limit N] [--before ID]", help: "List the audit log, newest first: every change of the catalog (through this interface, a local obs-srv command or the seed import), logins, backups, archives and imports.", setup: setupAdminAudit},
 }
 
 func adminUsageLines() string {
@@ -389,11 +394,8 @@ func setupAdminUserList(fs *flag.FlagSet) func(context.Context, *adminCtx, []str
 		fmt.Fprintln(tw, "USER\tKEYS\tSTATUS")
 		for _, u := range resp.Users {
 			status := "active"
-			switch {
-			case u.Disabled:
+			if u.Disabled {
 				status = "disabled"
-			case u.Legacy:
-				status = "active (legacy caller)"
 			}
 			fmt.Fprintf(tw, "%s\t%d\t%s\n", u.Name, u.Keys, status)
 		}
@@ -525,8 +527,6 @@ func setupAdminKeyList(fs *flag.FlagSet) func(context.Context, *adminCtx, []stri
 				status = "expired"
 			case k.UserDisabled:
 				status = "user disabled"
-			case k.Legacy:
-				status = "active (legacy caller)"
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", k.User, k.Name, strings.Join(k.Vaults, ","), fmtTime(k.Expires), status)
 		}
@@ -536,11 +536,12 @@ func setupAdminKeyList(fs *flag.FlagSet) func(context.Context, *adminCtx, []stri
 
 func setupAdminAudit(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 	limit := fs.Int("limit", 50, "number of entries")
+	before := fs.Int64("before", 0, "list entries older than this id (paging)")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 			return err
 		}
-		resp, err := c.client.Audit(ctx, *limit)
+		resp, err := c.client.AuditBefore(ctx, *limit, *before)
 		if err != nil {
 			return err
 		}
@@ -548,9 +549,9 @@ func setupAdminAudit(fs *flag.FlagSet) func(context.Context, *adminCtx, []string
 			return printJSON(c.out, resp)
 		}
 		tw := newTab(c.out)
-		fmt.Fprintln(tw, "TIME\tADMIN\tOP\tTARGET\tSOURCE")
+		fmt.Fprintln(tw, "ID\tTIME\tADMIN\tOP\tTARGET\tSOURCE")
 		for _, a := range resp.Entries {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", a.Time.UTC().Format("2006-01-02 15:04:05Z"), a.Admin, a.Op, a.Target, a.Source)
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", a.ID, a.Time.UTC().Format("2006-01-02 15:04:05Z"), a.Admin, a.Op, a.Target, a.Source)
 		}
 		return tw.Flush()
 	}

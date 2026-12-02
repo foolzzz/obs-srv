@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -19,7 +19,7 @@ type clockEnv struct {
 	h        http.Handler
 	mu       sync.Mutex
 	now      time.Time
-	accounts []config.AdminAccount
+	accounts []catalog.AdminAccount
 	n        int
 }
 
@@ -32,10 +32,10 @@ func newClockEnv(t *testing.T, pw string, must bool) *clockEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &clockEnv{now: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC), accounts: []config.AdminAccount{{Name: "admin", PasswordBcrypt: hash, MustChangePassword: must}}}
+	e := &clockEnv{now: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC), accounts: []catalog.AdminAccount{{Name: "admin", PasswordBcrypt: hash, MustChangePassword: must}}}
 	e.h = New(Deps{
-		Config:   &config.Config{ConfigFile: filepath.Join(t.TempDir(), "config.yaml")},
-		Accounts: func() []config.AdminAccount { e.mu.Lock(); defer e.mu.Unlock(); return e.accounts },
+		Catalog:  testCatalog(t),
+		Accounts: func() []catalog.AdminAccount { e.mu.Lock(); defer e.mu.Unlock(); return e.accounts },
 		Now:      func() time.Time { e.mu.Lock(); defer e.mu.Unlock(); return e.now },
 	})
 	return e
@@ -112,7 +112,7 @@ func TestSessionEndsWhenTheAccountIsRemovedOrItsPasswordChanged(t *testing.T) {
 	r = e.login(t, "a long enough password")
 	h2, _ := config.HashAdminPassword("another long password")
 	e.mu.Lock()
-	e.accounts = []config.AdminAccount{{Name: "admin", PasswordBcrypt: h2}}
+	e.accounts = []catalog.AdminAccount{{Name: "admin", PasswordBcrypt: h2}}
 	e.mu.Unlock()
 	if code, _ := e.do("GET", api.PathAdminWhoami, r.Token, ""); code != 401 {
 		t.Errorf("hash changed under the session: %d", code)

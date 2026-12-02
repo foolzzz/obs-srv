@@ -2,17 +2,17 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
-	"github.com/foolzzz/obs-srv/internal/config"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -21,36 +21,25 @@ func badf(format string, args ...any) *api.Error {
 	return api.Errorf(api.CodeBadRequest, format, args...)
 }
 
-// apply runs one change as a transaction under the config lock: snapshot of
-// hand edits, edit, apply to the running server, history commit. If the server
-// cannot apply the new file or the commit fails, the previous file content is
-// put back (and applied) when the file is still what this change wrote, so a
-// failed call leaves no trace. The local admin-key command takes the same
-// lock, so the two never interleave.
-func (h *handler) apply(ctx context.Context, c call, op, target string, fn func(*config.Doc) error) (*config.Config, error) {
-	// Detached from the request: a change that is half done must finish or be
-	// rolled back even if the client goes away.
-	ctx = context.WithoutCancel(ctx)
-	ch, err := h.d.Config.Transact(fn, config.Steps{
-		Ensure: func() error { return h.hist.Ensure(ctx) },
-		Apply:  h.d.Reload,
-		Record: func() error {
-			_, err := h.hist.Record(ctx, c.admin, op, target, c.source)
-			return err
-		},
-	})
-	if err != nil {
-		return nil, h.txError(op, err)
-	}
-	h.log.Info("admin change", "op", op, "target", target, "admin", c.admin, "remote", c.source)
-	return ch.Next, nil
-}
+// actor is who makes a change through this call.
+func (c call) actor() catalog.Actor { return catalog.Actor{Name: c.admin, Source: c.source} }
 
-// txError turns the error of a config transaction into the API error.
-func (h *handler) txError(op string, err error) error {
-	var inv *config.InvalidError
-	if errors.As(err, &inv) {
-		return badf("%v", inv)
+// catErr turns the error of a catalog operation into the API error. A refused
+// operation keeps its message; anything else is logged and is internal.
+func (h *handler) catErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var ce *catalog.Error
+	if errors.As(err, &ce) {
+		switch ce.Kind {
+		case catalog.NotFound:
+			return api.Errorf(api.CodeNotFound, "%s", ce.Msg)
+		case catalog.Conflict:
+			return api.Errorf(api.CodeConflict, "%s", ce.Msg)
+		default:
+			return badf("%s", ce.Msg)
+		}
 	}
 	var ae *api.Error
 	if errors.As(err, &ae) {
@@ -60,13 +49,13 @@ func (h *handler) txError(op string, err error) error {
 	return api.Errorf(api.CodeInternal, "%v", err)
 }
 
-// current reads and validates the config file as it is now.
-func (h *handler) current() (*config.Config, error) {
-	cfg, err := config.Reload(h.d.Config)
+// current reads the catalog as it is now.
+func (h *handler) current(ctx context.Context) (*catalog.Snapshot, error) {
+	s, err := h.d.Catalog.Load(ctx)
 	if err != nil {
 		return nil, api.Errorf(api.CodeInternal, "%v", err)
 	}
-	return cfg, nil
+	return s, nil
 }
 
 func checkVaultName(s string) error {
@@ -76,401 +65,235 @@ func checkVaultName(s string) error {
 	return nil
 }
 
-func checkName(what, s string) error {
-	if !config.ValidName(s) {
-		return badf("invalid %s name %q (want letters, digits, '.', '_' and '-', 1 to 64 characters)", what, s)
-	}
-	return nil
-}
-
-func specDir(cfg *config.Config, name string) string {
-	for _, sp := range cfg.VaultSpecs() {
-		if sp.Name == name {
-			return sp.Dir
-		}
-	}
-	return ""
-}
-
 // ---- vaults ----
 
+func adminSpace(vault string, s catalog.Space) api.AdminSpace {
+	return api.AdminSpace{
+		Vault: vault, Name: s.Name, Prefix: s.Prefix, Write: string(s.Write), Flag: s.Flag, Registered: s.Registered,
+		Git: s.Git, SearchDefault: s.SearchDefault, Untrusted: s.Untrusted, Description: s.Description,
+		CommitPrefix: s.CommitPrefix, RequiredFields: s.RequiredFields, StaleDays: s.StaleDays,
+	}
+}
+
+func adminVault(v catalog.Vault) api.AdminVault {
+	out := api.AdminVault{Name: v.Name, Description: v.Description, Dir: v.Dir}
+	for _, s := range v.Spaces {
+		out.Spaces = append(out.Spaces, adminSpace(v.Name, s))
+	}
+	return out
+}
+
 func (h *handler) vaults(ctx context.Context) (any, error) {
-	cfg, err := h.current()
+	snap, err := h.current(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := api.AdminVaultsResponse{Vaults: []api.AdminVault{}}
-	for _, sp := range cfg.VaultSpecs() {
-		s := api.AdminVault{Name: sp.Name, Description: sp.Description, Dir: sp.Dir}
-		s.Status = h.vaultStatus(ctx, sp.Name, sp.Dir)
-		out.Vaults = append(out.Vaults, s)
+	for _, v := range snap.Vaults {
+		av := adminVault(v)
+		av.Status = h.vaultStatus(ctx, v.Name, v.Dir)
+		out.Vaults = append(out.Vaults, av)
 	}
 	return out, nil
-}
-
-const noVaultsSection = "this config has no \"vaults\" section: it serves one vault at the data directory, and a vault cannot be added next to it. List the vaults in the config file first"
-
-func findVault(doc *config.Doc, name string) int {
-	for i, s := range doc.Vaults {
-		if s.Name == name {
-			return i
-		}
-	}
-	return -1
 }
 
 func (h *handler) vaultAdd(ctx context.Context, c call, req api.AdminVaultRequest) (any, error) {
 	if err := checkVaultName(req.Name); err != nil {
 		return nil, err
 	}
-	cfg, err := h.apply(ctx, c, "vault.add", req.Name, func(d *config.Doc) error {
-		if len(d.Vaults) == 0 {
-			return badf(noVaultsSection)
-		}
-		if findVault(d, req.Name) >= 0 {
-			return api.Errorf(api.CodeConflict, "vault %q already exists", req.Name)
-		}
-		d.Vaults = append(d.Vaults, config.Vault{Name: req.Name, Description: req.Description})
-		return nil
-	})
+	v, err := h.d.Catalog.AddVault(ctx, c.actor(), catalog.VaultInput{Name: req.Name, Description: req.Description})
 	if err != nil {
-		return nil, err
+		return nil, h.catErr("vault.add", err)
 	}
-	return api.AdminVault{Name: req.Name, Description: req.Description, Dir: specDir(cfg, req.Name)}, nil
+	return adminVault(v), nil
 }
 
 func (h *handler) vaultUpdate(ctx context.Context, c call, req api.AdminVaultRequest) (any, error) {
 	if err := checkVaultName(req.Name); err != nil {
 		return nil, err
 	}
-	cfg, err := h.apply(ctx, c, "vault.update", req.Name, func(d *config.Doc) error {
-		i := findVault(d, req.Name)
-		if i < 0 {
-			return api.Errorf(api.CodeNotFound, "no vault %q", req.Name)
-		}
-		d.Vaults[i].Description = req.Description
-		return nil
-	})
+	v, err := h.d.Catalog.UpdateVault(ctx, c.actor(), req.Name, req.Description)
 	if err != nil {
-		return nil, err
+		return nil, h.catErr("vault.update", err)
 	}
-	return api.AdminVault{Name: req.Name, Description: req.Description, Dir: specDir(cfg, req.Name)}, nil
+	return adminVault(v), nil
 }
 
 func (h *handler) vaultRemove(ctx context.Context, c call, req api.AdminVaultRemoveRequest) (any, error) {
 	if err := checkVaultName(req.Name); err != nil {
 		return nil, err
 	}
-	resp := api.AdminVaultRemoveResponse{Name: req.Name}
-	_, err := h.apply(ctx, c, "vault.remove", req.Name, func(d *config.Doc) error {
-		i := findVault(d, req.Name)
-		if i < 0 {
-			return api.Errorf(api.CodeNotFound, "no vault %q", req.Name)
-		}
-		if len(d.Vaults) == 1 {
-			return badf("vault %q is the last one; the server needs at least one", req.Name)
-		}
-		resp.Dir = d.Vaults[i].Dir
-		if resp.Dir == "" {
-			resp.Dir = filepath.Join(h.d.Config.DataDir, req.Name)
-		}
-		resp.Unbound = nil
-		var stranded []string
-		for ui := range d.Users {
-			for ki := range d.Users[ui].Keys {
-				k := &d.Users[ui].Keys[ki]
-				at := indexOf(k.Vaults, req.Name)
-				if at < 0 {
-					continue
-				}
-				id := d.Users[ui].Name + "/" + k.Name
-				resp.Unbound = append(resp.Unbound, id)
-				if !req.Force {
-					continue
-				}
-				k.Vaults = append(append([]string(nil), k.Vaults[:at]...), k.Vaults[at+1:]...)
-				if len(k.Vaults) == 0 {
-					stranded = append(stranded, id)
-				}
-			}
-		}
-		if len(resp.Unbound) > 0 && !req.Force {
-			return api.Errorf(api.CodeConflict, "keys are still bound to vault %q: %s (retry with force to unbind them)", req.Name, strings.Join(resp.Unbound, ", "))
-		}
-		if len(stranded) > 0 {
-			return badf("removing vault %q would leave keys with no vault: %s; revoke them or bind another vault first", req.Name, strings.Join(stranded, ", "))
-		}
-		d.Vaults = append(d.Vaults[:i:i], d.Vaults[i+1:]...)
-		return nil
-	})
+	rm, err := h.d.Catalog.RemoveVault(ctx, c.actor(), req.Name, req.Force)
 	if err != nil {
-		return nil, err
+		return nil, h.catErr("vault.remove", err)
+	}
+	resp := api.AdminVaultRemoveResponse{Name: req.Name, Dir: rm.Vault.Dir}
+	if len(rm.Unbound) > 0 {
+		resp.Unbound = rm.Unbound
 	}
 	return resp, nil
 }
 
-func indexOf(s []string, v string) int {
-	for i, x := range s {
-		if x == v {
-			return i
-		}
+// ---- spaces ----
+
+func (h *handler) spaces(ctx context.Context, r *http.Request) (any, error) {
+	name := r.URL.Query().Get("vault")
+	if err := checkVaultName(name); err != nil {
+		return nil, err
 	}
-	return -1
+	snap, err := h.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, ok := snap.Vault(name)
+	if !ok {
+		return nil, api.Errorf(api.CodeNotFound, "no vault %q", name)
+	}
+	out := api.AdminSpacesResponse{Vault: name, Spaces: []api.AdminSpace{}}
+	for _, s := range v.Spaces {
+		out.Spaces = append(out.Spaces, adminSpace(name, s))
+	}
+	return out, nil
+}
+
+func (h *handler) spaceAdd(ctx context.Context, c call, req api.AdminSpace) (any, error) {
+	if err := checkVaultName(req.Vault); err != nil {
+		return nil, err
+	}
+	s, err := h.d.Catalog.AddSpace(ctx, c.actor(), req.Vault, catalog.Space{
+		Name: req.Name, Prefix: req.Prefix, Write: catalog.WritePolicy(req.Write), Flag: req.Flag, Registered: req.Registered,
+		Git: req.Git, SearchDefault: req.SearchDefault, Untrusted: req.Untrusted, Description: req.Description,
+		CommitPrefix: req.CommitPrefix, RequiredFields: req.RequiredFields, StaleDays: req.StaleDays,
+	})
+	if err != nil {
+		return nil, h.catErr("space.add", err)
+	}
+	return adminSpace(req.Vault, s), nil
+}
+
+func (h *handler) spaceUpdate(ctx context.Context, c call, req api.AdminSpaceUpdateRequest) (any, error) {
+	if err := checkVaultName(req.Vault); err != nil {
+		return nil, err
+	}
+	p := catalog.SpacePatch{
+		Prefix: req.Prefix, Flag: req.Flag, Registered: req.Registered, Git: req.Git, SearchDefault: req.SearchDefault,
+		Untrusted: req.Untrusted, Description: req.Description, CommitPrefix: req.CommitPrefix,
+		RequiredFields: req.RequiredFields, StaleDays: req.StaleDays,
+	}
+	if req.Write != nil {
+		w := catalog.WritePolicy(*req.Write)
+		p.Write = &w
+	}
+	s, err := h.d.Catalog.UpdateSpace(ctx, c.actor(), req.Vault, req.Name, p)
+	if err != nil {
+		return nil, h.catErr("space.update", err)
+	}
+	return adminSpace(req.Vault, s), nil
+}
+
+func (h *handler) spaceRemove(ctx context.Context, c call, req api.AdminSpaceRemoveRequest) (any, error) {
+	if err := checkVaultName(req.Vault); err != nil {
+		return nil, err
+	}
+	s, err := h.d.Catalog.RemoveSpace(ctx, c.actor(), req.Vault, req.Name)
+	if err != nil {
+		return nil, h.catErr("space.remove", err)
+	}
+	return adminSpace(req.Vault, s), nil
 }
 
 // ---- users ----
 
-func (h *handler) users() (any, error) {
-	cfg, err := h.current()
+func (h *handler) users(ctx context.Context) (any, error) {
+	snap, err := h.current(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := api.AdminUsersResponse{Users: []api.AdminUser{}}
-	for _, cl := range cfg.Callers {
-		out.Users = append(out.Users, api.AdminUser{Name: cl.Name, Legacy: true, Keys: 1})
+	for _, u := range snap.Users {
+		out.Users = append(out.Users, api.AdminUser{Name: u.Name, Disabled: u.Disabled, Keys: u.Keys})
 	}
-	for _, u := range cfg.Users {
-		out.Users = append(out.Users, api.AdminUser{Name: u.Name, Disabled: u.Disabled, Keys: len(u.Keys)})
-	}
-	sort.Slice(out.Users, func(i, j int) bool { return out.Users[i].Name < out.Users[j].Name })
 	return out, nil
 }
 
-func hasCaller(d *config.Doc, name string) bool {
-	for _, cl := range d.Callers {
-		if cl.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func findUser(d *config.Doc, name string) (*config.User, error) {
-	for i := range d.Users {
-		if d.Users[i].Name == name {
-			return &d.Users[i], nil
-		}
-	}
-	if hasCaller(d, name) {
-		return nil, badf("%q is a legacy caller defined under \"callers\" in the config file; the admin interface does not change those", name)
-	}
-	return nil, api.Errorf(api.CodeNotFound, "no user %q (create it with user add)", name)
-}
-
 func (h *handler) userAdd(ctx context.Context, c call, req api.AdminUserRequest) (any, error) {
-	if err := checkName("user", req.Name); err != nil {
-		return nil, err
-	}
-	_, err := h.apply(ctx, c, "user.add", req.Name, func(d *config.Doc) error {
-		if hasCaller(d, req.Name) {
-			return api.Errorf(api.CodeConflict, "%q is already a legacy caller", req.Name)
-		}
-		for _, u := range d.Users {
-			if u.Name == req.Name {
-				return api.Errorf(api.CodeConflict, "user %q already exists", req.Name)
-			}
-		}
-		d.Users = append(d.Users, config.User{Name: req.Name, Keys: []config.Key{}})
-		return nil
-	})
+	u, err := h.d.Catalog.AddUser(ctx, c.actor(), req.Name)
 	if err != nil {
-		return nil, err
+		return nil, h.catErr("user.add", err)
 	}
-	return api.AdminUser{Name: req.Name}, nil
+	return api.AdminUser{Name: u.Name, Disabled: u.Disabled, Keys: u.Keys}, nil
 }
 
 func (h *handler) userSetDisabled(disabled bool) func(context.Context, call, api.AdminUserRequest) (any, error) {
-	op := "user.enable"
-	if disabled {
-		op = "user.disable"
-	}
 	return func(ctx context.Context, c call, req api.AdminUserRequest) (any, error) {
-		if err := checkName("user", req.Name); err != nil {
-			return nil, err
-		}
-		var out api.AdminUser
-		_, err := h.apply(ctx, c, op, req.Name, func(d *config.Doc) error {
-			u, err := findUser(d, req.Name)
-			if err != nil {
-				return err
-			}
-			u.Disabled = disabled
-			out = api.AdminUser{Name: u.Name, Disabled: u.Disabled, Keys: len(u.Keys)}
-			return nil
-		})
+		u, err := h.d.Catalog.SetUserDisabled(ctx, c.actor(), req.Name, disabled)
 		if err != nil {
-			return nil, err
+			return nil, h.catErr("user.disable", err)
 		}
-		return out, nil
+		return api.AdminUser{Name: u.Name, Disabled: u.Disabled, Keys: u.Keys}, nil
 	}
 }
 
 // ---- keys ----
 
-func adminKey(k config.KeySpec, legacy bool, now time.Time) api.AdminKey {
+func (h *handler) adminKey(k catalog.APIKey) api.AdminKey {
 	return api.AdminKey{
-		User: k.User, Name: k.Key, Vaults: k.Vaults, Expires: k.Expires,
-		Expired:      k.Expires != nil && !now.Before(*k.Expires),
-		UserDisabled: k.Disabled, Legacy: legacy,
+		User: k.User, Name: k.Name, Vaults: k.Vaults, Expires: k.ExpiresAt,
+		Expired:      k.ExpiresAt != nil && !h.now().Before(*k.ExpiresAt),
+		UserDisabled: k.UserDisabled,
 	}
 }
 
-func (h *handler) keys() (any, error) {
-	cfg, err := h.current()
+func (h *handler) keys(ctx context.Context) (any, error) {
+	snap, err := h.current(ctx)
 	if err != nil {
 		return nil, err
 	}
-	legacy := map[string]bool{}
-	for _, cl := range cfg.Callers {
-		legacy[cl.Name] = true
-	}
 	out := api.AdminKeysResponse{Keys: []api.AdminKey{}}
-	for _, k := range cfg.KeySpecs() {
-		out.Keys = append(out.Keys, adminKey(k, legacy[k.User] && k.User == k.Key, h.now()))
+	for _, k := range snap.Keys {
+		out.Keys = append(out.Keys, h.adminKey(k))
 	}
-	sort.Slice(out.Keys, func(i, j int) bool {
-		if out.Keys[i].User != out.Keys[j].User {
-			return out.Keys[i].User < out.Keys[j].User
-		}
-		return out.Keys[i].Name < out.Keys[j].Name
-	})
 	return out, nil
 }
 
-func findKey(u *config.User, name string) int {
-	for i, k := range u.Keys {
-		if k.Name == name {
-			return i
-		}
-	}
-	return -1
-}
-
-// keyOut looks up the key in the new config for the response.
-func (h *handler) keyOut(cfg *config.Config, user, key string) api.AdminKey {
-	for _, k := range cfg.KeySpecs() {
-		if k.User == user && k.Key == key {
-			return adminKey(k, false, h.now())
-		}
-	}
-	return api.AdminKey{User: user, Name: key}
-}
-
 func (h *handler) keyAdd(ctx context.Context, c call, req api.AdminKeyAddRequest) (any, error) {
-	if err := checkName("user", req.User); err != nil {
-		return nil, err
-	}
-	if err := checkName("key", req.Name); err != nil {
-		return nil, err
-	}
-	if len(req.Vaults) == 0 {
-		return nil, badf("a key needs at least one vault")
-	}
-	for _, s := range req.Vaults {
-		if err := checkVaultName(s); err != nil {
-			return nil, err
-		}
-	}
-	exp, err := config.ParseExpires(req.Expires)
+	exp, err := catalog.ParseExpires(req.Expires)
 	if err != nil {
 		return nil, badf("%v", err)
-	}
-	if exp != nil && !exp.After(h.now()) {
-		return nil, badf("expires %q is in the past", req.Expires)
 	}
 	token, hash, err := auth.NewKey()
 	if err != nil {
 		return nil, api.Errorf(api.CodeInternal, "generate key: %v", err)
 	}
-	cfg, err := h.apply(ctx, c, "key.add", req.User+"/"+req.Name, func(d *config.Doc) error {
-		u, err := findUser(d, req.User)
-		if err != nil {
-			return err
-		}
-		if findKey(u, req.Name) >= 0 {
-			return api.Errorf(api.CodeConflict, "user %q already has a key %q", req.User, req.Name)
-		}
-		u.Keys = append(u.Keys, config.Key{Name: req.Name, SHA256: hash, Vaults: append([]string(nil), req.Vaults...), Expires: req.Expires})
-		return nil
-	})
+	k, err := h.d.Catalog.AddKey(ctx, c.actor(), catalog.KeyInput{User: req.User, Name: req.Name, SHA256: hash, Vaults: req.Vaults, ExpiresAt: exp})
 	if err != nil {
-		return nil, err
+		return nil, h.catErr("key.add", err)
 	}
-	return api.AdminKeyAddResponse{AdminKey: h.keyOut(cfg, req.User, req.Name), Token: token}, nil
+	return api.AdminKeyAddResponse{AdminKey: h.adminKey(k), Token: token}, nil
 }
 
 func (h *handler) keyBind(bind bool) func(context.Context, call, api.AdminKeyBindRequest) (any, error) {
-	op := "key.unbind"
-	if bind {
-		op = "key.bind"
-	}
 	return func(ctx context.Context, c call, req api.AdminKeyBindRequest) (any, error) {
-		if err := checkName("user", req.User); err != nil {
-			return nil, err
+		var k catalog.APIKey
+		var err error
+		if bind {
+			k, err = h.d.Catalog.BindKey(ctx, c.actor(), req.User, req.Name, req.Vault)
+		} else {
+			k, err = h.d.Catalog.UnbindKey(ctx, c.actor(), req.User, req.Name, req.Vault)
 		}
-		if err := checkName("key", req.Name); err != nil {
-			return nil, err
-		}
-		if err := checkVaultName(req.Vault); err != nil {
-			return nil, err
-		}
-		cfg, err := h.apply(ctx, c, op, req.User+"/"+req.Name+":"+req.Vault, func(d *config.Doc) error {
-			u, err := findUser(d, req.User)
-			if err != nil {
-				return err
-			}
-			ki := findKey(u, req.Name)
-			if ki < 0 {
-				return api.Errorf(api.CodeNotFound, "user %q has no key %q", req.User, req.Name)
-			}
-			k := &u.Keys[ki]
-			at := indexOf(k.Vaults, req.Vault)
-			switch {
-			case bind && at >= 0:
-				return api.Errorf(api.CodeConflict, "key %s/%s is already bound to %q", req.User, req.Name, req.Vault)
-			case bind:
-				k.Vaults = append(append([]string(nil), k.Vaults...), req.Vault)
-			case at < 0:
-				return api.Errorf(api.CodeNotFound, "key %s/%s is not bound to %q", req.User, req.Name, req.Vault)
-			case len(k.Vaults) == 1:
-				return badf("key %s/%s is bound to %q only; a key keeps at least one vault (revoke it instead)", req.User, req.Name, req.Vault)
-			default:
-				k.Vaults = append(append([]string(nil), k.Vaults[:at]...), k.Vaults[at+1:]...)
-			}
-			return nil
-		})
 		if err != nil {
-			return nil, err
+			return nil, h.catErr("key.bind", err)
 		}
-		return h.keyOut(cfg, req.User, req.Name), nil
+		return h.adminKey(k), nil
 	}
 }
 
 func (h *handler) keyRevoke(ctx context.Context, c call, req api.AdminKeyRevokeRequest) (any, error) {
-	if err := checkName("user", req.User); err != nil {
-		return nil, err
-	}
-	if err := checkName("key", req.Name); err != nil {
-		return nil, err
-	}
-	var out api.AdminKey
-	_, err := h.apply(ctx, c, "key.revoke", req.User+"/"+req.Name, func(d *config.Doc) error {
-		u, err := findUser(d, req.User)
-		if err != nil {
-			return err
-		}
-		ki := findKey(u, req.Name)
-		if ki < 0 {
-			return api.Errorf(api.CodeNotFound, "user %q has no key %q", req.User, req.Name)
-		}
-		out = api.AdminKey{User: u.Name, Name: u.Keys[ki].Name, Vaults: append([]string(nil), u.Keys[ki].Vaults...)}
-		u.Keys = append(u.Keys[:ki:ki], u.Keys[ki+1:]...)
-		return nil
-	})
+	k, err := h.d.Catalog.RevokeKey(ctx, c.actor(), req.User, req.Name)
 	if err != nil {
-		return nil, err
+		return nil, h.catErr("key.revoke", err)
 	}
-	return out, nil
+	return api.AdminKey{User: k.User, Name: k.Name, Vaults: k.Vaults}, nil
 }
 
 // ---- whoami ----
@@ -500,14 +323,49 @@ func (h *handler) audit(ctx context.Context, r *http.Request) (any, error) {
 		}
 		limit = min(n, maxAudit)
 	}
-	entries, err := h.hist.Log(ctx, limit)
+	var before int64
+	if v := r.URL.Query().Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			return nil, badf("before must be a positive audit id")
+		}
+		before = n
+	}
+	entries, err := h.d.Catalog.ListAudit(ctx, limit, before)
 	if err != nil {
 		return nil, api.Errorf(api.CodeInternal, "%v", err)
 	}
-	if entries == nil {
-		entries = []api.AdminAuditEntry{}
+	out := api.AdminAuditResponse{Entries: make([]api.AdminAuditEntry, 0, len(entries))}
+	for _, e := range entries {
+		ae := api.AdminAuditEntry{ID: e.ID, Time: e.Time, Admin: e.Actor, Op: e.Op, Target: e.Target, Source: e.Source}
+		if e.Detail != "" && e.Detail != "{}" {
+			ae.Detail = json.RawMessage(e.Detail)
+		}
+		out.Entries = append(out.Entries, ae)
 	}
-	return api.AdminAuditResponse{Entries: entries}, nil
+	return out, nil
+}
+
+// record writes an audit row for something that changed no catalog content
+// (a login, an import). A failure is logged: the operation already happened.
+func (h *handler) record(c call, op, target string, detail any) {
+	if err := h.d.Catalog.Record(context.Background(), c.actor(), op, target, detail); err != nil {
+		h.log.Error("admin audit record failed", "op", op, "target", target, "err", err.Error())
+	}
+}
+
+// ---- catalog backup ----
+
+func (h *handler) catalogBackup(ctx context.Context, _ *http.Request, c call) (any, error) {
+	b, err := h.d.Catalog.Backup(ctx, c.actor())
+	if err != nil {
+		return nil, api.Errorf(api.CodeInternal, "catalog backup: %v", err)
+	}
+	return &download{
+		path: b.Name(), contentType: "application/vnd.sqlite3",
+		name:    "obs-srv-catalog-" + time.Now().UTC().Format("2006-01-02") + ".db",
+		release: func() { _ = b.Close() },
+	}, nil
 }
 
 // vaultStatus is what the vault listing shows next to each vault: whether it

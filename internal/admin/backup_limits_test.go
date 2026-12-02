@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
-	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -30,7 +29,6 @@ func TestSnapshotsPerVaultAreLimited(t *testing.T) {
 	started.Add(2)
 	var calls atomic.Int32
 	h := New(Deps{
-		Config: &config.Config{},
 		Vault: func(name string) (VaultData, bool) {
 			return VaultData{Dir: dir, WithLock: func(ctx context.Context, fn func() error) error {
 				if calls.Add(1) <= 2 {
@@ -99,12 +97,10 @@ func TestStalledReaderIsDropped(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "big.bin"), big, 0o644)
 	exp := time.Now().Add(time.Hour)
 	reg := auth.NewRegistry([]auth.Entry{{User: "admin", Key: "root", SHA256: auth.HashToken("obs_root"), Expires: &exp}})
-	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
-	os.WriteFile(cfgFile, []byte("vaults: []\n"), 0o600)
 	h := New(Deps{
-		Config: &config.Config{ConfigFile: cfgFile},
-		Admins: func() *auth.Registry { return reg },
-		Vault:  func(name string) (VaultData, bool) { return VaultData{Dir: dir}, name == "alpha" },
+		Catalog: testCatalog(t),
+		Admins:  func() *auth.Registry { return reg },
+		Vault:   func(name string) (VaultData, bool) { return VaultData{Dir: dir}, name == "alpha" },
 	}).(*handler)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -155,7 +151,7 @@ func TestSnapshotLeftoversAreSweptAtStartup(t *testing.T) {
 	os.Chtimes(oldDir, past, past)
 	os.Chtimes(oldFile, past, past)
 	os.Chtimes(other, past, past)
-	New(Deps{Config: &config.Config{}})
+	New(Deps{})
 	for p, want := range map[string]bool{oldDir: false, oldFile: false, newDir: true, other: true} {
 		_, err := os.Stat(p)
 		if (err == nil) != want {

@@ -1,57 +1,36 @@
-# In-cluster obs-srv configuration. secretGenerator turns this file into
-# Secret obs-srv-config. It is only the seed: on first start an init container
-# copies it to /vault/.obs-srv/config.yaml on the volume, and the server runs
-# on that copy, which the admin interface edits. Changing the Secret later has
-# no effect on a volume that already has a config.
-# Replace the token_sha256 value before you apply the base. The hash below is
-# a placeholder. It is not the hash of any real token.
-# Generate a token with `obs-srv gen-token` and store only the SHA-256.
-
-# Each vault is a separate set of notes in /vault/<name> (override with dir:).
-# The config file lives in /vault/.obs-srv, outside every vault. The server
-# refuses a config file inside a vault: it holds key hashes and would be
-# committed with the notes.
+# The seed of obs-srv's catalog. secretGenerator turns this file into Secret
+# obs-srv-config, mounted read-only at /etc/obs-srv. On the very first start,
+# when the catalog /data/obs-srv.db on the volume is empty, the server imports
+# it once; afterwards the catalog is the configuration, the Secret is not read
+# again, and vaults, spaces, users and keys change with `obs-cli admin`.
+# Check a seed with `obs-srv seed check FILE` before you apply it.
+#
+# This seed creates one vault, default, in /data/vaults/default. It has no
+# API keys: log in with the initial admin account (its random password is in
+# /data/initial-admin-password, see docs/deploy.md) and create users and keys
+# with `obs-cli admin user add` and `obs-cli admin key add`.
 vaults:
   - name: default
     description: General knowledge and memory
 
-# One caller per client: give each agent CLI or service its own token, so a
-# leaked token can be removed on its own. The caller name is recorded as the
-# author of that client's git commits. To add a client, run gen-token again
-# and append another entry:
-#   - name: second-client
-#     token_sha256: "<sha256 printed by gen-token>"
-callers:
-  - name: agent
-    token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+# No spaces: the whole vault is one area (writable, in git, searched,
+# trusted). Leaving the key out would give each vault the four spaces of
+# earlier versions (codex-mem, mine, inbox, generated).
+spaces: []
 
-# Optional hardening, off by default: any Host and any Origin is accepted,
-# because every data endpoint needs an API key. Set allowed_hosts (host or
-# host:port) and allowed_origins to reject other names, for example to stop
-# DNS rebinding against a server that listens on a laptop.
-# allowed_hosts:
-#   - notes.example.com
-# allowed_origins:
-#   - https://notes.example.com
-
-# Optional space rules. Omit the key to use the built-in spaces.
-# Each space: name, prefix, git (commit writes), write (allow, flag,
-# registered, or deny), search_default. write=flag also needs flag.
-# spaces:
-#   - name: recipes
-#     prefix: recipes/
+# To carry over the clients of an earlier deployment, list their users and
+# keys (only the SHA-256 of each key; `obs-srv gen-token` prints both):
+# users:
+#   - name: agent
+#     keys:
+#       - name: laptop
+#         sha256: "<sha256>"
+#         vaults: [default]
+#
+# Spaces are partitions of a vault by path prefix, with their own rules;
+# add them later with `obs-cli admin space add`, or list them above:
+#   - name: notes
+#     prefix: notes/
 #     git: true
 #     write: allow
 #     search_default: true
-#   - name: travel
-#     prefix: travel/
-#     git: true
-#     write: flag
-#     flag: allow_travel
-#     search_default: true
-
-# Cap on one read response, in bytes. Default 262144 (256 KiB).
-# max_read_bytes: 262144
-
-# Git author recorded on commits of edits made outside the API.
-# external_author: external

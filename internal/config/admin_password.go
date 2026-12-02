@@ -5,12 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
-	"gopkg.in/yaml.v3"
 )
 
 // AdminBcryptCost is the bcrypt cost of admin password hashes. A variable only
@@ -18,13 +15,9 @@ import (
 var AdminBcryptCost = 12
 
 // DefaultAdminName is the account created on first start when no admin
-// credential exists. Its random initial password is written to
-// InitialPasswordFileName next to the config file, and it must be changed at
-// the first login.
-const (
-	DefaultAdminName        = "admin"
-	InitialPasswordFileName = "initial-admin-password"
-)
+// credential exists. Its random initial password is written to the
+// catalog's initial password file, and it must be changed at the first login.
+const DefaultAdminName = "admin"
 
 // Password length limits: bcrypt only looks at the first 72 bytes.
 const (
@@ -74,20 +67,6 @@ func CheckAdminPassword(hash, pw string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
 }
 
-// CredentialKeysAbsent reports whether the config file text has neither an
-// "admins" nor an "admin_accounts" key: a truly fresh config. An explicit empty
-// list (what the local commands leave behind when the last credential is
-// removed) is not fresh, so the default account does not come back.
-func CredentialKeysAbsent(raw []byte) bool {
-	var top map[string]any
-	if err := yaml.Unmarshal(raw, &top); err != nil {
-		return false
-	}
-	_, a := top["admins"]
-	_, b := top["admin_accounts"]
-	return !a && !b
-}
-
 // NewInitialPassword returns a random initial password: 32 URL-safe
 // characters (192 bits).
 func NewInitialPassword() (string, error) {
@@ -96,50 +75,4 @@ func NewInitialPassword() (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b[:]), nil
-}
-
-// InitialPasswordPath is where the initial admin password is written: next
-// to the (real) config file, outside the config history, which stages the
-// config file only.
-func InitialPasswordPath(configFile string) string {
-	if real, err := filepath.EvalSymlinks(configFile); err == nil {
-		configFile = real
-	}
-	return filepath.Join(filepath.Dir(configFile), InitialPasswordFileName)
-}
-
-// WriteInitialPassword writes pw to the initial-password file, mode 0600,
-// atomically, and returns its path.
-func WriteInitialPassword(configFile, pw string) (string, error) {
-	path := InitialPasswordPath(configFile)
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".initial-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	if _, err := tmp.WriteString(pw + "\n"); err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	return path, nil
-}
-
-// RemoveInitialPassword deletes the initial-password file; a missing file is
-// fine. It is called once the password has been changed.
-func RemoveInitialPassword(configFile string) {
-	_ = os.Remove(InitialPasswordPath(configFile))
 }
