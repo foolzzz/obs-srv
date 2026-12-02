@@ -142,6 +142,38 @@ done
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "note lost after restart"
 kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline | grep -q 'e2e write' || { diag_git; fail "history lost after restart"; }
 
+# TEMP stress loop for the intermittent git-history symptom.
+for n in $(seq 1 15); do
+	printf 'loop %s\n' "$n" | "$cli" write "codex-mem/loop-$n.md" --new -m "loop write $n" >/dev/null
+	set +e
+	out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline 2>"$work/err.txt"); rc=$?
+	set -e
+	if ! printf '%s\n' "$out" | grep -q "loop write $n"; then
+		echo "LOOP-MISS write n=$n rc=$rc err=$(cat "$work/err.txt")" >&2
+		diag_git
+		fail "loop write $n"
+	fi
+	kill "$pf_pid" 2>/dev/null || true; wait "$pf_pid" 2>/dev/null || true
+	kubectl -n "$NS" delete pod obs-srv-0 --wait=true >/dev/null
+	kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s >/dev/null
+	kubectl -n "$NS" wait --for=condition=Ready pod/obs-srv-0 --timeout=60s >/dev/null
+	kubectl -n "$NS" port-forward svc/obs-srv "$PORT:8080" >"$work/pf.log" 2>&1 &
+	pf_pid=$!
+	for _ in $(seq 1 30); do
+		curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
+		sleep 1
+	done
+	set +e
+	out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline 2>"$work/err.txt"); rc=$?
+	set -e
+	if ! printf '%s\n' "$out" | grep -q "loop write $n"; then
+		echo "LOOP-MISS restart n=$n rc=$rc err=$(cat "$work/err.txt")" >&2
+		printf '%s\n' "$out" | head -5 >&2
+		diag_git
+		fail "loop restart $n"
+	fi
+done
+
 # --- 4. import -----------------------------------------------------------
 log "4. clean import"
 src="$work/src"
