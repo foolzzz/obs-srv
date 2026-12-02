@@ -102,7 +102,7 @@ The admin interface (spaces, users, API keys) is a second listener on `127.0.0.1
 
 ```bash
 make admin-key NAME=me                      # create an admin key; printed once
-export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.token   # a file holding the key, mode 600
+export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.key   # a file holding the key, mode 600
 make admin ARGS="space list"
 make admin ARGS="key add --user bot --name main --space default"
 ```
@@ -212,7 +212,7 @@ The admin interface listens on `127.0.0.1:8081` in the pod (`OBS_ADMIN_LISTEN`).
 
 ```bash
 make k8s-admin-key NAME=me NS=obs                         # create an admin key; printed once
-export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.token # a file holding the key, mode 600
+export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.key # a file holding the key, mode 600
 make k8s-admin ARGS="key list" NS=obs                     # kubectl exec obs-srv-0 -- obs-cli admin key list
 ```
 

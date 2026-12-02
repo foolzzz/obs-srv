@@ -161,7 +161,7 @@ func TestAdminCLIErrors(t *testing.T) {
 	}
 
 	// The token can come from a file.
-	file := filepath.Join(t.TempDir(), "admin.token")
+	file := filepath.Join(t.TempDir(), "admin.key")
 	if err := os.WriteFile(file, []byte(cliAdminToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
