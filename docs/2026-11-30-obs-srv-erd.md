@@ -1,7 +1,7 @@
 # obs-srv：Markdown vault 服务 ERD
 
-- 日期：2026-11-30，2026-12-01 更新
-- 状态：服务、客户端、部署和对比验收已完成；鉴权（user、api-key、vault）开发中，设计见 [鉴权设计](2026-12-01-auth-vaults.md)；现有 vault 尚未切换；运行时配置已改为 SQLite catalog，设计见 [运行时配置：SQLite catalog](2026-12-01-catalog.md)
+- 日期：2026-11-30，2026-12-02 更新
+- 状态：v0.1.0 已发布（2026-12-02）。服务、客户端、部署、对比验收、鉴权（user、api-key、vault、space）和运行时配置（SQLite catalog）已完成，设计见 [鉴权设计](2026-12-01-auth-vaults.md) 和 [运行时配置：SQLite catalog](2026-12-01-catalog.md)；现有 vault 尚未切换
 - 范围：把 Obsidian vault 的能力做成无 UI 的 HTTP 服务，agent CLI 和 Looper 通过它读写 vault
 
 ## 1. 背景
