@@ -78,6 +78,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		}
 		return err
 	}
+	recoverInterruptedImports(cfg, log)
 	m := metrics.New()
 	h := newHost(loopCtx, cfg, version, log, m)
 	if err := h.apply(cfg); err != nil {

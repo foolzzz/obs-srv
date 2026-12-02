@@ -21,8 +21,10 @@ build:
 
 # dist builds release archives for linux and darwin (amd64, arm64) into dist/.
 # Usage: make dist VERSION=vX.Y.Z. Each archive holds one directory with
-# obs-srv, obs-cli, README.md, LICENSE, skills/ and deploy/ (compose files, config
-# example, Kubernetes manifests; not the Dockerfile or the build override). dist/SHA256SUMS lists their hashes.
+# obs-srv, obs-cli, README.md, LICENSE, skills/, docs/ and deploy/ (compose files,
+# config example, Kubernetes manifests; not the Dockerfile or the build override),
+# the last two taken from git (git archive), never from untracked files. The
+# release overlay in the archive names this release's image tag. dist/SHA256SUMS lists their hashes.
 DIST_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 dist:
@@ -40,8 +42,9 @@ dist:
 		done; \
 		cp README.md LICENSE "dist/$$name/"; \
 		cp -R skills "dist/$$name/skills"; \
-		cp -R deploy "dist/$$name/deploy"; \
+		git archive HEAD deploy docs | tar -x -C "dist/$$name"; \
 		rm -rf "dist/$$name/deploy/docker" "dist/$$name/$(COMPOSE_BUILD_FILE)"; \
+		sed "s|newTag: latest|newTag: $(VERSION)|" deploy/k8s/overlays/release/kustomization.yaml > "dist/$$name/deploy/k8s/overlays/release/kustomization.yaml"; \
 		tar -C dist -czf "dist/$$name.tar.gz" "$$name"; \
 		rm -rf "dist/$$name"; \
 	done; \

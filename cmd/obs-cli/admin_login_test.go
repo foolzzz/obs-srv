@@ -454,3 +454,31 @@ func TestAdminImportCommand(t *testing.T) {
 		}
 	}
 }
+
+// A repository nested in the vault is refused before anything is uploaded:
+// the server would refuse it too, and its config could name programs for git
+// to run. The top-level .git is fine.
+func TestAdminImportCommandRefusesNestedRepositories(t *testing.T) {
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true; fmt.Fprint(w, `{}`) }))
+	defer srv.Close()
+	environ := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": "obs_k"}
+	for _, nested := range []string{"sub/.git", "sub/.GIT", "sub/.git ", "a/b/git~1"} {
+		src := t.TempDir()
+		os.MkdirAll(filepath.Join(src, ".git"), 0o755)
+		os.WriteFile(filepath.Join(src, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+		os.MkdirAll(filepath.Join(src, filepath.FromSlash(nested)), 0o755)
+		os.WriteFile(filepath.Join(src, filepath.FromSlash(nested), "config"), []byte("x"), 0o644)
+		r := runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", src)
+		if r.code != exitUsage || !strings.Contains(r.stderr, "nested repository") || hit {
+			t.Errorf("%q: exit %d stderr %q (request sent: %v)", nested, r.code, r.stderr, hit)
+		}
+	}
+	// A nested .git FILE (a gitdir pointer) is refused as well.
+	src := t.TempDir()
+	os.MkdirAll(filepath.Join(src, "sub"), 0o755)
+	os.WriteFile(filepath.Join(src, "sub", ".git"), []byte("gitdir: /etc\n"), 0o644)
+	if r := runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", src); r.code != exitUsage || hit {
+		t.Errorf("nested .git file: exit %d (request sent: %v)", r.code, hit)
+	}
+}

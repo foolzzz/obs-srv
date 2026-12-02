@@ -177,7 +177,7 @@ users:
 - 本机 Docker：compose 在容器里设 `OBS_ADMIN_LISTEN=0.0.0.0:6066` 和 `OBS_ADMIN_ALLOW_PUBLISHED=true`，并只发布到宿主机回环：`127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`，绝不发布到所有网卡。
 - k8s：StatefulSet 里 `OBS_ADMIN_LISTEN=127.0.0.1:6066`（不设 `OBS_ADMIN_ALLOW_PUBLISHED`），不放进 Service 和 Ingress，用 `kubectl port-forward pod/obs-srv-0 6066` 访问：port-forward 的终点是 Pod 自己的回环。
 
-风险：`OBS_ADMIN_ALLOW_PUBLISHED=true` 配合把端口发布到所有网卡，会把管理接口暴露给网络，这时只剩 admin key 和“1 分钟内 3 次错误的 key 封禁 5 分钟”的限流在保护它。所以文档、compose 和启动时的警告都要求只发布到宿主机的回环地址。
+风险：`OBS_ADMIN_ALLOW_PUBLISHED=true` 配合把端口发布到所有网卡，会把管理接口暴露给网络，这时只剩 admin key（256 位随机生成的密钥）在保护它；“1 分钟内 3 次错误的 key 封禁 5 分钟”的限流不是防猜解的手段（密钥没法猜），只是不让吵闹的客户端刷满日志和历史。所以文档、compose 和启动时的警告都要求只发布到宿主机的回环地址。
 
 接口修改的就是配置文件：读入、修改、校验、原子写回，然后立即走第 9 节的热生效流程，调用返回时改动已经生效。应用失败（例如新 space 的目录建不出来）时，把改动前的文件内容写回并重新加载，错误返回给调用方。配置文件要放在服务可写的位置：
 
@@ -225,7 +225,7 @@ obs-cli admin import  --space S [--force] DIR       # 上传一个 vault 目录�
 
 备份走管理接口：`GET /admin/v1/backup?space=S` 流式返回该 space 全部 ref 的 git bundle，`GET /admin/v1/archive?space=S` 返回该 space 目录的 tar.gz（含 `.git` 和不进 git 的区）。一致性：服务先持有该 space 的写锁，把快照写到临时文件，释放锁，再把文件发给客户端，所以慢客户端不会阻塞写入，发出去的内容就是快照那一刻的状态。space 不存在返回 404。每次成功的调用记日志和指标（`op` 为 backup、archive），并写审计：在配置的 git 历史里加一个空提交，主题是 `space.backup <space>` 或 `space.archive <space>`，作者是 admin key 的名字，信息里带来源地址，`obs-cli admin audit` 能列出；审计写不进去时，调用在发出任何数据之前就失败。审计在快照生成时写入，所以即使客户端随后中途断开，记录也在。快照写在每次调用各自的私有（0700）临时目录里，下载完成、任何失败路径、以及崩溃遗留（下次启动清理）都会删除；每个 space 同时最多 2 个备份或归档，超出返回 429；下载端 30 秒不读就被断开。
 
-导入走 `POST /admin/v1/import?space=S[&force=1]`，请求体是 vault 目录的 tar.gz（含隐藏目录和 `.git`）；`obs-cli admin import` 边打包边上传。服务端的处理：space 必须已在配置里；没有 `force` 时，space 必须是空的（只有 `.git` 和新仓库自带的 `.gitignore`），否则 409；解压到 space 目录旁边同一个卷上的临时目录，检查很严：只允许普通文件和目录，不允许绝对路径和 `..`，不允许任何链接（符号链接、硬链接），不允许重复路径，总字节数和条目数有上限（`OBS_IMPORT_MAX_BYTES` 默认 2 GiB、`OBS_IMPORT_MAX_FILES` 默认 20 万）。上传里的 `.git` 要是目录，保留历史和对象，但丢弃它的 config、hooks、`objects/info/alternates` 等（这些能指定要执行的程序），改写成最小的 config。然后只让这个 space 停止服务（其他 space 继续服务）：停后台循环、拿写锁、把旧目录改名、把解压好的目录换进来，没有 `.git` 就 `git init` 并提交，重建索引，恢复服务。任何一步失败都把旧目录换回来，旧 space 照常服务。带 `force` 且旧目录有内容时，旧目录留在原处旁边，名为 `.<space>.replaced-<时间>`，响应里写明路径，不自动清理。没有 `spaces` 段的配置里唯一的 space 就是 vault 目录本身，不能被换掉，导入会拒绝并说明原因。导入记日志和指标（`op` 为 import），不进配置的 git 历史。
+导入走 `POST /admin/v1/import?space=S[&force=1]`，请求体是 vault 目录的 tar.gz（含隐藏目录和 `.git`）；`obs-cli admin import` 边打包边上传。服务端的处理：space 必须已在配置里；没有 `force` 时，space 必须是空的（只有 `.git` 和新仓库自带的 `.gitignore`，并且提交历史为空或只有服务自己的那一次初始提交；笔记全删了但历史还在的 space 不算空；任何 git 错误都按非空处理），否则 409；解压到 space 目录旁边同一个卷上的临时目录，检查很严：只允许普通文件和目录，不允许绝对路径和 `..`，不允许任何链接（符号链接、硬链接），不允许重复路径，总字节数和条目数有上限（`OBS_IMPORT_MAX_BYTES` 默认 2 GiB、`OBS_IMPORT_MAX_FILES` 默认 20 万）。路径里除最顶层外不允许再有任何 `.git` 组件（`.GIT`、`git~1`、结尾的点、不可见字符等 git 可能当作 `.git` 的写法都算）：嵌套的仓库会让 git 去执行它 config 里指定的程序（例如 `core.fsmonitor`），所以服务端拒绝（400，指出路径），`obs-cli admin import` 在上传前也拒绝。路径深度最多 64 层，条目数上限把解压时创建的目录也算进去，压缩后的上传体同样有上限；同一时刻整个服务只做一次导入（第二个返回 409），上传 1 分钟没有进展就断开。最顶层的 `.git` 要是目录，保留历史和对象，丢弃它的 config、hooks、`objects/info/alternates` 等（这些能指定要执行的程序），只从原 config 带过来仓库的存储格式（`core.repositoryformatversion`、`extensions.objectformat`、`extensions.refstorage`，其他值拒绝），这样 sha256、reftable 仓库仍可读；遗留的 `*.lock` 删除。服务端运行的所有 git 命令还统一关闭 `core.fsmonitor`、子模块递归和 hooks。换入之后做探测（HEAD 能解析、status 能跑），不行就换回旧目录。然后只让这个 space 停止服务（其他 space 继续服务）：停后台循环、拿写锁、把旧目录改名、把解压好的目录换进来，没有 `.git` 就 `git init` 并提交，重建索引，恢复服务。任何一步失败都把旧目录换回来，旧 space 照常服务。带 `force` 且旧目录有内容时，旧目录留在原处旁边，名为 `.<space>.replaced-<时间>`，响应里写明路径，不自动清理。没有 `spaces` 段的配置里唯一的 space 就是 vault 目录本身，不能被换掉，导入会拒绝并说明原因。导入记日志和指标（`op` 为 import），不进配置的 git 历史。
 
 `space list` 对每个 space 还给出状态：是否就绪、笔记数、磁盘占用、最新提交及其时间。
 
