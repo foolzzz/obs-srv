@@ -57,7 +57,11 @@ func adminEntry(name, token string, days int) string {
 	return fmt.Sprintf("  - {name: %s, sha256: %s, expires: %s}\n", name, auth.HashToken(token), time.Now().UTC().AddDate(0, 0, days).Format("2006-01-02"))
 }
 
-func startAdmin(t *testing.T) *adminEnv {
+func startAdmin(t *testing.T) *adminEnv { return startAdminWith(t, "127.0.0.1:0", false) }
+
+// startAdminWith starts the server with its admin listener on listenAddr.
+// allowPublished is OBS_ADMIN_ALLOW_PUBLISHED.
+func startAdminWith(t *testing.T, listenAddr string, allowPublished bool) *adminEnv {
 	t.Helper()
 	e := &adminEnv{root: t.TempDir(), logs: &syncBuf{}}
 	e.cfgDir = filepath.Join(t.TempDir(), "cfg")
@@ -72,7 +76,7 @@ func startAdmin(t *testing.T) *adminEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	aln, err := net.Listen("tcp", "127.0.0.1:0")
+	aln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +86,7 @@ func startAdmin(t *testing.T) *adminEnv {
 	}
 	e.metricsBase = "http://" + mln.Addr().String()
 	base := &config.Config{
-		VaultDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), ConfigFile: e.cfgPath,
+		VaultDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), AdminAllowPublished: allowPublished, ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
 	}
 	raw, _ := os.ReadFile(e.cfgPath)
@@ -110,7 +114,7 @@ func startAdmin(t *testing.T) *adminEnv {
 		}
 	})
 	e.base = "http://" + ln.Addr().String()
-	e.adminBase = "http://" + aln.Addr().String()
+	e.adminBase = fmt.Sprintf("http://127.0.0.1:%d", aln.Addr().(*net.TCPAddr).Port)
 	e.admin = &api.AdminClient{BaseURL: e.adminBase, Token: adminTok}
 	waitFor(t, 10*time.Second, "readyz", func() bool {
 		resp, err := http.Get(e.base + api.PathReadyz)

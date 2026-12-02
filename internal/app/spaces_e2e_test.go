@@ -766,7 +766,15 @@ func TestMCPCallsRecordTheirSpace(t *testing.T) {
 	if _, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "obs_status", Arguments: map[string]any{"space": "beta"}}); err != nil {
 		t.Fatal(err)
 	}
-	if m := e.metrics(t); !strings.Contains(m, `op="mcp",space="beta"`) {
+	// The request's metric is recorded after its response has been written,
+	// so the scrape can run first: wait for it instead of reading once.
+	var m string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if m = e.metrics(t); strings.Contains(m, `op="mcp",space="beta"`) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if !strings.Contains(m, `op="mcp",space="beta"`) {
 		t.Errorf("no mcp request counted for space beta:\n%s", grepLines(m, "op=\"mcp\""))
 	}
 }

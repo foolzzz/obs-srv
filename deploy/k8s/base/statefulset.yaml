@@ -94,9 +94,10 @@ spec:
             - name: OBS_METRICS_LISTEN
               value: 0.0.0.0:9464
             # Loopback of the pod, never published: no Service port, no
-            # Ingress. Reach it with `kubectl exec` or `kubectl port-forward`.
+            # Ingress. Reach it with `kubectl port-forward pod/obs-srv-0 6066`
+            # and a local `obs-cli admin`, or with `kubectl exec`.
             - name: OBS_ADMIN_LISTEN
-              value: 127.0.0.1:8081
+              value: 127.0.0.1:6066
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001

@@ -95,7 +95,7 @@ func serve() error {
 	return app.Run(ctx, cfg, version)
 }
 
-const adminKeyUsage = "usage: obs-srv admin-key gen --name NAME [--expires 90d|YYYY-MM-DD]\n       obs-srv admin-key revoke --name NAME"
+const adminKeyUsage = "usage: obs-srv admin-key gen --name NAME [--expires 90d|YYYY-MM-DD] [--config PATH]\n       obs-srv admin-key revoke --name NAME [--config PATH]\n(PATH defaults to OBS_CONFIG, then /etc/obs-srv/config.yaml)"
 
 // adminKey is the only way to create or remove an admin key: it runs on the
 // machine (or container) that holds the config file and edits that file; the
@@ -109,6 +109,7 @@ func adminKey(args []string, stdout io.Writer) error {
 	fs.SetOutput(io.Discard)
 	name := fs.String("name", "", "admin key name")
 	expires := fs.String("expires", "90d", "expiry: Nd (days from now, at most 365) or YYYY-MM-DD")
+	cfgPath := fs.String("config", "", "config file to edit (default OBS_CONFIG)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%v\n%s", err, adminKeyUsage)
 	}
@@ -118,7 +119,13 @@ func adminKey(args []string, stdout io.Writer) error {
 	if !config.ValidName(*name) {
 		return fmt.Errorf("admin-key: --name is required (letters, digits, '.', '_' and '-', 1 to 64 characters)")
 	}
-	cfg, err := config.Load()
+	var cfg *config.Config
+	var err error
+	if *cfgPath != "" {
+		cfg, err = config.LoadFile(*cfgPath)
+	} else {
+		cfg, err = config.Load()
+	}
 	if err != nil {
 		return err
 	}

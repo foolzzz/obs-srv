@@ -24,6 +24,9 @@ const (
 	PathAdminKeyUnbind   = "/admin/v1/key/unbind"
 	PathAdminKeyRevoke   = "/admin/v1/key/revoke"
 	PathAdminAudit       = "/admin/v1/audit"
+	PathAdminWhoami      = "/admin/v1/whoami"
+	PathAdminBackup      = "/admin/v1/backup"  // ?space=S: a git bundle of every ref of the space
+	PathAdminArchive     = "/admin/v1/archive" // ?space=S: a tar.gz of the space directory
 )
 
 // AdminSpace is a configured space.
@@ -126,6 +129,12 @@ type AdminKeyRevokeRequest struct {
 	Name string `json:"name"`
 }
 
+// AdminWhoamiResponse describes the admin key a request authenticated with.
+type AdminWhoamiResponse struct {
+	Key     string     `json:"key"`
+	Expires *time.Time `json:"expires,omitempty"`
+}
+
 // AdminAuditEntry is one change of the config file.
 type AdminAuditEntry struct {
 	Time   time.Time `json:"time"`
@@ -143,7 +152,7 @@ type AdminAuditResponse struct {
 
 // AdminClient calls the admin interface.
 type AdminClient struct {
-	BaseURL string // e.g. "http://127.0.0.1:8081"
+	BaseURL string // e.g. "http://127.0.0.1:6066"
 	Token   string // an admin key
 	HTTP    *http.Client
 }

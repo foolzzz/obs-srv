@@ -187,6 +187,25 @@ func (c *Config) edit(mutate func(raw []byte) ([]byte, error), st Steps) (Change
 	return Change{Prev: raw, Next: next}, nil
 }
 
+// WithLock runs fn under the config lock (the process mutex and the file lock),
+// the lock every config change and every history commit takes, so a caller
+// that touches the config directory's git repository without editing the file
+// (an audit record) cannot interleave with one that does.
+func (c *Config) WithLock(fn func() error) error {
+	editMu.Lock()
+	defer editMu.Unlock()
+	lockPath := c.ConfigFile
+	if real, err := filepath.EvalSymlinks(lockPath); err == nil {
+		lockPath = real
+	}
+	unlock, err := lockFile(lockPath + ".lock")
+	if err != nil {
+		return fmt.Errorf("lock config: %w", err)
+	}
+	defer unlock()
+	return fn()
+}
+
 // section is one top-level key of the config file that is rewritten.
 type section struct {
 	key string

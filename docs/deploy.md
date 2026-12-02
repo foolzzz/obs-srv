@@ -16,7 +16,7 @@ sudo git -C deploy/compose/config log -p            # the history
 sudo chown -R "$(id -u)" deploy/compose/config      # take the directory over (the next `up` chowns it back)
 ```
 
-Run `obs-srv admin-key` inside the container (`make admin-key`), never through sudo on the host: it refuses to run as a user other than the config file's owner, because root-owned files in that directory would stop the server from writing its config. On macOS Docker Desktop the file share maps ownership, so none of this is needed.
+Create admin keys inside the container (`docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me`), never through sudo on the host: `obs-srv admin-key` refuses to run as a user other than the config file's owner, because root-owned files in that directory would stop the server from writing its config. On macOS Docker Desktop the file share maps ownership, so the host user may also run `bin/obs-srv admin-key gen --name me --config deploy/compose/config/config.yaml`.
 
 ```bash
 mkdir -p deploy/compose/config
@@ -33,7 +33,9 @@ make compose-up
 
 ### Data targets and spaces
 
-Every `vault-*` and `k8s-vault-*` target takes `SPACE=<name>`. With it the target acts on `/vault/<name>`, one space, and `FORCE=1` replaces that subdirectory only. Without it the target acts on the volume root, which is what a single-vault install without a `spaces:` list uses. To bring a tree into a new space, import first, then register it: `make vault-import SRC=<dir> SPACE=recipes` creates `/vault/recipes`, chowns it and restarts the server, then `make admin ARGS="space add recipes --description ..."` serves it (an existing directory, with its `.git`, is used as it is). The config must already list spaces (`spaces:` in `config.yaml`).
+For backups, prefer `obs-cli admin backup --space NAME` and `obs-cli admin archive --space NAME` (see [Admin interface](#admin-interface)): they need no Docker access, take a consistent snapshot, and work the same on Kubernetes through a port-forward. The `vault-*` and `k8s-vault-*` targets below remain for import, export and for backing up from the volume itself.
+
+Every `vault-*` and `k8s-vault-*` target takes `SPACE=<name>`. With it the target acts on `/vault/<name>`, one space, and `FORCE=1` replaces that subdirectory only. Without it the target acts on the volume root, which is what a single-vault install without a `spaces:` list uses. To bring a tree into a new space, import first, then register it: `make vault-import SRC=<dir> SPACE=recipes` creates `/vault/recipes`, chowns it and restarts the server, then `obs-cli admin space add recipes --description ...` serves it (an existing directory, with its `.git`, is used as it is). The config must already list spaces (`spaces:` in `config.yaml`).
 
 `SPACE` must be a space name (`^[a-z0-9][a-z0-9-]{0,31}$`); anything else, such as `SPACE=..`, is refused before anything runs. Without `SPACE`, `vault-import`, `vault-backup`, `vault-archive` and their `k8s-` twins refuse to act on a volume that is in the multi-space layout (the root is not itself a git repository but holds directories that are, or `/vault/.obs-srv` exists), because they would treat every space as one vault; they tell you to name the space.
 
@@ -108,18 +110,22 @@ Release images are multi-arch (`linux/amd64`, `linux/arm64`). The tag `latest` p
 
 ### Admin interface
 
-The admin interface (spaces, users, API keys) is a second listener on `127.0.0.1:8081` inside the container (`OBS_ADMIN_LISTEN`; off by default in the binary, set by the compose file). Compose does not publish it, so it is reachable only from inside the container. `make admin` and `make admin-key` run the commands there:
+The admin interface (spaces, users, API keys, backups) is a second listener on port 6066. The compose file sets `OBS_ADMIN_LISTEN=0.0.0.0:6066` with `OBS_ADMIN_ALLOW_PUBLISHED=true` inside the container and publishes it as `127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`: loopback of the host only, never all interfaces. Docker can only publish a port the process listens on from the container's own network, which is why the container listens on `0.0.0.0` (that needs the switch); the host side is what keeps it private. The binary's own default is `off`, and without `OBS_ADMIN_ALLOW_PUBLISHED` any non-loopback address makes the server refuse to start. If you set the switch, the server logs a warning. Publishing the port on all interfaces would expose the admin API to the network, leaving the admin key and the limit of three failed logins per minute per source address (then five minutes blocked) as the only protection.
 
 ```bash
-make admin-key NAME=me                      # create an admin key; printed once
-export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.key   # a file holding the key, mode 600
-make admin ARGS="space list"
-make admin ARGS="key add --user bot --name main --space default"
+docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me   # printed once
+obs-cli admin login                                         # key typed without echo, checked, then saved (mode 0600)
+obs-cli admin space list
+obs-cli admin key add --user bot --name main --space default
+obs-cli admin backup --space default                        # git bundle of the space
+obs-cli admin archive --space default                       # tar.gz including inbox/ and generated/
 ```
 
-`make admin` reads the admin key from `OBS_ADMIN_KEY` or from the file `OBS_ADMIN_KEY_FILE` on the host and hands it to the container through the environment, not the command line. Without make, the same thing is `docker compose -f deploy/compose/docker-compose.yaml exec -T -e OBS_ADMIN_KEY obs-srv obs-cli admin key list`.
+`obs-cli admin login` saves `~/.config/obs-cli/.admin.key` and an `admin:` entry (address and key file) in the obs-cli config; `OBS_ADMIN_URL`, `OBS_ADMIN_KEY` and `OBS_ADMIN_KEY_FILE` override it, and `obs-cli admin logout` removes it. Plain http is only accepted to a loopback host; use https for anything else.
 
-Every change is one commit in the config directory's own git repository (`git -C deploy/compose/config log -p`): author = the admin key's name, message = operation, target and source address. `make admin ARGS=audit` lists them. The server also refuses to start with a config file inside a space directory, since the key hashes in it would be committed with the notes.
+Backups stream from the server: it takes the space's write lock, writes the bundle (or tar.gz) to a temporary file in `/tmp`, releases the lock, then sends the file, so writers wait only for the snapshot and never for the download. Each call is logged and counted (`obs_admin_requests_total{op="backup"|"archive"}`) and audited: an empty commit `space.backup <space>` / `space.archive <space>` (author the admin key, with the source address) goes into the config history, so `obs-cli admin audit` lists it, and if that record cannot be written the call fails before any data is sent. The record is written when the snapshot is made, so it is there even if the client disconnects before the download ends. An admin credential can read every space this way. The snapshot is written to a private (0700) directory under `/tmp` of the container, which is removed after the download, on every failure path and, for leftovers of a crash, at the next start; at most two run per space at once (429 beyond), and a download that stalls for 30 seconds is dropped. Restore as with the data targets: `git clone FILE dir` or `tar -xzf`, then `make vault-import SRC=dir SPACE=NAME FORCE=1` (omit `SPACE` for a single-vault install; on Kubernetes use `make k8s-vault-import SRC=dir SPACE=NAME FORCE=1`).
+
+Every change is one commit in the config directory's own git repository (`git -C deploy/compose/config log -p`): author = the admin key's name, message = operation, target and source address. `obs-cli admin audit` lists them. The server also refuses to start with a config file inside a space directory, since the key hashes in it would be committed with the notes.
 
 ### Host bind mount
 
@@ -209,22 +215,16 @@ The next admin change records an edit made this way as a snapshot commit authore
 
 ### Admin interface
 
-The admin interface listens on `127.0.0.1:8081` in the pod (`OBS_ADMIN_LISTEN`, set by the StatefulSet). The Service and the ingress overlay do not carry that port. Two ways in:
+The admin interface listens on the pod's loopback, `127.0.0.1:6066` (`OBS_ADMIN_LISTEN` in the StatefulSet; no `OBS_ADMIN_ALLOW_PUBLISHED`). The Service and the ingress overlay do not carry that port. Create the first admin key in the pod, forward the port, and use a local `obs-cli`:
 
 ```bash
-make k8s-admin-key NAME=me NS=obs                         # create an admin key; printed once
-export OBS_ADMIN_KEY_FILE=~/.config/obs-cli/admin.key # a file holding the key, mode 600
-make k8s-admin ARGS="key list" NS=obs                     # kubectl exec obs-srv-0 -- obs-cli admin key list
+kubectl exec obs-srv-0 -- obs-srv admin-key gen --name me      # printed once; add -n <namespace> if you use one
+kubectl port-forward pod/obs-srv-0 6066                        # keep running in another terminal
+obs-cli admin login                                            # http://127.0.0.1:6066 is the default
+obs-cli admin backup --space default
 ```
 
-`make k8s-admin` sends the key over stdin to `sh -c 'OBS_ADMIN_KEY=$(cat) exec obs-cli admin ...'`, so it never shows in a process list. Or forward the pod's loopback and use a local `obs-cli`:
-
-```bash
-kubectl port-forward pod/obs-srv-0 8081:8081
-OBS_ADMIN_URL=http://127.0.0.1:8081 OBS_ADMIN_KEY_FILE=... obs-cli admin key list
-```
-
-A port-forward ends in the pod's own loopback, which is why it reaches a listener that no Service exposes. Keep it to the time you need it.
+A port-forward ends in the pod's own loopback, which is why it reaches a listener that no Service exposes. Keep it open only as long as you need it.
 
 ### Upgrading an existing cluster
 
@@ -312,7 +312,7 @@ The script builds a temporary overlay (image `IMAGE`, a freshly generated token,
 - The note and its history survive deleting the pod.
 - Import refuses a non-empty vault without `FORCE=1`, and `testdata/vault` imports with its `.git`; the API note count matches the local count.
 - The backup bundle clones and the archive extracts.
-- The admin interface: an admin key created in the pod, a user and key added through `make k8s-admin`, the new key working over the main port at once, an admin key refused on the main port and an API key refused on the admin interface, revoke giving 401 within 10 seconds, the audit listing it, the Service not carrying port 8081, and the config and its history surviving a pod restart without being re-seeded.
+- The admin interface: an admin key created in the pod, a local `obs-cli admin login` through a port-forward to the pod's port 6066, a user and key added with it, the new key working over the main port at once, an admin key refused on the main port and an API key refused on the admin interface, revoke giving 401 within 10 seconds, the audit listing it, `admin backup` and `admin archive` producing a bundle that clones and a tar.gz with `.git`, an unknown space giving an error and no file, the Service not carrying port 6066, and the config and its history surviving a pod restart without being re-seeded.
 - A pod in the namespace gets 200 from `obs-srv`, `obs-srv.<namespace>.svc` and `obs-srv.<namespace>.svc.cluster.local` (no `allowed_hosts`). Rejection of an unlisted `Host` when the list is set is a Go test (`TestHostCheck`). This step pulls `curlimages/curl` (`CURL_IMAGE` to override).
 
 The namespace is deleted on exit unless `KEEP=1`. The files under `deploy/k8s` are not changed.
@@ -334,4 +334,4 @@ export OBS_LISTEN=127.0.0.1:8080
 
 `/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_API_KEY` (or `obs-cli login`).
 
-The admin interface listens on `127.0.0.1:8081` of the same machine once you set `OBS_ADMIN_LISTEN=127.0.0.1:8081` (it is off by default), so no container hop is needed: `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, which must be writable and outside `OBS_VAULT_DIR`), and `OBS_ADMIN_KEY=<key> ./bin/obs-cli admin key list` uses it.
+The admin interface is off by default. Set `OBS_ADMIN_LISTEN=127.0.0.1:6066` to turn it on, then `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, or the one named with `--config`; the file must be writable and outside `OBS_VAULT_DIR`), and `./bin/obs-cli admin login` saves it.

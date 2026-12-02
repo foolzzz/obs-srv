@@ -16,8 +16,14 @@
 # single-file bind mount would not do: an editor that saves by rename leaves
 # the container looking at the old file.
 #
-# The admin interface listens inside the container on 127.0.0.1:8081. It is
-# never published. Run the admin commands in the container (`make admin`).
+# The admin interface listens inside the container on 0.0.0.0:6066 and is
+# published on 127.0.0.1:${OBS_ADMIN_PORT:-6066} of the host ONLY, so a plain
+# `obs-cli admin ...` on the host reaches it. Never publish it on all
+# interfaces: OBS_ADMIN_ALLOW_PUBLISHED lets the server listen on a non-loopback
+# address inside the container. From outside, only the host's loopback reaches
+# it; but any other container on this compose network can also reach port 6066
+# (and its admin key is then the only protection), so do not attach other
+# services to this network that you do not trust.
 #
 # A fresh named volume is owned by root. The image runs as uid 10001 and
 # must be able to write /vault and the config directory. vault-init chowns
@@ -47,13 +53,15 @@ services:
         condition: service_completed_successfully
     ports:
       - "127.0.0.1:${OBS_PORT:-8080}:8080"
+      - "127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066"
     environment:
       OBS_READONLY: "${OBS_READONLY:-false}"
       OBS_CONFIG: /etc/obs-srv/config.yaml
-      # Both listeners are off in the binary and on here, loopback of the
-      # container only: nothing is published. `make admin` execs into the
-      # container for the admin interface.
-      OBS_ADMIN_LISTEN: 127.0.0.1:8081
+      # Both listeners are off in the binary and on here. The admin port is
+      # published on the host's loopback only (see ports). The metrics port is
+      # loopback of the container and is not published.
+      OBS_ADMIN_LISTEN: 0.0.0.0:6066
+      OBS_ADMIN_ALLOW_PUBLISHED: "true"
       OBS_METRICS_LISTEN: 127.0.0.1:9464
     volumes:
       - obs-srv-vault:/vault

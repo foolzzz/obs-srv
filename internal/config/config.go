@@ -84,6 +84,10 @@ type Config struct {
 	// AdminListen is the address of the admin listener (OBS_ADMIN_LISTEN):
 	// loopback only; "off" or empty disables it.
 	AdminListen string `yaml:"-"`
+	// AdminAllowPublished (OBS_ADMIN_ALLOW_PUBLISHED) lets AdminListen be a
+	// non-loopback address, for a container whose admin port is published on
+	// a host loopback address only. Without it only loopback is accepted.
+	AdminAllowPublished bool `yaml:"-"`
 
 	// ConfigHash is the SHA-256 (hex) of the config file this value was read from.
 	ConfigHash string `yaml:"-"`
@@ -146,7 +150,12 @@ func LoadFile(path string) (*Config, error) {
 	if c.ExternalQuiet, err = envDuration("OBS_EXTERNAL_QUIET", DefaultExternalQuiet); err != nil {
 		return nil, err
 	}
-	if err := ValidateAdminListen(c.AdminListen); err != nil {
+	if v := os.Getenv("OBS_ADMIN_ALLOW_PUBLISHED"); v != "" {
+		if c.AdminAllowPublished, err = strconv.ParseBool(v); err != nil {
+			return nil, fmt.Errorf("OBS_ADMIN_ALLOW_PUBLISHED: %w", err)
+		}
+	}
+	if err := ValidateAdminListen(c.AdminListen, c.AdminAllowPublished); err != nil {
 		return nil, err
 	}
 	raw, err := os.ReadFile(c.ConfigFile)
@@ -156,10 +165,13 @@ func LoadFile(path string) (*Config, error) {
 	return c.parse(raw)
 }
 
-// ValidateAdminListen accepts "off", "" and host:port where host is a loopback
-// IP (127.0.0.0/8, ::1) or "localhost". The admin interface can change who
-// may read the vault, so it never listens on a routable address.
-func ValidateAdminListen(addr string) error {
+// ValidateAdminListen accepts "off", "" and host:port. Without allowPublished
+// the host must be a loopback IP (127.0.0.0/8, ::1) or "localhost": the admin
+// interface can change who may read the vault, so it does not listen on a
+// routable address by default. With allowPublished (OBS_ADMIN_ALLOW_PUBLISHED)
+// any host is accepted, for a container whose port is published on a host
+// loopback address; the caller logs a warning.
+func ValidateAdminListen(addr string, allowPublished bool) error {
 	if addr == "" || addr == "off" {
 		return nil
 	}
@@ -167,13 +179,16 @@ func ValidateAdminListen(addr string) error {
 	if err != nil || port == "" {
 		return fmt.Errorf("OBS_ADMIN_LISTEN %q: want host:port or off", addr)
 	}
+	if allowPublished {
+		return nil
+	}
 	if host == "localhost" {
 		return nil
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
 		return nil
 	}
-	return fmt.Errorf("OBS_ADMIN_LISTEN %q: the admin interface listens on loopback only (127.0.0.0/8, ::1, localhost)", addr)
+	return fmt.Errorf("OBS_ADMIN_LISTEN %q: the admin interface listens on loopback only (127.0.0.0/8, ::1, localhost); set OBS_ADMIN_ALLOW_PUBLISHED=true only for a container whose port is published on a host loopback address", addr)
 }
 
 // Reload re-reads base.ConfigFile and returns a fully validated Config that
@@ -190,7 +205,7 @@ func Reload(base *Config) (*Config, error) {
 // returns the result. c is not modified.
 func (c *Config) Parse(raw []byte) (*Config, error) {
 	n := &Config{
-		VaultDir: c.VaultDir, Listen: c.Listen, AdminListen: c.AdminListen, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
+		VaultDir: c.VaultDir, Listen: c.Listen, AdminListen: c.AdminListen, AdminAllowPublished: c.AdminAllowPublished, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
 		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet, MetricsListen: c.MetricsListen,
 	}
 	return n.parse(raw)

@@ -464,6 +464,18 @@ func (h *handler) keyRevoke(ctx context.Context, c call, req api.AdminKeyRevokeR
 	return out, nil
 }
 
+// ---- whoami ----
+
+func (h *handler) whoami(c call) (any, error) {
+	resp := api.AdminWhoamiResponse{Key: c.admin}
+	if h.d.Admins != nil {
+		if p, err := h.d.Admins().Lookup("admin", c.admin, h.now()); err == nil {
+			resp.Expires = p.Expires
+		}
+	}
+	return resp, nil
+}
+
 // ---- audit ----
 
 func (h *handler) audit(ctx context.Context, r *http.Request) (any, error) {

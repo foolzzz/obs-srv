@@ -35,7 +35,7 @@
 | space | 一个独立的 vault：自己的目录、git 仓库、索引、分区规则。带一段说明，写明这里放什么。必须事先创建 |
 | user | 人或系统。名字记为 git 提交的作者 |
 | api-key | 属于一个 user，绑定若干 space。绑定了的 space 可读可写，没绑定的 space 完全不可见 |
-| admin key | 只能调用管理接口，不能访问任何 space 的内容 |
+| admin key | 只能调用管理接口，不能通过 `/v1` 或 MCP 读写 space；但管理接口的备份和归档能取走任何 space 的全部内容，每次都进审计 |
 
 命名规则：
 
@@ -170,12 +170,14 @@ users:
 
 ### 10.1 形态
 
-管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，compose 和 k8s 的清单显式设为 `127.0.0.1:8081`。只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`）；配置成其他地址时服务拒绝启动。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，Host 只接受回环名称，带 `Origin` 的请求一律拒绝。
+管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，端口约定为 6066。默认只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`），配置成其他地址时服务拒绝启动，除非显式设置 `OBS_ADMIN_ALLOW_PUBLISHED=true`：这时允许非回环地址（容器里要监听 `0.0.0.0`，Docker 才能把端口发布出去），服务在启动时打一条 WARN，说明这个端口只能发布在宿主机的回环地址上。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，Host 只接受回环名称（任意端口），带 `Origin` 的请求一律拒绝。
 
-管理口永远不对外发布，从服务所在的位置进去：
+管理口不对外网开放，从下面两条路进去，都是在本机直接运行 `obs-cli admin ...`：
 
-- 本机 Docker：compose 不映射 8081。用 `make admin ARGS="key list"`，它在容器里执行 `obs-cli admin ...`（`docker compose exec -T -e OBS_ADMIN_KEY obs-srv obs-cli admin ...`），admin key 从宿主机的 `OBS_ADMIN_KEY` 或 `OBS_ADMIN_KEY_FILE` 读，经环境变量传入容器，不出现在命令行里。
-- k8s：不放进 Service 和 Ingress。`kubectl exec obs-srv-0 -- obs-cli admin ...`（密钥经 stdin 传入，`make k8s-admin`），或 `kubectl port-forward pod/obs-srv-0 8081`：port-forward 的终点是 Pod 自己的回环，所以能到达只监听回环的管理口。
+- 本机 Docker：compose 在容器里设 `OBS_ADMIN_LISTEN=0.0.0.0:6066` 和 `OBS_ADMIN_ALLOW_PUBLISHED=true`，并只发布到宿主机回环：`127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`，绝不发布到所有网卡。
+- k8s：StatefulSet 里 `OBS_ADMIN_LISTEN=127.0.0.1:6066`（不设 `OBS_ADMIN_ALLOW_PUBLISHED`），不放进 Service 和 Ingress，用 `kubectl port-forward pod/obs-srv-0 6066` 访问：port-forward 的终点是 Pod 自己的回环。
+
+风险：`OBS_ADMIN_ALLOW_PUBLISHED=true` 配合把端口发布到所有网卡，会把管理接口暴露给网络，这时只剩 admin key 和“1 分钟内 3 次失败封禁 5 分钟”的限流在保护它。所以文档、compose 和启动时的警告都要求只发布到宿主机的回环地址。
 
 接口修改的就是配置文件：读入、修改、校验、原子写回，然后立即走第 9 节的热生效流程，调用返回时改动已经生效。应用失败（例如新 space 的目录建不出来）时，把改动前的文件内容写回并重新加载，错误返回给调用方。配置文件要放在服务可写的位置：
 
@@ -208,7 +210,19 @@ obs-cli admin key revoke --user alice --name laptop-agent
 obs-cli admin key list
 
 obs-cli admin audit [--limit 50]
+
+obs-cli admin login [--url URL] [--api-key-stdin]   # 不回显，先用 whoami 验证再保存
+obs-cli admin logout
+obs-cli admin whoami
+obs-cli admin backup  --space S [-o FILE]           # git bundle
+obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的区
 ```
+
+`login` 把 admin key 存到 `~/.config/obs-cli/.admin.key`（权限 0600），把 `admin: {url, api_key_file}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`），默认地址 `http://127.0.0.1:6066`；验证失败时什么都不写。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没配置 admin key 时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
+
+第一个 admin key 在放配置文件的机器上用 `obs-srv admin-key gen --name N [--config PATH]` 创建（`--config` 默认取 `OBS_CONFIG`）：在容器里 `docker compose exec obs-srv obs-srv admin-key gen --name me`（Linux 上配置目录属于 uid 10001，只能这样），或 macOS Docker Desktop 上直接在宿主机对挂载的配置目录运行。
+
+备份走管理接口：`GET /admin/v1/backup?space=S` 流式返回该 space 全部 ref 的 git bundle，`GET /admin/v1/archive?space=S` 返回该 space 目录的 tar.gz（含 `.git` 和不进 git 的区）。一致性：服务先持有该 space 的写锁，把快照写到临时文件，释放锁，再把文件发给客户端，所以慢客户端不会阻塞写入，发出去的内容就是快照那一刻的状态。space 不存在返回 404。每次成功的调用记日志和指标（`op` 为 backup、archive），并写审计：在配置的 git 历史里加一个空提交，主题是 `space.backup <space>` 或 `space.archive <space>`，作者是 admin key 的名字，信息里带来源地址，`obs-cli admin audit` 能列出；审计写不进去时，调用在发出任何数据之前就失败。审计在快照生成时写入，所以即使客户端随后中途断开，记录也在。快照写在每次调用各自的私有（0700）临时目录里，下载完成、任何失败路径、以及崩溃遗留（下次启动清理）都会删除；每个 space 同时最多 2 个备份或归档，超出返回 429；下载端 30 秒不读就被断开。
 
 `key add` 返回 key 明文，只返回这一次。key 的格式是 `obs_` 加 32 字节随机数的 base64url 编码。服务端只存 SHA-256；key 是高熵随机数，不需要慢哈希。
 
@@ -216,7 +230,7 @@ obs-cli admin audit [--limit 50]
 
 | 措施 | 说明 |
 |---|---|
-| 凭证分离 | admin key 只能调管理接口，不能访问任何 space 的内容。普通 key 调不了管理接口 |
+| 凭证分离 | admin key 只能调管理接口，不能通过 `/v1` 或 MCP 访问 space 的内容，但管理接口里的备份和归档（`backup`、`archive`）会把任何 space 的全部内容交给它，所以 admin key 实际上能读所有 space；每一次这样的读取都会进审计（见下）。普通 key 调不了管理接口 |
 | admin key 只能在本机生成 | `obs-srv admin-key gen --name N [--expires 90d|YYYY-MM-DD]` 在服务所在的机器或容器里运行，把 `obs_` 加 32 字节随机数的 base64url 编码生成的 key 打印一次，把哈希写进配置的 `admins`（同名则替换）；`obs-srv admin-key revoke --name N` 删除。管理接口不能创建、修改、列出 admin key。运行中的服务在下一次配置检查（5 秒内）起接受新 key |
 | 强制过期 | admin key 必须带过期时间，默认 90 天，最长 365 天（配置校验也检查） |
 | 只监听回环地址 | 见 10.1 |
@@ -228,7 +242,7 @@ obs-cli admin audit [--limit 50]
 
 `space remove` 只把 space 从配置里移除（数据不动）；还有 key 绑定它时拒绝，加 `force` 则先解绑。没有 `spaces` 段的旧配置（单个 `default`，目录就是 `OBS_VAULT_DIR`）不能用接口新增 space，要先把 space 列表写进配置文件。
 
-剩余风险：admin key 泄露，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
+剩余风险：admin key 泄露，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key，也可以直接用 `backup` 或 `archive` 把所有 space 的内容下载走。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
 
 ## 11. 存储与运维
 

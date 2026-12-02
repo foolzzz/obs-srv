@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
@@ -41,6 +42,9 @@ type Deps struct {
 	Reload func() error
 	// Admins returns the current admin key registry (it changes on reload).
 	Admins func() *auth.Registry
+	// Space returns what a backup needs of the running space name; nil or
+	// ok=false means no such space.
+	Space func(name string) (SpaceData, bool)
 	// History records one commit per change; nil = NewHistory(Config.ConfigFile).
 	History *History
 	Metrics *metrics.Metrics
@@ -53,6 +57,8 @@ type handler struct {
 	log     *slog.Logger
 	now     func() time.Time
 	hist    *History
+	snapMu  sync.Mutex
+	snaps   map[string]int // running backups and archives per space
 	limiter *limiter
 	mux     *http.ServeMux
 }
@@ -69,6 +75,8 @@ func New(d Deps) http.Handler {
 	if h.hist == nil {
 		h.hist = NewHistory(d.Config.ConfigFile)
 	}
+	h.snaps = map[string]int{}
+	sweepSnapshots(h.log)
 	h.limiter = newLimiter(h.now)
 	h.mux = http.NewServeMux()
 	h.routes()
@@ -78,6 +86,7 @@ func New(d Deps) http.Handler {
 // reqInfo is filled in by the handlers for the access log and metrics.
 type reqInfo struct {
 	op, admin, result string
+	w                 http.ResponseWriter // for handlers that tune the connection (downloads)
 }
 
 type infoKey struct{}
@@ -99,6 +108,8 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
@@ -108,8 +119,8 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := h.now()
-	info := &reqInfo{op: "unknown", admin: "-", result: "ok"}
 	sw := &statusWriter{ResponseWriter: w}
+	info := &reqInfo{op: "unknown", admin: "-", result: "ok", w: sw}
 	r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
 	w.Header().Set("Cache-Control", "no-store")
 	if e := h.checkOrigin(r); e != nil {
@@ -163,6 +174,11 @@ func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces() })
 	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users() })
 	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys() })
+	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
+		return h.whoami(c)
+	})
+	h.route(http.MethodGet, api.PathAdminBackup, "backup", h.audited("space.backup", h.backup))
+	h.route(http.MethodGet, api.PathAdminArchive, "archive", h.audited("space.archive", h.archive))
 	h.route(http.MethodGet, api.PathAdminAudit, "audit", func(ctx context.Context, r *http.Request, _ call) (any, error) {
 		return h.audit(ctx, r)
 	})
@@ -257,6 +273,10 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 		resp, err := fn(r.Context(), r, call{admin: p.Key, source: ip})
 		if err != nil {
 			h.fail(w, r, err, 0)
+			return
+		}
+		if d, ok := resp.(*download); ok {
+			h.sendDownload(w, d, info, p.Key, r.URL.Query().Get("space"))
 			return
 		}
 		h.writeJSON(w, resp)

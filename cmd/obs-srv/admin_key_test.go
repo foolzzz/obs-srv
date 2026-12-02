@@ -212,3 +212,34 @@ func TestCheckConfig(t *testing.T) {
 		t.Error("check-config on a missing file succeeded")
 	}
 }
+
+// --config names the file to edit, so the command works on the host against a
+// mounted config directory without OBS_CONFIG pointing anywhere.
+func TestAdminKeyConfigFlag(t *testing.T) {
+	path := adminKeyEnv(t)
+	t.Setenv("OBS_CONFIG", filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	var out bytes.Buffer
+	if err := run("admin-key", nil, &out, "gen", "--name", "host"); err == nil {
+		t.Fatal("gen without OBS_CONFIG or --config found a config")
+	}
+	if err := run("admin-key", nil, &out, "gen", "--name", "host", "--config", path); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OBS_CONFIG", path)
+	if a := loadAdmins(t, path); len(a) != 1 || a[0].Name != "host" {
+		t.Fatalf("admins = %+v", a)
+	}
+	t.Setenv("OBS_CONFIG", filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err := run("admin-key", nil, &out, "revoke", "--name", "host", "--config", path); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OBS_CONFIG", path)
+	if a := loadAdmins(t, path); len(a) != 0 {
+		t.Fatalf("admins after revoke = %+v", a)
+	}
+	// A relative path works too.
+	t.Chdir(filepath.Dir(path))
+	if err := run("admin-key", nil, &out, "gen", "--name", "rel", "--config", "config.yaml"); err != nil {
+		t.Fatal(err)
+	}
+}

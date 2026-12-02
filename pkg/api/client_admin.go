@@ -2,8 +2,12 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 )
 
 func (c *AdminClient) c() *Client { return &Client{BaseURL: c.BaseURL, Token: c.Token, HTTP: c.HTTP} }
@@ -108,4 +112,55 @@ func (c *AdminClient) Audit(ctx context.Context, limit int) (AdminAuditResponse,
 	var out AdminAuditResponse
 	err := c.c().do(ctx, http.MethodGet, path, nil, &out)
 	return out, err
+}
+
+// Whoami calls PathAdminWhoami.
+func (c *AdminClient) Whoami(ctx context.Context) (AdminWhoamiResponse, error) {
+	var out AdminWhoamiResponse
+	err := c.c().do(ctx, http.MethodGet, PathAdminWhoami, nil, &out)
+	return out, err
+}
+
+// Backup streams the git bundle of a space (PathAdminBackup) to w and returns
+// the number of bytes written.
+func (c *AdminClient) Backup(ctx context.Context, space string, w io.Writer) (int64, error) {
+	return c.download(ctx, PathAdminBackup, space, w)
+}
+
+// Archive streams the tar.gz of a space (PathAdminArchive) to w.
+func (c *AdminClient) Archive(ctx context.Context, space string, w io.Writer) (int64, error) {
+	return c.download(ctx, PathAdminArchive, space, w)
+}
+
+// download is a GET whose body is a file. It has no overall timeout (a vault
+// can be large); ctx bounds it.
+func (c *AdminClient) download(ctx context.Context, path, space string, w io.Writer) (int64, error) {
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path+"?space="+url.QueryEscape(space), nil)
+	if err != nil {
+		return 0, fmt.Errorf("build request: %w", err)
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("GET %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return 0, decodeError(resp.StatusCode, raw)
+	}
+	n, err := io.Copy(w, resp.Body)
+	if err != nil {
+		return n, fmt.Errorf("download %s: %w", path, err)
+	}
+	if resp.ContentLength >= 0 && n != resp.ContentLength {
+		return n, fmt.Errorf("download %s: got %d bytes, expected %d", path, n, resp.ContentLength)
+	}
+	return n, nil
 }
