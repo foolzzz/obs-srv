@@ -89,7 +89,9 @@ func (s *Store) Init(ctx context.Context) error {
 	if err := os.MkdirAll(s.root, 0o755); err != nil {
 		return fmt.Errorf("create vault root: %w", err)
 	}
-	ok, err := s.git.IsRepo(ctx)
+	// A directory inside another repository (a space under a legacy vault) is
+	// not a repo of its own: git would put every write in the outer one.
+	ok, err := s.git.IsRoot(ctx)
 	if err != nil {
 		return err
 	}

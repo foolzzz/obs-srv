@@ -72,6 +72,7 @@ type Git interface {
 
 // Deps carries everything New needs.
 type Deps struct {
+	Space string // name of the space this service serves; stamped on search hits, grep matches and status
 	Index Index
 	Store Store
 	Git   Git // optional
@@ -164,6 +165,8 @@ func (s *Service) Status(ctx context.Context) (api.StatusResponse, error) {
 		ReadOnly: s.ReadOnly,
 		LastScan: snap.BuiltAt,
 		Caller:   c.Name,
+		Key:      c.Key,
+		Space:    s.Space,
 	}
 	if s.LastScan != nil {
 		if t := s.LastScan(); !t.IsZero() {

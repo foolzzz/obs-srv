@@ -44,6 +44,12 @@ func normalizeSearch(req api.SearchRequest) (api.SearchRequest, error) {
 	return req, nil
 }
 
+// SearchLimit is the effective result limit of a search request.
+func SearchLimit(n int) int { return clamp(n, defaultSearch, 1, maxSearch) }
+
+// GrepLimit is the effective match limit of a grep request.
+func GrepLimit(n int) int { return clamp(n, defaultGrep, 1, maxGrep) }
+
 // parseObsidianQuery parses an Obsidian-syntax query; syntax errors become
 // bad_request with the position.
 func parseObsidianQuery(query string) (*osearch.Query, error) {

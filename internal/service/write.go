@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/vault"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -88,7 +89,7 @@ func (s *Service) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyRes
 	if err != nil {
 		return api.ApplyResponse{}, err
 	}
-	resp, err := s.Store.Apply(ctx, c.Name, checked)
+	resp, err := s.Store.Apply(gitx.WithKey(ctx, c.Key), c.Name, checked)
 	if err != nil {
 		result := "error"
 		if api.IsCode(err, api.CodeConflict) {
