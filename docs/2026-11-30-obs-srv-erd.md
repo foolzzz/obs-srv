@@ -1,7 +1,7 @@
 # obs-srv：Markdown vault 服务 ERD
 
 - 日期：2026-11-30，2026-12-01 更新
-- 状态：服务、客户端、部署和对比验收已完成；鉴权（user、api-key、vault）开发中，设计见 [鉴权设计](2026-12-01-auth-vaults.md)；现有 vault 尚未切换
+- 状态：服务、客户端、部署和对比验收已完成；鉴权（user、api-key、vault）开发中，设计见 [鉴权设计](2026-12-01-auth-vaults.md)；现有 vault 尚未切换；运行时配置已改为 SQLite catalog，设计见 [运行时配置：SQLite catalog](2026-12-01-catalog.md)
 - 范围：把 Obsidian vault 的能力做成无 UI 的 HTTP 服务，agent CLI 和 Looper 通过它读写 vault
 
 ## 1. 背景
@@ -51,14 +51,14 @@ vault 是一个目录：Markdown 文件加 `[[wikilink]]`，用 git 记录历史
 |---|---|
 | 使用方 | 本机的 agent CLI 和 Looper |
 | 访问方式 | 读和写都必须走服务，agent 不直接碰 vault 目录 |
-| 数据位置 | 服务独占。本机 Docker 用命名卷，k8s 用 PVC。数据和 Obsidian 隔离 |
+| 数据位置 | 服务独占。本机 Docker 用命名卷，k8s 用 PVC，挂在 `/data`：catalog 和各 vault 目录都在里面。数据和 Obsidian 隔离 |
 | 人工修改 | 不支持 |
 | 外部改动 | 服务发现文件被别人改了，以 `external` 身份自动提交 |
 | 客户端 | agent CLI 用 `obs-cli` 命令加 skill；Looper 和其他 MCP 客户端用 MCP |
 | 写接口 | 整篇写入、精确替换、追加、改名、删除、批量提交 |
 | 调用方权限 | 不区分交互式和无人值守。key 绑定了某个 vault 就能读写它，没绑定就看不到 |
 | 鉴权模型 | user、api-key、vault。vault 事先创建，带一段说明；写入时由 agent 对照说明选择 vault |
-| 配置 | 配置文件是唯一来源，热生效；可用 `obs-cli admin` 经只监听本机的管理接口修改 |
+| 配置 | 运行时配置（vault、space、user、key、admin 凭证、审计）在 SQLite catalog 里，是唯一来源；用 `obs-cli admin` 经只监听本机的管理接口修改，一次操作一个事务，space 的改动立即生效。进程参数用环境变量。旧配置文件只在第一次启动时作为种子导入一次，见 [运行时配置：SQLite catalog](2026-12-01-catalog.md) |
 | 对标 | Obsidian 的能力和数据语义；用 agent 的真实工作流验收 |
 | 分区规则 | 服务对所有调用方执行同一套规则 |
 | 强制手段 | 指令、CLI 权限配置、`external` 提交的事后检查。不做操作系统级隔离 |
@@ -80,12 +80,13 @@ Looper / 其他 MCP 客户端 ───MCP────────┤
 │                     ▲ 定时扫描文件变化                                       │
 └─────────────────────┼────────────────────────────────────────────────────────┘
                       ▼
-              每个 vault 一个目录（Markdown + .git），服务独占
+       每个 vault 一个目录（Markdown + .git）     catalog（SQLite）
+                  服务独占，都在数据目录 /data 里
 ```
 
 - REST 是唯一的真实接口。MCP 和 `obs-cli` 都是它的薄封装，只做参数转换。
 - REST 采用 RPC 风格：每个操作一个路径（`/v1/search`、`/v1/read`、`/v1/apply` 等），请求和响应都是 JSON，统一用 POST（`/v1/status` 用 GET）。这样中文路径不用做 URL 编码，三种客户端共用 `pkg/api` 里的同一套类型。
-- 所有状态都能从 vault 目录重建。服务没有数据库。
+- 状态有两部分：各 vault 目录（笔记和 git 历史；索引都能从它们重建），和 catalog（数据目录里的一个 SQLite 文件，存 vault、space、user、API key、admin 凭证和审计，不能重建，要单独备份）。笔记本身不进数据库，没有笔记数据库，搜索也不用索引库。
 - 一个实例管理多个 vault。每个 vault 互相独立，有自己的目录、git 仓库和索引，互不可见。
 
 ## 5. 数据与索引
@@ -189,14 +190,16 @@ Markdown 解析用 goldmark 加 wikilink 扩展。已实测：它能跳过代码
 - 三个概念：vault 是事先创建的独立笔记库，带一段“放什么”的说明；user 是人或系统，记为 git 作者；api-key 属于一个 user，绑定若干 vault。
 - key 绑定了的 vault 可读可写，没绑定的完全不可见。
 - 请求带 `Authorization: Bearer <key>`，用请求头 `Obs-Vault` 指明 vault。key 只绑定一个 vault 时可以省略。绑定多个时：搜索和 grep 覆盖全部并在结果里标明 vault；其他操作（包括写入）必须指明，否则拒绝并列出可选的 vault。
-- `whoami` 返回当前 key 绑定的 vault 和说明，agent 据此决定写到哪里。
-- 配置文件里只存 key 的 SHA-256。配置热生效；也可以用 `obs-cli admin` 通过管理接口修改。管理接口只监听回环地址，用独立的管理凭证：admin 账号（新部署创建 `admin`，随机初始密码写在配置文件旁边的 `initial-admin-password`，第一次登录强制改密，改完文件删除）或 admin key（自动化用）。
-- 主端口默认不限制 `Host` 和 `Origin`（服务会部署在任意域名之后）：每个数据接口都要 API key，不带 key 的接口（`/healthz`、`/readyz`）不泄露内容。`allowed_hosts` / `allowed_origins` 是可选加固，配置了就严格校验（`Host` 不在列表里、或带了不在列表里的 `Origin` 都返回 403），用于防止浏览器里的恶意网页通过 DNS 重绑定访问本机端口。
+- `whoami` 和 MCP 连接说明返回当前 key 绑定的每个 vault 的说明，以及它的 space（前缀、说明、规则），agent 据此决定写到哪里。
+- catalog 里只存 key 的 SHA-256（admin key 同样存 SHA-256，admin 账号存 bcrypt）。用 `obs-cli admin` 通过管理接口修改：一次操作一个事务，改动和审计行同时生效；本机命令（`obs-srv admin-key` 等）的改动，服务在约 1 秒内看到。管理接口只监听回环地址，用独立的管理凭证：admin 账号或 admin key（自动化用）。没有默认密码：首次启动时，如果管理接口开着、catalog 里没有 admin key 和 admin 账号、并且从没创建过，服务创建账号 `admin`，随机初始密码写到 `<数据目录>/initial-admin-password`（0600，日志只打路径），第一次登录强制改密，改完文件删除；之后即使吊销了所有凭证也不会再创建。成功的改动、登录、改密、备份、导入都写审计；失败的尝试只进日志和指标。
+- 主端口默认不限制 `Host` 和 `Origin`（服务会部署在任意域名之后）：每个数据接口都要 API key，不带 key 的接口（`/healthz`、`/readyz`）不泄露内容。环境变量 `OBS_ALLOWED_HOSTS` / `OBS_ALLOWED_ORIGINS`（逗号分隔，原 YAML 的 `allowed_hosts`、`allowed_origins`）是可选加固，设置了就严格校验（`Host` 不在列表里、或带了不在列表里的 `Origin` 都返回 403），用于防止浏览器里的恶意网页通过 DNS 重绑定访问本机端口。
 - 同一来源连续 10 次鉴权失败后，该来源的失败请求限流 1 分钟（返回 429）；带有效 key 的请求始终放行，因此网页无法靠刷失败请求锁死共用 127.0.0.1 的其他本地客户端。
 
 ### 9.2 分区规则
 
-分区规则在 vault 内部生效，对所有 key 相同。区的定义写在服务的配置文件里，每个区一条：路径前缀、是否进 git、写入策略、是否默认参与搜索、是否标记为不可信。默认配置对应现有的 vault 规范：
+分区规则在 vault 内部生效，对所有 key 相同。space（本文也叫“区”）的定义存在 catalog 里，每个 vault 一组，每个区一条：路径前缀、是否进 git、写入策略（allow、flag、registered、deny）、是否默认参与搜索、是否标记为不可信，以及说明。用 `obs-cli admin space list|add|update|remove --vault V` 管理，改动立即生效，只重建所在 vault 的索引；删除 space 不删笔记，它们归入剩下的区。
+
+新建的 vault 没有 space：整个 vault 是一个区（可写、进 git、默认参与搜索、可信）。下表是旧版内置的四个分区，现在只是示例：种子里没有 `spaces:` 时，每个 vault 会得到这四个区（写法见 `deploy/config.example.yaml`）。
 
 | 区 | 读 | 写 | 搜索 |
 |---|---|---|---|
@@ -241,7 +244,7 @@ obs-cli apply changes.json -m "新增笔记并更新索引"
 - 首次使用运行 `obs-cli login`：输入服务地址和 API key（输入不回显），用 `whoami` 验证通过后保存。key 单独存成只有自己能读的文件，不出现在命令行参数和 shell 历史里。脚本用 `--api-key-stdin`。
 - 没有配置 API key 时：在终端里运行会询问是否现在配置；agent 或脚本运行（没有终端）时不提问，直接报错并提示运行 `obs-cli login`。
 - 服务地址和 API key 也可以从环境变量（`OBS_URL`、`OBS_API_KEY`）或配置文件（`api_key_file` 等）读取。旧名字 `OBS_TOKEN`、`token_file` 仍然有效。配置文件支持多个实例，用 `--profile <名字>` 切换；用 `--vault`（或 `OBS_VAULT`）指明 vault。
-- `obs-cli whoami` 查看当前 key 能用的 vault；`obs-cli admin ...` 管理 vault、user 和 key（先 `obs-cli admin login`，或用 `OBS_ADMIN_KEY`）；`obs-cli admin passwd` 改密，忘记密码用 `obs-srv admin-password reset`。
+- `obs-cli whoami` 查看当前 key 能用的 vault；`obs-cli admin ...` 管理 vault、space、user 和 key，并取备份和审计（`catalog-backup`、`audit`；先 `obs-cli admin login`，或用 `OBS_ADMIN_KEY`）；`obs-cli admin passwd` 改密，忘记密码用 `obs-srv admin-password reset`。
 
 ### 10.2 skill
 
@@ -261,13 +264,26 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 
 一个镜像，里面有 obs-srv、obs-cli 和 git。以非 root 用户运行。
 
-配置项（环境变量）：
+数据目录 `OBS_DATA_DIR`（容器里是 `/data`）里有两样东西：运行时配置 catalog，和各 vault 的目录。
+
+```
+/data/obs-srv.db                 catalog（0600），旁边是 SQLite 的 -wal、-shm，以及打开时用的 .lock
+/data/initial-admin-password     初始 admin 密码（0600，只在改密码之前存在）
+/data/vaults/<vault>/            每个 vault 一个目录，各自是一个 git 仓库
+```
+
+- catalog 是 SQLite 文件，存 vault 及其 space、user、API key（只存 SHA-256）、admin key（SHA-256）、admin 账号（bcrypt）和审计日志。没有配置文件，没有配置的 git 历史，不再热加载文件，也没有 SIGHUP。
+- 一次管理操作是一个事务，和它的审计行一起提交。会失败的步骤（建 vault 目录、`git init`、建索引）先在提交前准备好，提交之后新状态才生效；失败时什么都不变。本机命令（另一个进程）的改动，服务在约 1 秒内看到（轮询 `PRAGMA data_version`）。space 的改动立即生效，只重建所在 vault 的索引，其他 vault 不动。
+- vault 的目录默认是 `<数据目录>/vaults/<名字>`；不能是数据目录，也不能包含数据目录；vault 目录之间不能嵌套。数据目录要在本地文件系统上（WAL），不能是 NFS。
+- 数据目录不再是单个 vault：没有 `vaults:` 的旧布局（vault 在卷根上）和 `/vault` 路径都取消了。
+
+进程参数（环境变量，改了要重启）：
 
 | 变量 | 含义 | 默认值 |
 |---|---|---|
-| `OBS_DATA_DIR` | 数据目录。vault 的目录默认是 `<数据目录>/<名字>`；没有 `vaults` 时数据目录本身就是唯一的 vault `default`。旧名字 `OBS_VAULT_DIR` 仍然有效 | `/vault` |
+| `OBS_DATA_DIR` | 数据目录：catalog 和各 vault 的目录。旧名字 `OBS_VAULT_DIR` 仍然有效 | `/data` |
 | `OBS_LISTEN` | 监听地址 | `0.0.0.0:8080` |
-| `OBS_CONFIG` | 配置文件路径（vault、user、key、区的定义、可选的允许 Host） | `/etc/obs-srv/config.yaml` |
+| `OBS_SEED` | 种子 YAML 的路径（见下）。未设置时看 `OBS_CONFIG`，再缺省为 `/etc/obs-srv/config.yaml` | `/etc/obs-srv/config.yaml` |
 | `OBS_READONLY` | 只读模式：只建索引和提供读接口，不提交外部改动，写接口返回 403 | `false` |
 | `OBS_SCAN_INTERVAL` | 扫描间隔 | `2s` |
 | `OBS_EXTERNAL_QUIET` | 外部改动静止多久后提交 | `60s` |
@@ -275,6 +291,22 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 | `OBS_IMPORT_MAX_BYTES` / `OBS_IMPORT_MAX_FILES` | 一次管理接口导入最多解压的字节数和条目数 | 2 GiB / 200000 |
 | `OBS_ADMIN_LISTEN` | 管理接口的监听地址，默认只允许回环地址，`off` 关闭。二进制默认关闭；compose 设为容器内的 `0.0.0.0:6066`（只发布到宿主机的 `127.0.0.1`），k8s 设为 `127.0.0.1:6066` | `off` |
 | `OBS_ADMIN_ALLOW_PUBLISHED` | 设为 `true` 才允许 `OBS_ADMIN_LISTEN` 是非回环地址（容器里端口要发布到宿主机回环时用），启动时打一条警告。风险：把端口发布到所有网卡会把管理接口暴露给网络，只剩管理凭证和失败限流在保护它 | `false` |
+| `OBS_ALLOWED_HOSTS` / `OBS_ALLOWED_ORIGINS` | 可选加固，逗号分隔（原 YAML 的 `allowed_hosts`、`allowed_origins`） | 空，不限制 |
+| `OBS_MAX_READ_BYTES` | 单次读取上限（原 `max_read_bytes`） | 262144 |
+| `OBS_EXTERNAL_AUTHOR` | 外部改动提交的作者（原 `external_author`） | `external` |
+| `OBS_TZ` | 时区（原 `timezone`） | 进程本地时区 |
+
+种子：一个 YAML 文件（格式同旧配置：`vaults` 及各自的 `spaces`、顶层 `spaces`、`users`（key 绑定写在 `vaults:` 下）、`callers`、`admins`、`admin_accounts`），只在 catalog 为空的第一次启动时，在一个事务里导入一次（由服务导入，或由先运行的本机 `obs-srv` 命令导入）。之后不再读取；文件变了服务只打一条提示日志。
+
+- 未知的键和旧名字（`zones:`、`spaces:` 下的 vault 列表、`spaces:` 下的 key 绑定）都拒绝；种子有任何错误，服务拒绝启动，不会以空 catalog 启动。`obs-srv seed check FILE` 用同样的规则校验（针对 `OBS_DATA_DIR`），不写任何东西（取代 `check-config`）。
+- 进程参数（`allowed_hosts`、`allowed_origins`、`max_read_bytes`、`external_author`、`timezone`）不导入：种子里设置了而环境变量没有时，每项打一条警告日志，`seed check` 也会列出。
+- 没有 `vaults:`：创建一个 vault `default`，目录是 `<数据目录>/vaults/default`。`callers` 变成普通 user，带一个同名 key，绑定 `default`。
+- vault 没写自己的 `spaces` 时用顶层 `spaces:`；种子里完全没有 `spaces:` 键时，每个 vault 得到旧版内置的四个分区（codex-mem、mine 带 `allow_mine` 开关、inbox 不可信不进 git 默认不搜、generated 只能写登记的目录）；显式写 `spaces: []` 表示没有。
+- 种子文件在旧配置目录的 git 仓库里时，把仓库的历史（原来的管理审计）导入为审计行。
+
+之后用 `obs-cli admin vault add` 新建的 vault 没有 space。
+
+本机命令在容器或 pod 里以服务的用户运行：`obs-srv admin-key gen|revoke`、`obs-srv admin-password reset`（账号不存在就创建）、`obs-srv seed check FILE`。前三个可带 `--data-dir DIR`；`--config` 取消了。运行用户不是 catalog 文件的属主时拒绝执行，root 也不能在不属于自己的目录里新建 catalog。运行中的服务在几秒内应用它们的改动。
 
 启动时的行为：
 
@@ -286,10 +318,10 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 
 数据隔离：obs-srv 独占自己的数据，不和 Obsidian 或其他程序共享目录。
 
-- 仓库和发布包（`deploy/`）里的 `deploy/compose/docker-compose.yaml` 不含 build，拉取 `ghcr.io/foolzzz/obs-srv:$OBS_VERSION`（`OBS_IMAGE` 可整体覆盖），把 Docker 命名卷挂到 `/vault`，配置目录以可写方式挂到 `/etc/obs-srv`，API 端口和管理端口都只映射到宿主机的 `127.0.0.1`。从源码本地构建用 `make compose-up`（叠加 `docker-compose.build.yaml`）。
-- 运维不依赖 make，只用发布的二进制和镜像：第一次使用用 `obs-cli admin import --vault V DIR` 从现有 vault 导入（含 git 历史和隐藏目录）；`obs-cli admin backup`（git bundle，全部历史）、`obs-cli admin archive`（tar.gz，含不进 git 的区）和 `obs-cli admin vault list`（状态）负责备份和查看，都是在持有 vault 写锁时取快照。细节见 `docs/deploy.md`。make 只留给开发者（构建、测试、打包、本地构建镜像）。
+- 仓库和发布包（`deploy/`）里的 `deploy/compose/docker-compose.yaml` 不含 build，拉取 `ghcr.io/foolzzz/obs-srv:$OBS_VERSION`（`OBS_IMAGE` 可整体覆盖），把 Docker 命名卷 `obs-srv-data`（项目名 `obssrv`，所以实际卷名是 `obssrv_obs-srv-data`）挂到 `/data`；一次性的 `data-init` 容器把 `/data` 改成 uid 10001 属主、权限 700；可选的种子目录 `${OBS_SEED_DIR:-./seed}`（`deploy/compose/seed`，不进 git）以只读方式挂到 `/etc/obs-srv`，其中的 `config.yaml` 是种子（`OBS_SEED`）。没有种子时服务以零个 vault 启动，并创建初始 admin 账号；用户再 `obs-cli admin login`、建 vault、user 和 key。API 端口和管理端口都只映射到宿主机的 `127.0.0.1`。从源码本地构建用 `make compose-up`（叠加 `docker-compose.build.yaml`）。
+- 运维不依赖 make，只用发布的二进制和镜像：第一次使用用 `obs-cli admin import --vault V DIR` 从现有 vault 导入（含 git 历史和隐藏目录）；`obs-cli admin backup`（git bundle，全部历史）、`obs-cli admin archive`（tar.gz，含不进 git 的区）和 `obs-cli admin vault list`（状态）负责 vault 的备份和查看，都是在持有 vault 写锁时取快照；`obs-cli admin catalog-backup -o FILE` 取 catalog 的一致副本（SQLite `VACUUM INTO`，含 key 和密码的哈希，写审计 `catalog.backup`）。vault 和 catalog 都要备份。细节见 `docs/deploy.md`。make 只留给开发者（构建、测试、打包、本地构建镜像）。
 - 选择命名卷的原因（实测）：Linux 文件系统上单写者写入 P99 约 20ms；经 macOS Docker Desktop 挂载宿主机目录（virtiofs）时 P99 约 1.7s。
-- 仍可改为挂载宿主机目录（compose 文件里有注释掉的写法），代价是慢，且目录可能被其他程序改动（改动会被当作外部改动提交）。
+- 仍可改为挂载宿主机目录（compose 文件里有注释掉的写法，`:/data`），代价是慢，目录要在本地文件系统上，且目录可能被其他程序改动（改动会被当作外部改动提交）。
 
 git 对“目录属主可疑”的检查由每条 git 命令带 `-c safe.directory=*` 处理，不依赖镜像配置。
 
@@ -297,16 +329,22 @@ git 对“目录属主可疑”的检查由每条 git 命令带 `-c safe.directo
 
 用 kustomize 组织：
 
-- 基础层：StatefulSet（1 个副本）、PVC、ClusterIP Service、存配置的 Secret、存活和就绪探针、资源请求（初始值 100m CPU、128Mi 内存，按实测调整）。
+- 基础层：StatefulSet（1 个副本）、PVC、ClusterIP Service、存种子的 Secret（可选挂载，只在第一次启动导入）、存活和就绪探针、资源请求（初始值 100m CPU、128Mi 内存，按实测调整）。
 - 可选的叠加层：Ingress，TLS 在 Ingress 上终结。
 
 默认只在集群内访问。要不要对外，由部署时选哪一层决定。
 
-vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每个 vault 一个子目录。导入、备份和在真实集群上的端到端验证见 `docs/deploy.md`。CI 每个 PR 都在 kind 集群上跑一遍端到端测试：部署、读写、重启后数据和历史仍在、导入、备份、集群内访问。
+PVC 由 StatefulSet 的 claim 模板 `data` 创建（claim 名 `data-obs-srv-0`），挂到容器的 `/data`：catalog 是 `/data/obs-srv.db`，每个 vault 一个子目录 `/data/vaults/<名字>`。Secret `obs-srv-config`（来自 `deploy/k8s/base/config.yaml`）只读挂到 `/etc/obs-srv` 作为种子（`OBS_SEED`，`optional: true`），复制种子的 init container 取消了；基础种子有一个 vault `default`，`spaces: []`，没有 key。PVC 要用块存储，不能是 NFS。恢复 catalog 时用 `deploy/k8s/tools/recovery-pod.yaml`（挂载 `data-obs-srv-0`）。导入、备份和在真实集群上的端到端验证见 `docs/deploy.md`。CI 每个 PR 都在 kind 集群上跑一遍端到端测试：部署、读写、重启后数据和历史仍在、导入、备份、集群内访问。
 
-管理接口不进 Service：本机 Docker 把容器的 6066 端口发布到宿主机的 `127.0.0.1:6066`，在 k8s 里用 `kubectl port-forward pod/obs-srv-0 6066`，然后在本机直接运行 `obs-cli admin ...`（先 `obs-cli admin login`）。备份用 `obs-cli admin backup|archive --vault V`，由服务在持有该 vault 写锁时生成快照。
+管理接口不进 Service：本机 Docker 把容器的 6066 端口发布到宿主机的 `127.0.0.1:6066`，在 k8s 里用 `kubectl port-forward pod/obs-srv-0 6066`，然后在本机直接运行 `obs-cli admin ...`（先 `obs-cli admin login`）。备份用 `obs-cli admin backup|archive --vault V`，由服务在持有该 vault 写锁时生成快照；catalog 用 `obs-cli admin catalog-backup`。初始 admin 密码用 `kubectl exec obs-srv-0 -- cat /data/initial-admin-password` 读取。
 
-### 11.3 发布
+### 11.3 升级和 catalog 恢复
+
+从旧版本（配置在文件里、vault 在卷根）升级不在原地进行：起一套新的部署（新卷、`/data` 布局），用旧配置文件作种子（保留 user、key、admin key 和原来的四个分区），再对每个旧 vault 执行 `obs-cli admin import --vault NAME --force DIR`（DIR 是备份包解开的目录或旧目录），验证后切换客户端，旧部署保留到确认无误。没有 `vaults:` 的旧配置（vault 在卷根）变成 `/data/vaults/default`，同样用 import 导入。
+
+catalog 的恢复：停服务，把 `catalog-backup` 的文件放到 `<数据目录>/obs-srv.db`（权限 0600，属主是服务用户），删除 `obs-srv.db-wal` 和 `obs-srv.db-shm`，再启动。步骤见 `docs/deploy.md`。
+
+### 11.4 发布
 
 在 main 上推一个 `vX.Y.Z` 的 tag，GitHub Actions 依次执行：测试、编译打包、冒烟测试、发布。手动触发时只编译和测试，不发布。
 
@@ -327,14 +365,15 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 - `obs_srv_requests_total{op,user,vault,code}`、`obs_srv_request_duration_seconds{op}`：跨 vault 搜索的 `vault` 记为 `*`
 - `obs_srv_denied_total{user,space,op,reason}`：被分区规则或路径校验拒绝的请求
 - `obs_srv_write_total{user,op,result}`：result 取 ok、conflict、error
-- `obs_auth_failures_total{reason}`、`obs_config_reload_total{result}`、`obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total`：鉴权、配置热加载和管理接口
+- `obs_auth_failures_total{reason}`、`obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total`：鉴权和管理接口
+- `obs_catalog_changes_total{op,result}`：catalog 的改动，result 取 ok、invalid、not_found、conflict、apply_error、error；`obs_catalog_refresh_total{result}`：服务读到其他进程（本机命令）的改动的次数。`obs_config_reload_total` 已取消
 - `obs_srv_external_commits_total`：外部改动的提交次数
 - `obs_srv_index_notes{vault}`、`obs_srv_index_unresolved_links{vault,space}`
 - `obs_srv_index_lag_seconds`：距离上一次扫描完成的时间
 - `obs_srv_index_rebuild_seconds`
 - `obs_srv_git_errors_total{op}`
 
-日志：JSON 格式，每个请求一条，含请求 id、user、key 名、vault、操作、路径、耗时、结果。不记录笔记正文、key 和它的哈希。
+日志：JSON 格式，每个请求一条，含请求 id、user、key 名、vault、操作、路径、耗时、结果。不记录笔记正文、key 和它的哈希。管理操作的审计在 catalog 的审计表里（`obs-cli admin audit`），审计和日志里都没有 key、哈希和密码。
 
 健康检查：`/healthz` 表示进程存活；`/readyz` 表示所有 vault 的索引都已建完，并且最近一次扫描在 30 秒内。`/readyz` 对外只返回是否就绪，哪个 vault 没就绪只写进日志。
 
@@ -348,7 +387,7 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 | 权威区的断链数比前一天增加 | P3 |
 | 同一 user 10 分钟内被拒绝超过 20 次 | P3 |
 | 管理接口出现鉴权失败 | P2 |
-| 配置热加载失败 | P2 |
+| `obs_catalog_refresh_total{result="error"}` 持续增长超过 1 分钟（取代“配置热加载失败”） | P2 |
 
 ## 13. 和 Obsidian 的效果对比
 
@@ -401,7 +440,8 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 - obs-cli 和 skill，`obs-cli login` 首次配置引导。
 - Docker 镜像、`docker-compose.yaml`（命名卷）、k8s 清单，导入、导出、备份命令；k8s 在 kind 集群上的端到端验证进了 CI。
 - 发布流程：GitHub release（Linux、macOS）和 ghcr.io 镜像；MIT 许可证。
-- 鉴权：user、api-key、vault，配置热生效，管理接口。
+- 鉴权：user、api-key、vault，管理接口。
+- 运行时配置：SQLite catalog（每个操作一个事务加审计）、space 管理、种子导入、catalog 备份，设计见 [运行时配置：SQLite catalog](2026-12-01-catalog.md)。
 - 示例 vault、测试、对比工具、压测工具、工作流回放工具。
 - Looper 的 obs-srv 后端（在 Looper 仓库）。
 
@@ -418,10 +458,11 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 | Obsidian 的很多规则没有官方文档 | 少数结果可能和 Obsidian 不一致 | 用实测确定规则并写成测试；对比工具覆盖全部类别 |
 | Obsidian 升级后解析行为变化 | 对比基线失效 | 对比脚本留在仓库里，升级后重跑 |
 | agent 有 shell 权限，可以绕过服务 | 绕过的写入不受分区规则约束；绕过的读取拿不到“不可信”标注 | 写入会变成 `external` 提交，事后能发现；读取无法发现，接受这个限制 |
-| 数据只存在一个卷或一个 PVC 里，不同步到远端 | 存储损坏会丢失全部内容和历史 | `obs-cli admin backup`（git bundle）和 `obs-cli admin archive`（打包），备份文件要拷到别的机器；定期执行需要单独安排 |
+| 数据只存在一个卷或一个 PVC 里，不同步到远端 | 存储损坏会丢失全部内容和历史 | `obs-cli admin backup`（git bundle）和 `obs-cli admin archive`（打包）备份 vault，`obs-cli admin catalog-backup` 备份 catalog（含哈希，按机密保管），两者都要，文件要拷到别的机器；定期执行需要单独安排 |
+| catalog 损坏或放在网络文件系统上 | 服务无法启动，或 WAL 不可靠 | 数据目录要在本地文件系统（k8s 用块存储 PVC）；用 `catalog-backup` 恢复，种子只适用于空 catalog |
 | 服务挂掉 | 所有 agent 都无法读写 vault | 容器自动重启；冷启动 < 5 秒；紧急情况下可以直接读文件 |
 | key 泄露 | 未授权读写它绑定的 vault | 只存哈希；每个客户端独立的 key，可单独吊销并在几秒内生效；key 只能访问绑定的 vault；本机只映射到回环地址 |
-| 初始密码文件在第一次改密前可读 | 能读配置目录的本机程序（包括 agent）能登录并给自己签发 key | 随机密码，不是公开默认值；第一次登录强制改密后文件删除；只在全新配置上创建；不进历史和日志；改密、重置都留审计记录 |
+| 初始密码文件在第一次改密前可读 | 能读数据目录的本机程序（包括 agent）能登录并给自己签发 key | 随机密码，不是公开默认值；第一次登录强制改密后文件删除；只创建一次（之后吊销全部凭证也不再创建）；不进日志；改密、重置都留审计记录 |
 | 失败登录触发限流 | 本机程序或网页可以把登录封 5 分钟 | admin key、已有 session 和本机 `admin-password reset` 不受影响 |
 | admin key 泄露 | 攻击者能访问回环端口时，可以给自己签发任意 key | 管理接口只监听回环地址；admin key 只能在本机生成并强制过期；管理操作全部审计 |
 | agent 把内容写错 vault | 知识放错地方，或被不该看到的 agent 看到 | 写入必须明确指定 vault；每个 vault 有说明；key 只绑定必要的 vault |

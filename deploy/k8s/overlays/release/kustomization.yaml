@@ -1,7 +1,8 @@
 # Run the published release image instead of a locally loaded obs-srv:latest.
 # Set newTag to the release you installed (the `latest` tag follows the newest
 # release that is not a prerelease; pin a version such as v0.1.0 for anything
-# you keep). Edit deploy/k8s/base/config.yaml first, then:
+# you keep). deploy/k8s/base/config.yaml is the seed of the catalog (one vault by
+# default; edit it first if you carry over keys), then:
 #   kubectl apply -k deploy/k8s/overlays/release
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization

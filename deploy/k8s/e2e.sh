@@ -7,13 +7,16 @@
 #   docker build -f deploy/docker/Dockerfile -t obs-srv:e2e .
 #   kind load docker-image obs-srv:e2e --name <cluster>
 #
-# It deploys the base into a fresh namespace through a temporary overlay with
-# a freshly generated token, then checks: Ready, write/read/search through the
-# API, a git commit in the pod, persistence across a pod restart, the admin
-# interface through a port-forward and a local obs-cli (first admin key made in
-# the pod, admin login, import into a vault, backup bundle and archive, key add
-# and revoke taking effect, the config surviving a pod restart), and in-cluster
-# access by any Service name. Only released binaries are involved: no make target.
+# It deploys the base into a fresh namespace through a temporary overlay whose
+# seed (an earlier version's config: one caller with a freshly generated token)
+# is imported into the empty catalog, then checks: Ready, the catalog and the
+# initial admin password on the volume, write/read/search through the API, a
+# git commit in the pod, persistence across a pod restart, the admin interface
+# through a port-forward and a local obs-cli (first admin key made in the pod,
+# admin login, import into a vault, backup bundle and archive, key add and
+# revoke taking effect, spaces, the catalog backup, the catalog and its audit
+# surviving a pod restart), and in-cluster access by any Service name. Only
+# released binaries are involved: no make target.
 # The namespace is deleted on exit. Nothing under deploy/k8s is modified.
 #
 # Variables: IMAGE, NS (default obs-e2e), PORT (local port-forward port,
@@ -60,7 +63,7 @@ git_log_has() {
 	local subject=$1 label=$2 out rc attempt
 	for attempt in 1 2 3 4 5; do
 		set +e
-		out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /vault/default log --oneline 2>"$work/exec.err")
+		out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /data/vaults/default log --oneline 2>"$work/exec.err")
 		rc=$?
 		set -e
 		if [ "$rc" -eq 0 ]; then
@@ -76,7 +79,7 @@ git_log_has() {
 
 diag_git() {
 	echo "--- git state in the pod" >&2
-	kubectl -n "$NS" exec obs-srv-0 -- sh -c 'id; git -C /vault/default log --oneline; echo "log rc=$?"; git -C /vault/default rev-parse --show-toplevel HEAD; git -C /vault/default reflog -5; git -C /vault/default status --porcelain | head; ls -ln /vault /vault/default/.git | head -40' >&2 2>&1 || true
+	kubectl -n "$NS" exec obs-srv-0 -- sh -c 'id; git -C /data/vaults/default log --oneline; echo "log rc=$?"; git -C /data/vaults/default rev-parse --show-toplevel HEAD; git -C /data/vaults/default reflog -5; git -C /data/vaults/default status --porcelain | head; ls -ln /data /data/vaults /data/vaults/default/.git | head -40' >&2 2>&1 || true
 	kubectl -n "$NS" logs obs-srv-0 --tail=60 >&2 2>&1 || true
 }
 
@@ -130,7 +133,7 @@ kubectl create namespace "$NS"
 kubectl -n "$NS" apply -k "$overlay"
 kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s
 kubectl -n "$NS" wait --for=condition=Ready pod/obs-srv-0 --timeout=60s
-phase=$(kubectl -n "$NS" get pvc vault-obs-srv-0 -o jsonpath='{.status.phase}')
+phase=$(kubectl -n "$NS" get pvc data-obs-srv-0 -o jsonpath='{.status.phase}')
 [ "$phase" = Bound ] || fail "PVC phase is $phase"
 
 # --- 2. API through port-forward ----------------------------------------
@@ -150,7 +153,14 @@ printf 'k8s e2e marker zebra-quartz-42\n' | "$cli" write codex-mem/e2e-note.md -
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "read-back did not return the note"
 "$cli" search zebra-quartz-42 | grep -q 'codex-mem/e2e-note.md' || fail "search did not find the note"
 git_log_has "e2e write" "no commit for the write in the pod"
-kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the config was not seeded onto the volume"
+kubectl -n "$NS" exec obs-srv-0 -- test -f /data/obs-srv.db || fail "no catalog on the volume"
+mode=$(kubectl -n "$NS" exec obs-srv-0 -- stat -c %a /data/obs-srv.db)
+[ "$mode" = 600 ] || fail "the catalog has mode $mode, want 600"
+# The seed had no admin credential and the admin listener is on: an initial
+# account admin, its random password in a private file on the volume.
+mode=$(kubectl -n "$NS" exec obs-srv-0 -- stat -c %a /data/initial-admin-password)
+[ "$mode" = 600 ] || fail "the initial admin password file has mode $mode, want 600"
+kubectl -n "$NS" logs obs-srv-0 | grep -q 'catalog seeded' || fail "the server log does not report the seed import"
 
 # --- 3. persistence ------------------------------------------------------
 log "3. persistence across pod restart"
@@ -210,9 +220,9 @@ admin_forward() {
 out=$(kubectl -n "$NS" exec obs-srv-0 -- obs-srv admin-key gen --name e2e-admin --expires 30d)
 adminkey=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
 [ -n "$adminkey" ] || fail "no admin key printed"
-# The server notices the new admin key at its next config poll (every 5s). Wait
+# The server notices the local command's change within about a second. Wait
 # it out: failed attempts count toward the admin rate limit.
-sleep 7
+sleep 3
 admin_forward
 # login verifies the key with the admin whoami call, then saves it (0600).
 printf '%s\n' "$adminkey" | adm login --url "$OBS_ADMIN_URL" --api-key-stdin >/dev/null || fail "admin login failed"
@@ -236,9 +246,9 @@ grep -q 'force' "$work/refuse.log" || fail "the refusal does not mention --force
 git_log_has "e2e write" "a refused import changed the vault"
 adm import --vault default --force "$src" >"$work/import.log" || { cat "$work/import.log" >&2; fail "admin import failed"; }
 grep -q 'kept on the server' "$work/import.log" || fail "the import did not report where the replaced content is"
-kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail ".git did not arrive"
-kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the import removed the config directory"
-kept=$(kubectl -n "$NS" exec obs-srv-0 -- sh -c 'ls -d /vault/.default.replaced-*' | head -n 1)
+kubectl -n "$NS" exec obs-srv-0 -- test -d /data/vaults/default/.git || fail ".git did not arrive"
+kubectl -n "$NS" exec obs-srv-0 -- test -f /data/obs-srv.db || fail "the import removed the catalog"
+kept=$(kubectl -n "$NS" exec obs-srv-0 -- sh -c 'ls -d /data/vaults/.default.replaced-*' | head -n 1)
 [ -n "$kept" ] || fail "the replaced content was not kept next to the vault"
 kubectl -n "$NS" exec obs-srv-0 -- test -f "$kept/codex-mem/e2e-note.md" || fail "the kept directory lacks the old note"
 git_log_has "e2e imported tree" "imported commit not in pod history"
@@ -323,8 +333,17 @@ audit=$(adm audit)
 grep -q 'key.revoke' <<<"$audit" || fail "audit lacks the revoke"
 grep -q 'vault.backup' <<<"$audit" || fail "audit lacks the backup"
 grep -q 'vault.archive' <<<"$audit" || fail "audit lacks the archive"
+grep -q 'vault.import' <<<"$audit" || fail "audit lacks the import"
+grep -q 'seed' <<<"$audit" || fail "audit lacks the seed import"
+# Spaces of a vault change at once.
+adm space add --vault default imports --prefix imports/ --untrusted --git=false --search-default=false >/dev/null
+spaces=$(adm space list --vault default)
+grep -q 'imports/' <<<"$spaces" && grep -q 'untrusted' <<<"$spaces" || fail "space list lacks the new space"
+# The catalog backup is a SQLite file.
+adm catalog-backup -o "$work/catalog.db" >/dev/null || fail "catalog backup failed"
+[ "$(head -c 15 "$work/catalog.db")" = "SQLite format 3" ] || fail "the catalog backup is not a SQLite file"
 adm key add --user e2e-bot --name k2 --vault default >/dev/null
-# The config lives on the volume: a restart keeps it and the seed does not overwrite it.
+# The catalog lives on the volume: a restart keeps it and the seed does not overwrite it.
 kill "$apf_pid" 2>/dev/null || true
 wait "$apf_pid" 2>/dev/null || true
 apf_pid=""
@@ -340,7 +359,10 @@ unset OBS_ADMIN_URL
 list=$(adm key list)
 grep -q 'e2e-bot' <<<"$list" || fail "the admin change was lost across a pod restart"
 audit=$(adm audit)
-grep -q 'key.add' <<<"$audit" || fail "the config history was lost across a pod restart"
+grep -q 'key.add' <<<"$audit" || fail "the audit was lost across a pod restart"
+grep -q 'catalog.backup' <<<"$audit" || fail "the audit lacks the catalog backup"
+spaces=$(adm space list --vault default)
+grep -q 'imports/' <<<"$spaces" || fail "the space was lost across a pod restart"
 adm logout >/dev/null || fail "admin logout failed"
 [ ! -e "$work/xdg/obs-cli/.admin.key" ] || fail "logout left the admin key file"
 

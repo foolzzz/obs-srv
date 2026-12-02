@@ -73,7 +73,7 @@ func (e *env) resolveAdmin(ctx context.Context) (adminURL, key string, err error
 // offers the login flow on a terminal and never prompts otherwise.
 func (e *env) adminFirstRun(ctx context.Context) (string, string, error) {
 	if !e.tty() {
-		return "", "", &exitErr{exitUsage, `not logged in to the admin interface; run "obs-cli admin login" (or set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE). A new server has the account admin with a random initial password in the file initial-admin-password next to its config file (the first login asks for a new one); an admin key comes from "obs-srv admin-key gen --name NAME" on the server`}
+		return "", "", &exitErr{exitUsage, `not logged in to the admin interface; run "obs-cli admin login" (or set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE). A new server has the account admin with a random initial password in the file initial-admin-password in its data directory (the first login asks for a new one); an admin key comes from "obs-srv admin-key gen --name NAME" on the server`}
 	}
 	fmt.Fprintln(e.stdout, "Not logged in to the admin interface.")
 	fmt.Fprint(e.stdout, "Run `obs-cli admin login` now? [Y/n] ")
