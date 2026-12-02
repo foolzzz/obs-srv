@@ -253,6 +253,10 @@ The seed Secret does not carry them: the server only warns about a seed that set
 
 `/healthz` and `/readyz` skip the optional `Host` check. `/metrics` is not on the API port: it is served on `OBS_METRICS_LISTEN` (default `off`; compose sets `127.0.0.1:9464` inside the container and the StatefulSet `0.0.0.0:9464`).
 
+Search metric: `obs_srv_search_total{op,caller,outcome}` counts successful search-type calls, `op` being `search` or `grep` (called over REST or as MCP tools), with `outcome` `hit` or `empty`; errors are not counted. A search over several vaults counts once, with the total across vaults. Use it to see how often searches come back empty, for example `sum(rate(obs_srv_search_total{outcome="empty"}[1h])) / sum(rate(obs_srv_search_total[1h]))`.
+
+For the same calls the `request` log line has two more fields, `results` (the number of matches; for `search` the total before the limit) and `query` (the query string or grep pattern as the client sent it). Note that search queries therefore appear in the request log; other requests log neither field. An MCP request that carries several tool calls (a JSON-RPC batch) logs one line per search or grep call, sharing the request id, with `op` set to `search` or `grep` instead of `mcp`.
+
 ### Admin interface
 
 The admin interface listens on the pod's loopback, `127.0.0.1:6066` (`OBS_ADMIN_LISTEN` in the StatefulSet; no `OBS_ADMIN_ALLOW_PUBLISHED`). The Service and the ingress overlay do not carry that port. Read the initial admin password in the pod, forward the port, and use a local `obs-cli`:

@@ -363,6 +363,7 @@ catalog 的恢复：停服务，把 `catalog-backup` 的文件放到 `<数据目
 指标（Prometheus 格式）在单独的端口上提供（`OBS_METRICS_LISTEN`，默认只在本机可访问），不在 API 端口上。原因是指标里有 vault 和 user 的名字，而 key 没绑定的 vault 连名字都不应该看到。
 
 - `obs_srv_requests_total{op,user,vault,code}`、`obs_srv_request_duration_seconds{op}`：跨 vault 搜索的 `vault` 记为 `*`
+- `obs_srv_search_total{op,caller,outcome}`：成功的搜索类调用（search、grep，REST 和 MCP 都算）按 outcome（hit、empty）计数，错误不计；对应的请求日志多 `results`（匹配总数）和 `query`（原样的查询串或 grep 模式）两个字段，所以搜索词会出现在请求日志里，用来统计空搜索
 - `obs_srv_denied_total{user,space,op,reason}`：被分区规则或路径校验拒绝的请求
 - `obs_srv_write_total{user,op,result}`：result 取 ok、conflict、error
 - `obs_auth_failures_total{reason}`、`obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total`：鉴权和管理接口

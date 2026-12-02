@@ -17,6 +17,7 @@ import (
 	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/metrics"
 	"github.com/foolzzz/obs-srv/internal/service"
+	"github.com/foolzzz/obs-srv/internal/vaults"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -109,8 +110,20 @@ func New(svc service.API, opts Options) http.Handler {
 			s.respond(w2, resp, err)
 		}))
 	}
-	route(http.MethodPost, api.PathSearch, "search", true, jsonHandler(s, svc.Search))
-	route(http.MethodPost, api.PathGrep, "grep", true, jsonHandler(s, svc.Grep))
+	route(http.MethodPost, api.PathSearch, "search", true, jsonHandler(s, func(ctx context.Context, req api.SearchRequest) (api.SearchResponse, error) {
+		resp, err := svc.Search(ctx, req)
+		if err == nil {
+			vaults.RecordSearch(ctx, "search", req.Query, resp.Total)
+		}
+		return resp, err
+	}))
+	route(http.MethodPost, api.PathGrep, "grep", true, jsonHandler(s, func(ctx context.Context, req api.GrepRequest) (api.GrepResponse, error) {
+		resp, err := svc.Grep(ctx, req)
+		if err == nil {
+			vaults.RecordSearch(ctx, "grep", req.Pattern, len(resp.Matches))
+		}
+		return resp, err
+	}))
 	route(http.MethodPost, api.PathLs, "ls", true, jsonHandler(s, svc.Ls))
 	route(http.MethodPost, api.PathRead, "read", true, jsonHandler(s, svc.Read))
 	route(http.MethodPost, api.PathBacklinks, "backlinks", true, jsonHandler(s, svc.Backlinks))

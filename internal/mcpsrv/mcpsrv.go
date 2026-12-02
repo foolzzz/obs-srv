@@ -207,11 +207,19 @@ func newServer(svc service.API, version, instr string) *mcp.Server {
 		func(ctx context.Context, _ struct{}) (api.StatusResponse, error) { return svc.Status(ctx) })
 	add(s, "obs_search", "Search notes. Default mode keyword: whitespace-separated terms, case-insensitive substring match, notes matching more terms rank first. Mode obsidian: Obsidian search syntax (file:, path:, tag:, line:(...), section:(...), task:, [prop:value], \"phrase\", OR, -negation, /regex/), sorted by path. Returns path, space, title, summary and a snippet per hit.", true,
 		func(ctx context.Context, in searchInput) (api.SearchResponse, error) {
-			return svc.Search(ctx, api.SearchRequest(in))
+			out, err := svc.Search(ctx, api.SearchRequest(in))
+			if err == nil {
+				vaults.RecordSearch(ctx, "search", in.Query, out.Total)
+			}
+			return out, err
 		})
 	add(s, "obs_grep", "Regular-expression (RE2) search over file lines. Returns path, line number and matching line, optionally with context lines.", true,
 		func(ctx context.Context, in grepInput) (api.GrepResponse, error) {
-			return svc.Grep(ctx, api.GrepRequest(in))
+			out, err := svc.Grep(ctx, api.GrepRequest(in))
+			if err == nil {
+				vaults.RecordSearch(ctx, "grep", in.Pattern, len(out.Matches))
+			}
+			return out, err
 		})
 	add(s, "obs_ls", "List files by glob (doublestar syntax) with title, kind and summary.", true,
 		func(ctx context.Context, in lsInput) (api.LsResponse, error) { return svc.Ls(ctx, api.LsRequest(in)) })
