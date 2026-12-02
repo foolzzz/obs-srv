@@ -90,19 +90,19 @@ func TestSeedFullSchema(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "elsewhere")
 	exp := clk.Now().Add(30 * 24 * time.Hour).Format("2006-01-02")
 	res, err := importSeed(t, c, `
-zones:
+spaces:
   - name: notes
     prefix: notes
     git: true
     write: allow
     search_default: true
-spaces:
+vaults:
   - name: default
     description: general
   - name: recipes
     description: cooking
     dir: `+outside+`
-    zones:
+    spaces:
       - name: drafts
         prefix: drafts/
         write: flag
@@ -116,14 +116,14 @@ users:
     keys:
       - name: laptop
         sha256: "`+hashOf("laptop")+`"
-        spaces: [default, recipes]
+        vaults: [default, recipes]
         expires: 2020-01-01
   - name: bot
     disabled: true
     keys:
       - name: main
         sha256: "`+hashOf("main")+`"
-        spaces: [recipes]
+        vaults: [recipes]
 admins:
   - name: me
     sha256: "`+hashOf("admin-me")+`"
@@ -194,22 +194,26 @@ func TestSeedRefused(t *testing.T) {
 		name, body, want string
 	}{
 		{"unknown key", "callers: []\nzonez: []\n", "zonez"},
-		{"callers without default", "spaces:\n  - name: other\ncallers:\n  - name: a\n    token_sha256: \"" + hashOf("a") + "\"\n", `vault "default"`},
+		{"old name zones", "zones:\n  - name: z\n    prefix: z/\n", "`zones:` is now `spaces:`"},
+		{"old vault list", "spaces:\n  - name: default\n", "has no prefix"},
+		{"old vault zones", "vaults:\n  - name: default\n    zones: []\n", "`zones:` is now `spaces:`"},
+		{"old key binding", "vaults:\n  - name: default\nusers:\n  - name: u\n    keys:\n      - name: k\n        sha256: \"" + hashOf("k") + "\"\n        spaces: [default]\n", "listed under `vaults:`"},
+		{"callers without default", "vaults:\n  - name: other\ncallers:\n  - name: a\n    token_sha256: \"" + hashOf("a") + "\"\n", `vault "default"`},
 		{"duplicate hash", "callers:\n  - name: a\n    token_sha256: \"" + hashOf("a") + "\"\n  - name: b\n    token_sha256: \"" + hashOf("a") + "\"\n", "same sha256"},
 		{"duplicate user", "callers:\n  - name: a\n    token_sha256: \"" + hashOf("a") + "\"\nusers:\n  - name: a\n", "already exists"},
-		{"key to unknown vault", "spaces:\n  - name: default\nusers:\n  - name: u\n    keys:\n      - name: k\n        sha256: \"" + hashOf("k") + "\"\n        spaces: [nope]\n", `no vault "nope"`},
-		{"key to no vault", "spaces:\n  - name: default\nusers:\n  - name: u\n    keys:\n      - name: k\n        sha256: \"" + hashOf("k") + "\"\n", "at least one vault"},
-		{"bad expires", "spaces:\n  - name: default\nusers:\n  - name: u\n    keys:\n      - name: k\n        sha256: \"" + hashOf("k") + "\"\n        spaces: [default]\n        expires: soon\n", "invalid expires"},
+		{"key to unknown vault", "vaults:\n  - name: default\nusers:\n  - name: u\n    keys:\n      - name: k\n        sha256: \"" + hashOf("k") + "\"\n        vaults: [nope]\n", `no vault "nope"`},
+		{"key to no vault", "vaults:\n  - name: default\nusers:\n  - name: u\n    keys:\n      - name: k\n        sha256: \"" + hashOf("k") + "\"\n", "at least one vault"},
+		{"bad expires", "vaults:\n  - name: default\nusers:\n  - name: u\n    keys:\n      - name: k\n        sha256: \"" + hashOf("k") + "\"\n        vaults: [default]\n        expires: soon\n", "invalid expires"},
 		{"admin without expiry", "admins:\n  - name: me\n    sha256: \"" + hashOf("me") + "\"\n", "needs an expires"},
 		{"admin too long", "admins:\n  - name: me\n    sha256: \"" + hashOf("me") + "\"\n    expires: 2099-01-01\n", "365 days"},
 		{"duplicate admin", "admins:\n  - name: me\n    sha256: \"" + hashOf("me") + "\"\n    expires: " + future + "\n  - name: me\n    sha256: \"" + hashOf("me2") + "\"\n    expires: " + future + "\n", "duplicate admin key"},
 		{"admin hash of a key", "callers:\n  - name: a\n    token_sha256: \"" + hashOf("a") + "\"\nadmins:\n  - name: me\n    sha256: \"" + hashOf("a") + "\"\n    expires: " + future + "\n", "same sha256"},
 		{"bad bcrypt", "admin_accounts:\n  - name: ops\n    password_bcrypt: nope\n", "bcrypt"},
-		{"bad zone policy", "zones:\n  - name: z\n    prefix: z/\n    write: sometimes\ncallers: []\n", "unknown write policy"},
-		{"bad zone prefix", "zones:\n  - name: z\n    prefix: ../z/\ncallers: []\n", "'..'"},
-		{"duplicate zone", "zones:\n  - name: z\n    prefix: z/\n  - name: z\n    prefix: y/\n", "already has a space"},
-		{"nested vaults", "spaces:\n  - name: a\n    dir: /tmp/obs-seed-x\n  - name: b\n    dir: /tmp/obs-seed-x/b\n", "equal or nested"},
-		{"bad vault name", "spaces:\n  - name: Bad\n", "invalid vault name"},
+		{"bad space policy", "spaces:\n  - name: z\n    prefix: z/\n    write: sometimes\ncallers: []\n", "unknown write policy"},
+		{"bad space prefix", "spaces:\n  - name: z\n    prefix: ../z/\ncallers: []\n", "'..'"},
+		{"duplicate space", "spaces:\n  - name: z\n    prefix: z/\n  - name: z\n    prefix: y/\n", "already has a space"},
+		{"nested vaults", "vaults:\n  - name: a\n    dir: /tmp/obs-seed-x\n  - name: b\n    dir: /tmp/obs-seed-x/b\n", "equal or nested"},
+		{"bad vault name", "vaults:\n  - name: Bad\n", "invalid vault name"},
 		{"not yaml", "callers: [", "seed"},
 	}
 	for _, tt := range tests {
@@ -234,7 +238,7 @@ func TestSeedVaultMayNotHoldTheSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := filepath.Join(vaultDir, "config.yaml")
-	if err := os.WriteFile(p, []byte("spaces:\n  - name: v\n    dir: "+vaultDir+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte("vaults:\n  - name: v\n    dir: "+vaultDir+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err := ReadSeed(p)
@@ -251,7 +255,7 @@ func TestSeedOnlyIntoEmptyCatalog(t *testing.T) {
 	c, _ := newCatalog(t)
 	must[User](t)(c.AddUser(ctx, admin, "someone"))
 	before := state(t, c)
-	if _, err := importSeed(t, c, "spaces:\n  - name: x\n", nil); !errors.Is(err, ErrNotEmpty) {
+	if _, err := importSeed(t, c, "vaults:\n  - name: x\n", nil); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("err = %v, want ErrNotEmpty", err)
 	}
 	if state(t, c) != before {
@@ -273,7 +277,7 @@ func TestCheckSeedTouchesNothing(t *testing.T) {
 		t.Fatalf("check created the data directory: %v", err)
 	}
 	// A seed vault at the data directory itself is refused.
-	p = writeSeed(t, "spaces:\n  - name: v\n    dir: "+dataDir+"\n")
+	p = writeSeed(t, "vaults:\n  - name: v\n    dir: "+dataDir+"\n")
 	if _, _, err := CheckSeed(context.Background(), p, dataDir); err == nil || !strings.Contains(err.Error(), "holds the catalog") {
 		t.Fatalf("err = %v", err)
 	}

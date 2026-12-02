@@ -26,7 +26,7 @@ func TestOpenCreatesPrivateFiles(t *testing.T) {
 	if got := perm(t, c.DataDir()); got != 0o700 {
 		t.Errorf("data dir mode = %o, want 700", got)
 	}
-	for _, p := range []string{c.Path(), c.Path() + "-wal", c.Path() + "-shm"} {
+	for _, p := range []string{c.Path(), c.Path() + "-wal", c.Path() + "-shm", c.Path() + ".lock"} {
 		if got := perm(t, p); got != 0o600 {
 			t.Errorf("%s mode = %o, want 600", filepath.Base(p), got)
 		}

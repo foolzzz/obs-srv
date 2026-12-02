@@ -116,6 +116,14 @@ func Open(ctx context.Context, o Options) (*Catalog, error) {
 		return nil, err
 	}
 	path := filepath.Join(fileDir, FileName)
+	// Opening is serialised across processes: converting a new file to WAL
+	// and migrating it can otherwise fail with SQLITE_BUSY at once (SQLite
+	// does not wait when the lock request would deadlock).
+	unlock, err := lockFile(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("catalog: lock %s: %w", path+".lock", err)
+	}
+	defer unlock()
 	if err := ensurePrivateFiles(path); err != nil {
 		return nil, err
 	}
@@ -125,8 +133,9 @@ func Open(ctx context.Context, o Options) (*Catalog, error) {
 	}
 	// Writes begin IMMEDIATE (take the write lock up front: no deadlock when
 	// two readers try to upgrade); read-only transactions stay deferred.
-	// synchronous=FULL: a change that returned is on disk.
-	dsn := path + fmt.Sprintf("?_txlock=immediate&_busy_timeout=%d&_foreign_keys=1&_journal_mode=WAL&_synchronous=FULL", busy.Milliseconds())
+	// synchronous=FULL: a change that returned is on disk. The journal mode
+	// is set once below; WAL is a property of the file.
+	dsn := path + fmt.Sprintf("?_txlock=immediate&_busy_timeout=%d&_foreign_keys=1&_synchronous=FULL", busy.Milliseconds())
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("catalog: open %s: %w", path, err)
@@ -138,6 +147,11 @@ func Open(ctx context.Context, o Options) (*Catalog, error) {
 	}
 	if c.log == nil {
 		c.log = slog.Default()
+	}
+	var mode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode = WAL`).Scan(&mode); err != nil || !strings.EqualFold(mode, "wal") {
+		db.Close()
+		return nil, fmt.Errorf("catalog: %s: cannot use WAL journal mode (got %q, %v); the data directory must be on a local filesystem", path, mode, err)
 	}
 	if err := c.migrate(ctx); err != nil {
 		db.Close()

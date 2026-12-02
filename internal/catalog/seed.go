@@ -24,7 +24,8 @@ type Seed struct {
 	path string
 }
 
-// seedDoc is every key the YAML configuration had. Unknown keys are an error,
+// seedDoc is every key the YAML configuration had (with the names it had
+// last: vaults, spaces, keys bound under vaults). Unknown keys are an error,
 // so nothing in a seed is silently dropped.
 type seedDoc struct {
 	Callers []struct {
@@ -37,17 +38,17 @@ type seedDoc struct {
 		Keys     []struct {
 			Name    string   `yaml:"name"`
 			SHA256  string   `yaml:"sha256"`
-			Spaces  []string `yaml:"spaces"` // the vaults the key is bound to
+			Vaults  []string `yaml:"vaults"`
 			Expires string   `yaml:"expires"`
 		} `yaml:"keys"`
 	} `yaml:"users"`
-	Spaces []struct { // the vaults
-		Name        string     `yaml:"name"`
-		Description string     `yaml:"description"`
-		Dir         string     `yaml:"dir"`
-		Zones       []seedZone `yaml:"zones"` // the vault's spaces
-	} `yaml:"spaces"`
-	Zones  []seedZone `yaml:"zones"`
+	Vaults []struct {
+		Name        string      `yaml:"name"`
+		Description string      `yaml:"description"`
+		Dir         string      `yaml:"dir"`
+		Spaces      []seedSpace `yaml:"spaces"`
+	} `yaml:"vaults"`
+	Spaces []seedSpace `yaml:"spaces"` // of every vault that lists none
 	Admins []struct {
 		Name    string `yaml:"name"`
 		SHA256  string `yaml:"sha256"`
@@ -67,8 +68,8 @@ type seedDoc struct {
 	Timezone       string   `yaml:"timezone"`
 }
 
-// seedZone is a space as the YAML configuration wrote it.
-type seedZone struct {
+// seedSpace is a space as the YAML configuration wrote it.
+type seedSpace struct {
 	Name           string   `yaml:"name"`
 	Prefix         string   `yaml:"prefix"`
 	Git            bool     `yaml:"git"`
@@ -83,7 +84,7 @@ type seedZone struct {
 	StaleDays      int      `yaml:"stale_days"`
 }
 
-func (z seedZone) space() Space {
+func (z seedSpace) space() Space {
 	return Space{
 		Name: z.Name, Prefix: z.Prefix, Write: WritePolicy(z.Write), Flag: z.Flag, Registered: z.Registered,
 		Git: z.Git, SearchDefault: z.SearchDefault, Untrusted: z.Untrusted, Description: z.Description,
@@ -92,7 +93,7 @@ func (z seedZone) space() Space {
 }
 
 // LegacyDefaultSpaces is the space layout a vault had in earlier versions
-// when the configuration named no zones: an authoritative knowledge area, a
+// when the configuration named no spaces: an authoritative knowledge area, a
 // personal area writable only with a flag, an untrusted import inbox and a
 // generated area writable only under registered directories. A seed gives it
 // to every vault that does not list its own, so upgrades keep their rules; a
@@ -106,7 +107,7 @@ func LegacyDefaultSpaces() []Space {
 	}
 }
 
-// LegacyDefaultVault is the vault of a configuration without "spaces" (its
+// LegacyDefaultVault is the vault of a configuration without "vaults" (its
 // one vault, which earlier versions kept at the data directory itself) and the
 // vault every legacy caller is bound to. A seed puts it in
 // <data dir>/vaults/default like any other vault.
@@ -135,12 +136,57 @@ func ReadSeed(path string) (*Seed, error) {
 // ParseSeed parses raw as the seed file at path (path is only reported).
 func ParseSeed(path string, raw []byte) (*Seed, error) {
 	s := &Seed{raw: raw, path: path}
+	if err := checkOldNames(raw); err != nil {
+		return nil, fmt.Errorf("seed %s: %w", path, err)
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&s.doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("seed %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// checkOldNames refuses a file written before the vault list was called
+// vaults and the in-vault partitions spaces: read with the current names it
+// would mean something else (the vault list would become partitions).
+func checkOldNames(raw []byte) error {
+	var doc struct {
+		Zones  any              `yaml:"zones"`
+		Spaces []map[string]any `yaml:"spaces"`
+		Vaults []struct {
+			Name  string `yaml:"name"`
+			Zones any    `yaml:"zones"`
+		} `yaml:"vaults"`
+		Users []struct {
+			Name string           `yaml:"name"`
+			Keys []map[string]any `yaml:"keys"`
+		} `yaml:"users"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil // not this shape; the strict decode reports it
+	}
+	if doc.Zones != nil {
+		return errf(Invalid, "`zones:` is now `spaces:` (the partitions inside a vault); rename the key")
+	}
+	for i, e := range doc.Spaces {
+		if _, ok := e["prefix"]; !ok {
+			return errf(Invalid, "spaces: entry %d (name %v) has no prefix. The vault list is now `vaults:`; `spaces:` entries are partitions inside a vault and need a prefix (\"\" for the root space)", i+1, e["name"])
+		}
+	}
+	for _, v := range doc.Vaults {
+		if v.Zones != nil {
+			return errf(Invalid, "vault %q: `zones:` is now `spaces:` (the partitions inside a vault); rename the key", v.Name)
+		}
+	}
+	for _, u := range doc.Users {
+		for _, k := range u.Keys {
+			if _, ok := k["spaces"]; ok {
+				return errf(Invalid, "key %s/%v: the vaults a key is bound to are now listed under `vaults:`, not `spaces:`", u.Name, k["name"])
+			}
+		}
+	}
+	return nil
 }
 
 // SHA256 is the hex SHA-256 of the seed file's content.
@@ -260,8 +306,8 @@ func (r rawJSON) MarshalJSON() ([]byte, error) { return []byte(r), nil }
 
 func (s *Seed) importInto(t *Tx, res *SeedResult) error {
 	d := s.doc
-	top := make([]Space, 0, len(d.Zones))
-	for _, z := range d.Zones {
+	top := make([]Space, 0, len(d.Spaces))
+	for _, z := range d.Spaces {
 		top = append(top, z.space())
 	}
 	if len(top) == 0 {
@@ -272,14 +318,14 @@ func (s *Seed) importInto(t *Tx, res *SeedResult) error {
 		spaces []Space
 	}
 	var vaults []vaultDef
-	if len(d.Spaces) == 0 {
+	if len(d.Vaults) == 0 {
 		vaults = append(vaults, vaultDef{in: VaultInput{Name: LegacyDefaultVault}, spaces: top})
 	}
-	for _, sp := range d.Spaces {
+	for _, sp := range d.Vaults {
 		def := vaultDef{in: VaultInput{Name: sp.Name, Description: sp.Description, Dir: sp.Dir}, spaces: top}
-		if len(sp.Zones) > 0 {
-			def.spaces = make([]Space, 0, len(sp.Zones))
-			for _, z := range sp.Zones {
+		if len(sp.Spaces) > 0 {
+			def.spaces = make([]Space, 0, len(sp.Spaces))
+			for _, z := range sp.Spaces {
 				def.spaces = append(def.spaces, z.space())
 			}
 		}
@@ -307,7 +353,7 @@ func (s *Seed) importInto(t *Tx, res *SeedResult) error {
 		}
 		res.Users++
 		if _, err := t.vaultID(LegacyDefaultVault); KindOf(err) == NotFound {
-			return errf(Invalid, "callers are bound to the vault %q, which the seed does not define; add it to spaces or move the callers to users", LegacyDefaultVault)
+			return errf(Invalid, "callers are bound to the vault %q, which the seed does not define; add it to vaults or move the callers to users", LegacyDefaultVault)
 		} else if err != nil {
 			return err
 		}
@@ -326,7 +372,7 @@ func (s *Seed) importInto(t *Tx, res *SeedResult) error {
 			if err != nil {
 				return fmt.Errorf("key %s/%s: %w", u.Name, k.Name, err)
 			}
-			if _, err := t.AddKey(KeyInput{User: u.Name, Name: k.Name, SHA256: k.SHA256, Vaults: k.Spaces, ExpiresAt: exp}); err != nil {
+			if _, err := t.AddKey(KeyInput{User: u.Name, Name: k.Name, SHA256: k.SHA256, Vaults: k.Vaults, ExpiresAt: exp}); err != nil {
 				return err
 			}
 			res.Keys++
