@@ -23,6 +23,10 @@ make compose-up
 
 `OBS_CONFIG_DIR` overrides the config directory (absolute, or relative to the compose file). A stack from before the admin interface kept `deploy/compose/config.yaml`: move it with `mkdir -p deploy/compose/config && mv deploy/compose/config.yaml deploy/compose/config/`. `OBS_IMAGE` overrides the image tag (default `obs-srv:local`). `OBS_READONLY` is passed through (default `false`).
 
+### Data targets and spaces
+
+Every `vault-*` and `k8s-vault-*` target takes `SPACE=<name>`. With it the target acts on `/vault/<name>`, one space, and `FORCE=1` replaces that subdirectory only. Without it the target acts on the volume root, which is what a single-vault install without a `spaces:` list uses. To bring a tree into a new space, import first, then register it: `make vault-import SRC=<dir> SPACE=recipes` creates `/vault/recipes`, chowns it and restarts the server, then `make admin ARGS="space add recipes --description ..."` serves it (an existing directory, with its `.git`, is used as it is). The config must already list spaces (`spaces:` in `config.yaml`).
+
 ### First-time import
 
 `make vault-import SRC=<dir>` stops `obs-srv`, copies `SRC` into the volume (`cp -a`, so `.git` and hidden directories are kept), chowns the tree to `10001:10001`, starts the service, and waits for `/readyz`.

@@ -341,7 +341,7 @@ The image runs `git config --system --add safe.directory /vault` so git accepts 
 
 ## Make
 
-From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `admin` (`ARGS`) and `admin-key` (`NAME`, optional `EXPIRES`), `k8s-admin` and `k8s-admin-key` (the same on Kubernetes, optional `NS`), `k8s-render`, `k8s-e2e`, `k8s-vault-import` (`SRC`, optional `SPACE`, `FORCE=1`, `NS`), `k8s-vault-backup` and `k8s-vault-archive` (optional `OUT`, `SPACE`, `NS`), `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`.
+From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `admin` (`ARGS`) and `admin-key` (`NAME`, optional `EXPIRES`), `k8s-admin` and `k8s-admin-key` (the same on Kubernetes, optional `NS`), `k8s-render`, `k8s-e2e`, `k8s-vault-import` (`SRC`, optional `SPACE`, `FORCE=1`, `NS`), `k8s-vault-backup` and `k8s-vault-archive` (optional `OUT`, `SPACE`, `NS`), `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`. All the `vault-*` and `k8s-vault-*` targets take `SPACE=<name>` to act on `/vault/<name>` instead of the volume root.
 
 ## Further reading
 
