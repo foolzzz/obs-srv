@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -24,10 +24,10 @@ func limitHandler(t *testing.T, pw string, cost int) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accts := []config.AdminAccount{{Name: "admin", PasswordBcrypt: hash}}
+	accts := []catalog.AdminAccount{{Name: "admin", PasswordBcrypt: hash}}
 	return New(Deps{
-		Config:   &config.Config{ConfigFile: filepath.Join(t.TempDir(), "config.yaml")},
-		Accounts: func() []config.AdminAccount { return accts },
+		Catalog:  testCatalog(t),
+		Accounts: func() []catalog.AdminAccount { return accts },
 	})
 }
 

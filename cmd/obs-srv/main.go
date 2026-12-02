@@ -15,11 +15,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	_ "time/tzdata" // the container image has no zoneinfo; embed it for config.timezone
+	_ "time/tzdata" // the container image has no zoneinfo; embed it for OBS_TZ
 
-	"github.com/foolzzz/obs-srv/internal/admin"
 	"github.com/foolzzz/obs-srv/internal/app"
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 )
 
@@ -64,16 +64,10 @@ func run(cmd string, stdin io.Reader, stdout io.Writer, args ...string) error {
 		}
 		fmt.Fprintln(stdout, auth.HashToken(tok))
 		return nil
+	case "seed":
+		return seedCmd(args, stdout)
 	case "check-config":
-		if len(args) != 1 {
-			return fmt.Errorf("usage: obs-srv check-config FILE")
-		}
-		cfg, err := config.LoadFile(args[0])
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "ok: %d vaults, %d keys\n", len(cfg.VaultSpecs()), len(cfg.KeySpecs()))
-		return nil
+		return fmt.Errorf("check-config is gone: the server keeps its configuration in the catalog; check a seed file with `obs-srv seed check FILE`")
 	case "admin-key":
 		return adminKey(args, stdout)
 	case "admin-password":
@@ -82,7 +76,7 @@ func run(cmd string, stdin io.Reader, stdout io.Writer, args ...string) error {
 		fmt.Fprintln(stdout, version)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (want serve, gen-token, hash-token, check-config, admin-key, admin-password or version)", cmd)
+		return fmt.Errorf("unknown command %q (want serve, gen-token, hash-token, seed, admin-key, admin-password or version)", cmd)
 	}
 }
 
@@ -97,12 +91,48 @@ func serve() error {
 	return app.Run(ctx, cfg, version)
 }
 
-const adminKeyUsage = "usage: obs-srv admin-key gen --name NAME [--expires 90d|YYYY-MM-DD] [--config PATH]\n       obs-srv admin-key revoke --name NAME [--config PATH]\n(PATH defaults to OBS_CONFIG, then /etc/obs-srv/config.yaml)"
+const adminKeyUsage = "usage: obs-srv admin-key gen --name NAME [--expires 90d|YYYY-MM-DD] [--data-dir DIR]\n       obs-srv admin-key revoke --name NAME [--data-dir DIR]\n(DIR holds the catalog obs-srv.db; it defaults to OBS_DATA_DIR, then /data)"
+
+// localBusyTimeout is how long a local command waits for the catalog's write
+// lock.
+const localBusyTimeout = time.Minute
+
+// openCatalog opens the catalog of the data directory dir (default: from the
+// environment) for a local command. The command must run as the owner of the
+// catalog files: files another user (root) leaves there would lock the server
+// out. On a new catalog with a seed waiting it refuses (the server imports
+// seeds).
+func openCatalog(ctx context.Context, dir string) (*catalog.Catalog, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	if dir != "" {
+		cfg.DataDir = dir
+	}
+	if err := catalog.CheckOwner(cfg.DataDir); err != nil {
+		return nil, err
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	// A local command waits longer for the write lock than the server: it is
+	// the break-glass path (admin-key revoke) and must not give up while the
+	// server is busy.
+	cat, err := catalog.Open(ctx, catalog.Options{DataDir: cfg.DataDir, Logger: log, BusyTimeout: localBusyTimeout})
+	if err != nil {
+		return nil, err
+	}
+	if err := app.Bootstrap(ctx, cfg, cat, log, false, false); err != nil {
+		cat.Close()
+		return nil, err
+	}
+	return cat, nil
+}
 
 // adminKey is the only way to create or remove an admin key: it runs on the
-// machine (or container) that holds the config file and edits that file; the
-// admin interface cannot do it. A running server picks the change up on its
-// next config poll (within 5 seconds).
+// machine (or in the container) that holds the data directory and changes the
+// catalog there; the admin interface cannot do it. The change and its audit
+// row are one transaction, so a printed key or "revoked" is always on record.
+// A running server applies it within a few seconds.
 func adminKey(args []string, stdout io.Writer) error {
 	if len(args) == 0 || (args[0] != "gen" && args[0] != "revoke") {
 		return fmt.Errorf("%s", adminKeyUsage)
@@ -111,108 +141,91 @@ func adminKey(args []string, stdout io.Writer) error {
 	fs.SetOutput(io.Discard)
 	name := fs.String("name", "", "admin key name")
 	expires := fs.String("expires", "90d", "expiry: Nd (days from now, at most 365) or YYYY-MM-DD")
-	cfgPath := fs.String("config", "", "config file to edit (default OBS_CONFIG)")
+	dataDir := fs.String("data-dir", "", "data directory holding the catalog (default OBS_DATA_DIR)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%v\n%s", err, adminKeyUsage)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q\n%s", fs.Arg(0), adminKeyUsage)
 	}
-	if !config.ValidName(*name) {
+	if !catalog.ValidName(*name) {
 		return fmt.Errorf("admin-key: --name is required (letters, digits, '.', '_' and '-', 1 to 64 characters)")
 	}
-	var cfg *config.Config
-	var err error
-	if *cfgPath != "" {
-		cfg, err = config.LoadFile(*cfgPath)
-	} else {
-		cfg, err = config.Load()
-	}
-	if err != nil {
-		return err
-	}
-	if err := config.CheckOwner(cfg.ConfigFile); err != nil {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	hist := admin.NewHistory(cfg.ConfigFile)
-	var key, exp, op string
-	// One transaction under the config lock, the same one the admin API takes:
-	// snapshot, edit, history commit. If the commit fails the file is restored
-	// and the command fails, so a printed key or "revoked" is always on record.
-	var fn func(*[]config.Admin) error
+	var exp time.Time
 	if args[0] == "gen" {
-		op = "admin-key.gen"
+		var err error
 		if exp, err = adminExpires(*expires, time.Now()); err != nil {
 			return err
 		}
-		var hash string
-		if key, hash, err = auth.NewKey(); err != nil {
-			return err
-		}
-		fn = func(a *[]config.Admin) error {
-			next := (*a)[:0:0]
-			for _, e := range *a { // a new key with an existing name replaces it
-				if e.Name != *name {
-					next = append(next, e)
-				}
-			}
-			*a = append(next, config.Admin{Name: *name, SHA256: hash, Expires: exp})
-			return nil
-		}
-	} else {
-		op = "admin-key.revoke"
-		fn = func(a *[]config.Admin) error {
-			next := (*a)[:0:0]
-			for _, e := range *a {
-				if e.Name != *name {
-					next = append(next, e)
-				}
-			}
-			if len(next) == len(*a) {
-				return fmt.Errorf("no admin key named %q", *name)
-			}
-			*a = next
-			return nil
-		}
 	}
-	if _, err := cfg.TransactAdmins(fn, config.Steps{
-		Ensure: func() error { return hist.Ensure(ctx) },
-		Record: func() error {
-			_, err := hist.Record(ctx, admin.LocalAuthor, op, *name, admin.LocalAuthor)
-			return err
-		},
-	}); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	cat, err := openCatalog(ctx, *dataDir)
+	if err != nil {
 		return err
 	}
+	defer cat.Close()
 	if args[0] == "revoke" {
+		if err := cat.RevokeAdminKey(ctx, catalog.Local, *name); err != nil {
+			return err
+		}
 		fmt.Fprintf(stdout, "revoked admin key %s\n", *name)
 		return nil
 	}
-	fmt.Fprintf(stdout, "key:     %s\nname:    %s\nexpires: %s\n", key, *name, exp)
-	fmt.Fprintln(stdout, "note: this key is shown once and cannot be recovered; the server stores only its hash. A running server accepts it within 5 seconds.")
+	key, hash, err := auth.NewKey()
+	if err != nil {
+		return err
+	}
+	if _, err := cat.PutAdminKey(ctx, catalog.Local, *name, hash, exp); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "key:     %s\nname:    %s\nexpires: %s\n", key, *name, exp.UTC().Format(time.RFC3339))
+	fmt.Fprintln(stdout, "note: this key is shown once and cannot be recovered; the server stores only its hash. A running server accepts it within a few seconds.")
 	return nil
 }
 
-// adminExpires turns "Nd" or a date into the value stored in the config file.
-func adminExpires(s string, now time.Time) (string, error) {
+// adminExpires turns "Nd" or a date into the expiry of an admin key.
+func adminExpires(s string, now time.Time) (time.Time, error) {
 	if days, ok := strings.CutSuffix(s, "d"); ok {
 		n, err := strconv.Atoi(days)
 		if err != nil || n < 1 {
-			return "", fmt.Errorf("--expires %q: want Nd with N >= 1, or YYYY-MM-DD", s)
+			return time.Time{}, fmt.Errorf("--expires %q: want Nd with N >= 1, or YYYY-MM-DD", s)
 		}
 		if n > 365 {
-			return "", fmt.Errorf("--expires %q: an admin key lives at most 365 days", s)
+			return time.Time{}, fmt.Errorf("--expires %q: an admin key lives at most 365 days", s)
 		}
-		return now.UTC().AddDate(0, 0, n).Format(time.RFC3339), nil
+		return now.UTC().AddDate(0, 0, n), nil
 	}
 	t, err := time.Parse("2006-01-02", s)
 	if err != nil {
-		return "", fmt.Errorf("--expires %q: want Nd or YYYY-MM-DD", s)
+		return time.Time{}, fmt.Errorf("--expires %q: want Nd or YYYY-MM-DD", s)
 	}
 	if !t.After(now) {
-		return "", fmt.Errorf("--expires %q is in the past", s)
+		return time.Time{}, fmt.Errorf("--expires %q is in the past", s)
 	}
-	return s, nil
+	return t, nil
+}
+
+const seedUsage = "usage: obs-srv seed check FILE\n(checks FILE as the seed of an empty catalog in OBS_DATA_DIR, without writing anything)"
+
+// seedCmd checks a seed file: every rule of the import, against the data
+// directory of the environment, in a scratch catalog that is removed again.
+func seedCmd(args []string, stdout io.Writer) error {
+	if len(args) != 2 || args[0] != "check" {
+		return fmt.Errorf("%s", seedUsage)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	res, seed, err := catalog.CheckSeed(context.Background(), args[1], cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "ok: %d vaults, %d spaces, %d users, %d keys, %d admin keys, %d admin accounts\n",
+		res.Vaults, res.Spaces, res.Users, res.Keys, res.AdminKeys, res.AdminAccounts)
+	for _, st := range seed.Settings() {
+		fmt.Fprintf(stdout, "note: %s is not imported; it is a process setting now, set %s=%q\n", st.Key, st.Env, st.Value)
+	}
+	return nil
 }

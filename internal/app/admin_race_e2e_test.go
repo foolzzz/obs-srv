@@ -2,9 +2,10 @@ package app
 
 // Regression test, no injection: the real `obs-srv admin-key` binary runs
 // while admin API writes are in flight (an attacker holding a stolen admin key
-// can keep them in flight). Both take the same config lock for the whole
-// change (edit, reload, history commit, rollback), so the local command always
-// succeeds and a revoked admin key never comes back.
+// can keep them in flight). Both write the catalog in transactions that
+// SQLite serialises, so the local command always succeeds, a revoked admin
+// key never comes back, and the server stops accepting it once it has read
+// the catalog.
 
 import (
 	"context"
@@ -33,15 +34,22 @@ func TestLocalRevokeRacesAdminAPI(t *testing.T) {
 	ctx := context.Background()
 	local := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, append([]string{"admin-key"}, args...)...)
-		cmd.Env = append(os.Environ(), "OBS_CONFIG="+e.cfgPath, "OBS_DATA_DIR="+e.root)
+		cmd.Env = append(os.Environ(), "OBS_SEED="+e.cfgPath, "OBS_DATA_DIR="+e.root)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	var resurrected, localFail int
 	var apiFail atomic.Int64
 	for round := 0; round < 40; round++ {
-		if out, err := local("gen", "--name", "stolen", "--expires", "30d"); err != nil {
+		out, err := local("gen", "--name", "stolen", "--expires", "30d")
+		if err != nil {
 			t.Fatalf("round %d gen: %v %s", round, err, out)
+		}
+		stolen := ""
+		for _, l := range strings.Split(out, "\n") {
+			if k, ok := strings.CutPrefix(l, "key:"); ok {
+				stolen = strings.TrimSpace(k)
+			}
 		}
 		var stop atomic.Bool
 		var wg sync.WaitGroup
@@ -59,11 +67,14 @@ func TestLocalRevokeRacesAdminAPI(t *testing.T) {
 			}
 		}()
 		time.Sleep(20 * time.Millisecond)
-		out, err := local("revoke", "--name", "stolen")
+		out, err = local("revoke", "--name", "stolen")
 		time.Sleep(50 * time.Millisecond)
 		stop.Store(true)
 		wg.Wait()
-		raw := string(e.file(t))
+		snap, lerr := external(t, e.root, nil).Load(ctx)
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
 		if err != nil {
 			if localFail == 0 {
 				t.Logf("round %d: local revoke failed: %s", round, strings.TrimSpace(out))
@@ -71,11 +82,18 @@ func TestLocalRevokeRacesAdminAPI(t *testing.T) {
 			localFail++
 			continue
 		}
-		if strings.Contains(raw, "name: stolen") {
+		if len(snap.AdminKeys) != 1 {
 			resurrected++
 			t.Logf("round %d: revoke printed %q but the admin key is back", round, strings.TrimSpace(out))
 			// clean up for the next round
 			_, _ = local("revoke", "--name", "stolen")
+			continue
+		}
+		if err := e.ctl.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&api.AdminClient{BaseURL: e.adminBase, Token: stolen}).Whoami(ctx); !api.IsCode(err, api.CodeUnauthorized) && !api.IsCode(err, api.CodeRateLimited) {
+			t.Fatalf("round %d: the revoked key still works on the server: %v", round, err)
 		}
 	}
 	t.Logf("resurrected=%d localRevokeFailed=%d apiCallsFailed=%d", resurrected, localFail, apiFail.Load())

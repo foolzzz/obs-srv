@@ -75,10 +75,10 @@ func TestAdminBackupAndArchiveOfOneVault(t *testing.T) {
 	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n\nalpha-only-words\n")
 	writeNote(t, e.client(tok("both"), "beta"), "codex-mem/topic/b.md", "# B\n\nbeta-only-words\n")
 	// A file in a space git does not track (inbox) written straight to disk.
-	if err := os.MkdirAll(filepath.Join(e.root, "alpha", "inbox"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(vaultDir(e.root, "alpha"), "inbox"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.root, "alpha", "inbox", "raw.md"), []byte("untracked-inbox-words"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(vaultDir(e.root, "alpha"), "inbox", "raw.md"), []byte("untracked-inbox-words"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -154,7 +154,7 @@ func TestAdminBackupAndArchiveOfOneVault(t *testing.T) {
 		t.Errorf("log: %s", log)
 	}
 	// Every successful backup and archive is audited (an admin credential can
-	// read any vault through them): one empty commit each, by the admin key,
+	// read any vault through them): one audit row each, by the admin key,
 	// with the source address; the failed calls above left nothing.
 	audit, err := e.admin.Audit(ctx, 0)
 	if err != nil {
@@ -173,9 +173,6 @@ func TestAdminBackupAndArchiveOfOneVault(t *testing.T) {
 		if !strings.HasSuffix(r, " alpha by root from 127.0.0.1") {
 			t.Errorf("audit entry %q", r)
 		}
-	}
-	if h := git(t, e.cfgDir, "log", "--format=%an|%s"); !strings.Contains(h, "root|vault.backup alpha") || !strings.Contains(h, "root|vault.archive alpha") {
-		t.Errorf("history:\n%s", h)
 	}
 	// The handler removes the snapshot right after the last byte is sent,
 	// which can be just after the client has returned.
@@ -280,19 +277,16 @@ func TestAdminNonLoopbackRefusedWithoutTheSwitch(t *testing.T) {
 }
 
 // If the audit record cannot be written, the call fails before any data is
-// sent and nothing is left behind.
+// sent and nothing is left behind. (Here the catalog is closed under the
+// server.)
 func TestAdminBackupFailsWhenTheAuditCannotBeWritten(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	e := startAdmin(t)
 	ctx := context.Background()
 	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n")
-	if _, err := e.admin.VaultUpdate(ctx, api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"}); err != nil { // creates the history
-		t.Fatal(err)
-	}
-	headBefore := git(t, e.cfgDir, "rev-parse", "HEAD")
-	lock := filepath.Join(e.cfgDir, ".git", "index.lock")
-	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+	before := catalogState(t, e.root)
+	if err := e.ctl.Catalog().Close(); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
@@ -303,19 +297,11 @@ func TestAdminBackupFailsWhenTheAuditCannotBeWritten(t *testing.T) {
 	}
 	_, err = e.admin.Archive(ctx, "alpha", &buf)
 	wantCode(t, err, api.CodeInternal)
-	os.Remove(lock)
 	waitFor(t, 5*time.Second, "snapshot files removed", func() bool {
 		left, _ := filepath.Glob(filepath.Join(tmp, "obs-srv-snapshot-*"))
 		return len(left) == 0
 	})
-	if got := git(t, e.cfgDir, "rev-parse", "HEAD"); got != headBefore {
-		t.Error("a failed call left a commit")
-	}
-	// And it works once the history can be written again.
-	if _, err := e.admin.Backup(ctx, "alpha", io.Discard); err != nil {
-		t.Fatalf("backup after the lock is gone: %v", err)
-	}
-	if h := git(t, e.cfgDir, "log", "--format=%s", "-1"); !strings.HasPrefix(h, "vault.backup alpha") {
-		t.Errorf("last commit %q", h)
+	if catalogState(t, e.root) != before {
+		t.Error("a failed call left an audit row")
 	}
 }

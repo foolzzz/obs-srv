@@ -15,12 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/config"
-	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const e2eToken = "e2e-token-alice"
@@ -66,21 +64,25 @@ func gitLog(t *testing.T, dir string, n int) []string {
 
 func startApp(t *testing.T) (dir, base, metricsBase string) {
 	t.Helper()
-	dir = t.TempDir()
+	data := t.TempDir()
+	// The seed's one vault, default, lives in <data>/vaults/default with the
+	// old built-in spaces; the test vault is put there before the start.
+	dir = vaultDir(data, "default")
 	copyTree(t, "../../testdata/vault", dir)
+	seed := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(seed, []byte("callers:\n  - {name: alice, token_sha256: "+auth.HashToken(e2eToken)+"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		DataDir:        dir,
-		Listen:         ln.Addr().String(),
-		ScanInterval:   50 * time.Millisecond,
-		ExternalQuiet:  200 * time.Millisecond,
-		Callers:        []config.Caller{{Name: "alice", TokenSHA256: auth.HashToken(e2eToken)}},
-		Spaces:         space.Default(),
-		MaxReadBytes:   config.DefaultMaxReadBytes,
-		ExternalAuthor: "external",
+		DataDir:       data,
+		Seed:          seed,
+		Listen:        ln.Addr().String(),
+		ScanInterval:  50 * time.Millisecond,
+		ExternalQuiet: 200 * time.Millisecond,
 	}
 	mln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -5,7 +5,8 @@
 # local-only data: real vault copies, comparison exports and reports
 /local/
 
-# Local compose config directory (holds token hashes; a git repository of its own)
+# Local compose seed directory (holds token hashes) and the old config directory
+/deploy/compose/seed/
 /deploy/compose/config/
 /deploy/compose/config.yaml
 /tools/compare/compare

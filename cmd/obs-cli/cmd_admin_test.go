@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -13,34 +14,47 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/admin"
 	"github.com/foolzzz/obs-srv/internal/auth"
-	"github.com/foolzzz/obs-srv/internal/config"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 )
 
-const cliAdminToken = "obs_cli-test-admin"
-
-// adminServer serves the real admin handler over a scratch config file.
-func adminServer(t *testing.T) (srv *httptest.Server, cfgPath string) {
+func readAll(t *testing.T, path string) string {
 	t.Helper()
-	cfgPath = filepath.Join(t.TempDir(), "config.yaml")
-	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	body := "vaults:\n  - {name: notes, description: Notes}\nusers:\n  - name: alice\n    keys:\n      - {name: laptop, sha256: " + strings.Repeat("a", 64) + ", vaults: [notes]}\n" +
-		"admins:\n  - {name: root, sha256: " + auth.HashToken(cliAdminToken) + ", expires: " + exp + "}\n"
-	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	base := &config.Config{DataDir: t.TempDir(), ConfigFile: cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
-	cfg, err := base.Parse([]byte(body))
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(raw)
+}
+
+const cliAdminToken = "obs_cli-test-admin"
+
+// adminServer serves the real admin handler over a scratch catalog seeded
+// with a vault, a user with a key and an admin key. It returns the catalog
+// file.
+func adminServer(t *testing.T) (srv *httptest.Server, catPath string) {
+	t.Helper()
+	ctx := context.Background()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cat, err := catalog.Open(ctx, catalog.Options{DataDir: filepath.Join(t.TempDir(), "data"), Logger: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cat.Close() })
+	seed, err := catalog.ParseSeed("seed.yaml", []byte("vaults:\n  - {name: notes, description: Notes}\nusers:\n  - name: alice\n    keys:\n      - {name: laptop, sha256: "+strings.Repeat("a", 64)+", vaults: [notes]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.Import(ctx, seed, nil); err != nil {
+		t.Fatal(err)
+	}
 	reg := auth.NewRegistry([]auth.Entry{{User: "admin", Key: "root", SHA256: auth.HashToken(cliAdminToken)}})
-	srv = httptest.NewServer(admin.New(admin.Deps{Config: cfg, Reload: func() error { return nil }, Admins: func() *auth.Registry { return reg }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
+	srv = httptest.NewServer(admin.New(admin.Deps{Catalog: cat, Admins: func() *auth.Registry { return reg }, Logger: quiet}))
 	t.Cleanup(srv.Close)
-	return srv, cfgPath
+	return srv, cat.Path()
 }
 
 func TestAdminCLI(t *testing.T) {
-	srv, cfgPath := adminServer(t)
+	srv, catPath := adminServer(t)
 	home := t.TempDir()
 	envs := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": cliAdminToken}
 	cli := func(args ...string) result { return runCLI(t, home, envs, "", args...) }
@@ -77,7 +91,7 @@ func TestAdminCLI(t *testing.T) {
 	}
 	ok("admin", "user", "enable", "bot")
 
-	// key add: the key goes to stdout, the warning to stderr, the config never holds the key.
+	// key add: the key goes to stdout, the warning to stderr, the catalog never holds the key.
 	r := cli("admin", "key", "add", "--user", "bot", "--name", "main", "--vault", "notes", "--vault", "recipes", "--expires", time.Now().UTC().AddDate(0, 6, 0).Format("2006-01-02"))
 	if r.code != 0 {
 		t.Fatalf("key add: %d %s", r.code, r.stderr)
@@ -89,8 +103,8 @@ func TestAdminCLI(t *testing.T) {
 	if !strings.Contains(r.stderr, "shown once") || strings.Contains(r.stderr, m[1]) {
 		t.Errorf("key add stderr = %q", r.stderr)
 	}
-	if raw, _ := os.ReadFile(cfgPath); strings.Contains(string(raw), m[1]) || !strings.Contains(string(raw), auth.HashToken(m[1])) {
-		t.Errorf("config must hold the hash and never the key")
+	if raw := readAll(t, catPath) + readAll(t, catPath+"-wal"); strings.Contains(raw, m[1]) || !strings.Contains(raw, auth.HashToken(m[1])) {
+		t.Errorf("the catalog must hold the hash and never the key")
 	}
 	if out := ok("admin", "key", "list"); strings.Contains(out, m[1]) || strings.Contains(out, auth.HashToken(m[1])) || !regexp.MustCompile(`bot\s+main\s+notes,recipes`).MatchString(out) {
 		t.Errorf("key list = %q", out)
@@ -107,14 +121,54 @@ func TestAdminCLI(t *testing.T) {
 	if r := cli("admin", "key", "revoke", "--user", "bot", "--name", "main"); r.code != exitNotFound {
 		t.Errorf("second revoke: exit %d", r.code)
 	}
+
+	// spaces of a vault: add, list, update, remove.
+	if out := ok("admin", "space", "list", "--vault", "recipes"); !strings.Contains(out, "no spaces") {
+		t.Errorf("space list of a new vault = %q", out)
+	}
+	if out := ok("admin", "space", "add", "--vault", "recipes", "inbox", "--prefix", "inbox/", "--untrusted", "--git=false", "--search-default=false", "--description", "Imports"); !strings.Contains(out, "space inbox added to vault recipes") {
+		t.Errorf("space add = %q", out)
+	}
+	ok("admin", "space", "add", "--vault", "recipes", "mine", "--prefix", "mine", "--write", "flag", "--flag", "allow_mine")
+	out := ok("admin", "space", "list", "--vault", "recipes")
+	if !regexp.MustCompile(`inbox\s+inbox/\s+allow\s+no\s+no\s+untrusted\s+Imports`).MatchString(out) || !regexp.MustCompile(`mine\s+mine/\s+flag allow_mine\s+yes\s+yes\s+trusted`).MatchString(out) {
+		t.Errorf("space list = %q", out)
+	}
+	if out := ok("admin", "space", "update", "--vault", "recipes", "mine", "--write", "deny"); !strings.Contains(out, "write deny") {
+		t.Errorf("space update = %q", out)
+	}
+	if r := cli("admin", "space", "update", "--vault", "recipes", "mine"); r.code != exitUsage || !strings.Contains(r.stderr, "nothing to change") {
+		t.Errorf("space update without changes = %+v", r)
+	}
+	if r := cli("admin", "space", "add", "--vault", "recipes", "x", "--prefix", "../x/"); r.code == 0 || !strings.Contains(r.stderr, "'..'") {
+		t.Errorf("space add with a bad prefix = %+v", r)
+	}
+	ok("admin", "space", "remove", "--vault", "recipes", "mine")
+	if out := ok("admin", "space", "list", "--vault", "recipes", "--json"); strings.Contains(out, `"mine"`) || !strings.Contains(out, `"inbox"`) {
+		t.Errorf("space list after remove = %q", out)
+	}
+
 	if out := ok("admin", "vault", "remove", "recipes"); !strings.Contains(out, "stays") {
 		t.Errorf("vault remove = %q", out)
 	}
 
-	// audit lists the commits, newest first.
-	out := ok("admin", "audit", "--limit", "3")
+	// The catalog backup is a SQLite file, private.
+	backup := filepath.Join(t.TempDir(), "catalog.db")
+	if out := ok("admin", "catalog-backup", "-o", backup); !strings.Contains(out, "keep it private") {
+		t.Errorf("catalog-backup = %q", out)
+	}
+	if raw := readAll(t, backup); !strings.HasPrefix(raw, "SQLite format 3") {
+		t.Errorf("backup is not a SQLite file")
+	}
+	if st, err := os.Stat(backup); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("backup mode: %v %v", st, err)
+	}
+
+	// audit lists the changes, newest first.
+	out = ok("admin", "audit", "--limit", "3")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 4 || !strings.Contains(lines[1], "root") || !strings.Contains(lines[1], "vault.remove") || !strings.Contains(lines[1], "127.0.0.1") {
+	if len(lines) != 4 || !strings.Contains(lines[1], "root") || !strings.Contains(lines[1], "catalog.backup") || !strings.Contains(lines[1], "127.0.0.1") ||
+		!strings.Contains(lines[2], "vault.remove") || !strings.Contains(lines[3], "recipes/mine") {
 		t.Errorf("audit = %q", out)
 	}
 

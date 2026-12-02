@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -29,14 +30,9 @@ func startVaultsAt(t *testing.T, root, yamlText string) *vaultsEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := &config.Config{
-		DataDir: root, Listen: ln.Addr().String(), ConfigFile: e.cfgPath,
+	cfg := &config.Config{
+		DataDir: root, Listen: ln.Addr().String(), Seed: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
-	}
-	raw, _ := os.ReadFile(e.cfgPath)
-	cfg, err := base.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -61,72 +57,31 @@ func startVaultsAt(t *testing.T, root, yamlText string) *vaultsEnv {
 
 const regressNote = "---\nkind: topic\nsummary: s.\n---\n# Secret\n\nonly-for-recipes-key\n"
 
-// A running single-vault deployment (no "vaults": default serves
-// OBS_DATA_DIR) hot-adds a vaults section. default keeps serving the volume
-// root (a dir change needs a restart), so recipes at <root>/recipes would sit
-// inside it. Either the reload is refused, or nothing of recipes may reach a
-// key bound only to default.
-func TestHotReloadNeverNestsANewVaultInARunningOne(t *testing.T) {
-	e := startVaults(t, `
-users:
-  - name: alice
-    keys:
-      - `+keyYAML("dkey", "default")+`
-`)
+// A vault may not be nested in a running one (nor hold the data directory
+// with the catalog): the change is refused and nothing of it is served.
+func TestNoVaultNestsInARunningOne(t *testing.T) {
+	e := startVaults(t, baseYAML())
 	ctx := context.Background()
-	reloadErr := e.setConfig(t, `
-vaults:
-  - {name: default, description: general}
-  - {name: recipes, description: recipes}
-users:
-  - name: alice
-    keys:
-      - `+keyYAML("dkey", "default")+`
-  - name: chef
-    keys:
-      - `+keyYAML("rkey", "recipes")+`
-`)
-	if reloadErr != nil {
-		// Refused: the old configuration must still be in effect.
-		if _, err := e.client("rkey", "").Whoami(ctx); !api.IsCode(err, api.CodeUnauthorized) {
-			t.Errorf("reload was refused but the new key works: %v", err)
+	before := catalogState(t, e.root)
+	for _, dir := range []string{filepath.Join(vaultDir(e.root, "alpha"), "recipes"), e.root, filepath.Join(e.root, "vaults")} {
+		_, err := e.cat().AddVault(ctx, testAdmin, catalog.VaultInput{Name: "recipes", Dir: dir})
+		if catalog.KindOf(err) != catalog.Invalid {
+			t.Errorf("vault at %s: err = %v, want a refusal", dir, err)
 		}
-		return
 	}
-	// Accepted: recipes must work on its own and stay invisible to default.
-	empty := ""
-	if _, err := e.client("rkey", "").Apply(ctx, api.ApplyRequest{Reason: "x", Ops: []api.Op{{
-		Op: api.OpWrite, Path: "codex-mem/topic/w.md", SHA256: &empty, Content: regressNote,
-	}}}); err != nil {
-		t.Errorf("write to recipes: %v", err)
+	if catalogState(t, e.root) != before {
+		t.Error("a refused vault changed the catalog")
 	}
-	dir := filepath.Join(e.root, "recipes", "codex-mem", "topic")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "secret.md"), []byte(regressNote), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dkey := e.client("dkey", "")
-	deadline := time.Now().Add(2 * time.Second) // > several scan and external-commit cycles
-	for time.Now().Before(deadline) {
-		if r, err := dkey.Read(ctx, api.ReadRequest{Paths: []string{"recipes/codex-mem/topic/secret.md"}}); err == nil && len(r.Results) > 0 {
-			t.Fatalf("a key bound only to default read a note of recipes:\n%s", r.Results[0].Content)
-		}
-		if g, err := dkey.Grep(ctx, api.GrepRequest{Pattern: "only-for-recipes-key", Spaces: []string{"codex-mem", "root"}}); err == nil && len(g.Matches) > 0 {
-			t.Fatalf("a key bound only to default grepped recipes: %+v", g.Matches)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if out, _ := exec.Command("git", "-C", e.root, "log", "--name-only", "--format=").CombinedOutput(); strings.Contains(string(out), "recipes/") {
-		t.Errorf("default's git history holds recipes' files:\n%s", out)
+	vaults, err := e.cat().Load(ctx)
+	if err != nil || len(vaults.Vaults) != 3 {
+		t.Errorf("vaults = %+v %v", vaults, err)
 	}
 }
 
-// Restart-based migration of a deployment whose OBS_DATA_DIR is still the
-// legacy single-vault repo: vaults default to <OBS_DATA_DIR>/<name>, inside
-// that work tree. Each vault needs its own repo, or the server must refuse to
-// start; it must not report ready and then fail every write.
+// A data directory that is a git work tree itself (an old single-vault
+// layout): vaults default to <OBS_DATA_DIR>/vaults/<name>, inside that work
+// tree. Each vault needs its own repo, or the server must refuse to start; it
+// must not report ready and then fail every write.
 func TestVaultInsideAnotherGitWorkTreeGetsItsOwnRepo(t *testing.T) {
 	root := t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q", "-b", "main").CombinedOutput(); err != nil {
@@ -140,7 +95,7 @@ func TestVaultInsideAnotherGitWorkTreeGetsItsOwnRepo(t *testing.T) {
 		t.Errorf("write to alpha: %v", err)
 	}
 	for _, sp := range []string{"alpha", "beta"} {
-		if _, err := os.Stat(filepath.Join(root, sp, ".git")); err != nil {
+		if _, err := os.Stat(filepath.Join(vaultDir(root, sp), ".git")); err != nil {
 			t.Errorf("vault %s has no repository of its own: %v", sp, err)
 		}
 	}

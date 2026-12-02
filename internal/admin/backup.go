@@ -256,10 +256,9 @@ func writeTarGz(dir, dst string) (err error) {
 }
 
 // audited records a successful read of a vault's data (a backup or an archive)
-// in the config history, like a change, before any byte is sent: an admin
-// credential can read every vault through these calls, so every read leaves a
-// trace, and if the trace cannot be written the call fails and the snapshot is
-// deleted.
+// in the audit log before any byte is sent: an admin credential can read
+// every vault through these calls, so every read leaves a trace, and if the
+// trace cannot be written the call fails and the snapshot is deleted.
 func (h *handler) audited(op string, fn func(context.Context, *http.Request) (any, error)) endpoint {
 	return func(ctx context.Context, r *http.Request, c call) (any, error) {
 		resp, err := fn(ctx, r)
@@ -272,7 +271,7 @@ func (h *handler) audited(op string, fn func(context.Context, *http.Request) (an
 		}
 		vault := r.URL.Query().Get("vault")
 		rctx := context.WithoutCancel(ctx)
-		if err := h.d.Config.WithLock(func() error { return h.hist.RecordEvent(rctx, c.admin, op, vault, c.source) }); err != nil {
+		if err := h.d.Catalog.Record(rctx, c.actor(), op, vault, nil); err != nil {
 			d.remove()
 			h.log.Error("admin audit record failed", "op", op, "vault", vault, "err", err.Error())
 			return nil, api.Errorf(api.CodeInternal, "the audit record could not be written, nothing was sent: %v", err)

@@ -2,125 +2,126 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
-	"github.com/foolzzz/obs-srv/internal/config"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 )
 
-func adminKeyEnv(t *testing.T) (cfgPath string) {
+// adminKeyEnv points the local commands at a fresh data directory (no seed)
+// and returns it.
+func adminKeyEnv(t *testing.T) string {
 	t.Helper()
-	cfgPath = filepath.Join(t.TempDir(), "etc", "config.yaml")
-	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+	dir := filepath.Join(t.TempDir(), "data")
+	t.Setenv("OBS_DATA_DIR", dir)
+	t.Setenv("OBS_VAULT_DIR", "")
+	t.Setenv("OBS_SEED", filepath.Join(t.TempDir(), "no-seed.yaml"))
+	t.Setenv("OBS_CONFIG", "")
+	return dir
+}
+
+// load reads the catalog of dir.
+func load(t *testing.T, dir string) (*catalog.Snapshot, []catalog.AuditEntry) {
+	t.Helper()
+	c, err := catalog.Open(context.Background(), catalog.Options{DataDir: dir, Logger: quietLog})
+	if err != nil {
 		t.Fatal(err)
 	}
-	body := "# kept\ncallers:\n  - {name: a, token_sha256: " + strings.Repeat("0", 64) + "}\n"
-	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+	defer c.Close()
+	s, err := c.Load(context.Background())
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("OBS_CONFIG", cfgPath)
-	t.Setenv("OBS_DATA_DIR", t.TempDir())
-	return cfgPath
+	a, err := c.ListAudit(context.Background(), 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, a
 }
 
 func genKey(t *testing.T, args ...string) (key, name, expires, out string) {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := run("admin-key", nil, &buf, append([]string{"gen"}, args...)...); err != nil {
-		t.Fatalf("gen %v: %v", args, err)
+		t.Fatalf("admin-key gen %v: %v", args, err)
 	}
-	out = buf.String()
-	m := regexp.MustCompile(`(?m)^key:\s+(obs_[A-Za-z0-9_-]{43})\nname:\s+(\S+)\nexpires:\s+(\S+)\n`).FindStringSubmatch(out)
-	if m == nil {
-		t.Fatalf("unexpected output %q", out)
+	for _, l := range strings.Split(buf.String(), "\n") {
+		k, v, _ := strings.Cut(l, ":")
+		switch strings.TrimSpace(k) {
+		case "key":
+			key = strings.TrimSpace(v)
+		case "name":
+			name = strings.TrimSpace(v)
+		case "expires":
+			expires = strings.TrimSpace(v)
+		}
 	}
-	return m[1], m[2], m[3], out
-}
-
-func loadAdmins(t *testing.T, path string) []config.Admin {
-	t.Helper()
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg.Admins
+	return key, name, expires, buf.String()
 }
 
 func TestAdminKeyGenAndRevoke(t *testing.T) {
-	path := adminKeyEnv(t)
+	dir := adminKeyEnv(t)
 	key, name, exp, out := genKey(t, "--name", "ops")
 	if name != "ops" || !strings.Contains(out, "shown once") {
 		t.Errorf("output = %q", out)
 	}
-	admins := loadAdmins(t, path)
-	if len(admins) != 1 || admins[0].Name != "ops" || admins[0].SHA256 != auth.HashToken(key) {
-		t.Fatalf("admins = %+v", admins)
+	s, _ := load(t, dir)
+	if len(s.AdminKeys) != 1 || s.AdminKeys[0].Name != "ops" || s.AdminKeys[0].SHA256 != auth.HashToken(key) {
+		t.Fatalf("admin keys = %+v", s.AdminKeys)
 	}
 	when, err := time.Parse(time.RFC3339, exp)
 	if d := time.Until(when); err != nil || d < 89*24*time.Hour || d > 91*24*time.Hour {
 		t.Errorf("default expiry %s is not about 90 days away", exp)
 	}
-	raw, _ := os.ReadFile(path)
-	if strings.Contains(string(raw), key) || !strings.Contains(string(raw), "# kept") {
-		t.Errorf("config holds the key or lost its comments:\n%s", raw)
-	}
 
 	// The same name again replaces the entry.
 	key2, _, _, _ := genKey(t, "--name", "ops", "--expires", "30d")
-	admins = loadAdmins(t, path)
-	if len(admins) != 1 || admins[0].SHA256 != auth.HashToken(key2) || key2 == key {
-		t.Fatalf("admins after replace = %+v", admins)
+	if s, _ = load(t, dir); len(s.AdminKeys) != 1 || s.AdminKeys[0].SHA256 != auth.HashToken(key2) || key2 == key {
+		t.Fatalf("admin keys after replace = %+v", s.AdminKeys)
 	}
 	genKey(t, "--name", "second", "--expires", time.Now().UTC().AddDate(0, 0, 200).Format("2006-01-02"))
-	if n := len(loadAdmins(t, path)); n != 2 {
-		t.Fatalf("admins = %d", n)
-	}
-
-	// Every change is one commit by "local", with no key or hash in it.
-	git := func(args ...string) string {
-		out, err := exec.Command("git", append([]string{"-C", filepath.Dir(path), "-c", "safe.directory=*"}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return string(out)
-	}
-	log := git("log", "--format=%an|%s")
-	for _, want := range []string{"local|admin-key.gen ops", "local|admin-key.gen second", "local|snapshot config.yaml"} {
-		if !strings.Contains(log, want) {
-			t.Errorf("history lacks %q:\n%s", want, log)
-		}
-	}
-	if msgs := git("log", "--format=%B"); strings.Contains(msgs, key) || strings.Contains(msgs, key2) || strings.Contains(msgs, auth.HashToken(key2)) {
-		t.Errorf("commit messages leak a key:\n%s", msgs)
-	}
-	if strings.Contains(git("log", "-p"), key2) {
-		t.Error("history contains a key")
-	}
 
 	var buf bytes.Buffer
 	if err := run("admin-key", nil, &buf, "revoke", "--name", "ops"); err != nil {
 		t.Fatal(err)
 	}
-	if admins = loadAdmins(t, path); len(admins) != 1 || admins[0].Name != "second" {
-		t.Fatalf("admins after revoke = %+v", admins)
-	}
-	if !strings.Contains(git("log", "--format=%an|%s", "-1"), "local|admin-key.revoke ops") {
-		t.Error("revoke was not committed")
+	s, audit := load(t, dir)
+	if len(s.AdminKeys) != 1 || s.AdminKeys[0].Name != "second" {
+		t.Fatalf("admin keys after revoke = %+v", s.AdminKeys)
 	}
 	if err := run("admin-key", nil, &buf, "revoke", "--name", "ops"); err == nil {
 		t.Error("revoking a missing key succeeded")
 	}
+
+	// Every change is one audit row by local, with no key or hash in it.
+	var got []string
+	for _, a := range audit {
+		got = append(got, a.Actor+"|"+a.Op+" "+a.Target)
+		for _, secret := range []string{key, key2, auth.HashToken(key), auth.HashToken(key2)} {
+			if strings.Contains(a.Detail, secret) || strings.Contains(a.Target, secret) {
+				t.Errorf("audit leaks a key: %+v", a)
+			}
+		}
+	}
+	want := []string{"local|admin-key.revoke ops", "local|admin-key.gen second", "local|admin-key.gen ops", "local|admin-key.gen ops"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("audit:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, catalog.FileName))
+	if bytes.Contains(raw, []byte(key2)) {
+		t.Error("the catalog holds a key")
+	}
 }
 
 func TestAdminKeyGenRefusals(t *testing.T) {
-	path := adminKeyEnv(t)
-	before, _ := os.ReadFile(path)
+	dir := adminKeyEnv(t)
+	genKey(t, "--name", "keep")
+	before, beforeAudit := load(t, dir)
 	tests := []struct {
 		name string
 		args []string
@@ -135,6 +136,7 @@ func TestAdminKeyGenRefusals(t *testing.T) {
 		{"zero days", []string{"gen", "--name", "x", "--expires", "0d"}},
 		{"garbage", []string{"gen", "--name", "x", "--expires", "soon"}},
 		{"stray argument", []string{"gen", "--name", "x", "extra"}},
+		{"revoke missing", []string{"revoke", "--name", "nope"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,8 +147,8 @@ func TestAdminKeyGenRefusals(t *testing.T) {
 			if out.Len() != 0 {
 				t.Errorf("printed something on failure: %q", out.String())
 			}
-			if now, _ := os.ReadFile(path); !bytes.Equal(now, before) {
-				t.Errorf("config changed:\n%s", now)
+			if now, a := load(t, dir); now.Hash != before.Hash || len(a) != len(beforeAudit) {
+				t.Error("a refused command changed the catalog")
 			}
 		})
 	}
@@ -154,92 +156,83 @@ func TestAdminKeyGenRefusals(t *testing.T) {
 
 func TestAdminExpires(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	if got, err := adminExpires("90d", now); err != nil || got != "2027-03-01T10:00:00Z" {
-		t.Errorf("90d = %q %v", got, err)
-	}
-	if got, err := adminExpires("365d", now); err != nil || got != "2027-12-01T10:00:00Z" {
-		t.Errorf("365d = %q %v", got, err)
-	}
-	if got, err := adminExpires("2027-06-30", now); err != nil || got != "2027-06-30" {
-		t.Errorf("date = %q %v", got, err)
+	for _, tc := range []struct{ in, want string }{
+		{"90d", "2027-03-01T10:00:00Z"},
+		{"365d", "2027-12-01T10:00:00Z"},
+		{"2027-06-30", "2027-06-30T00:00:00Z"},
+	} {
+		got, err := adminExpires(tc.in, now)
+		if err != nil || got.UTC().Format(time.RFC3339) != tc.want {
+			t.Errorf("%s = %v %v, want %s", tc.in, got, err, tc.want)
+		}
 	}
 }
 
-func TestCheckConfig(t *testing.T) {
+// A local command does not import a seed: on a new catalog with a seed
+// waiting it refuses and leaves the import (and the check of its vaults) to
+// the server. Without a seed it runs.
+func TestLocalCommandLeavesTheSeedToTheServer(t *testing.T) {
+	dir := adminKeyEnv(t)
+	seed := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(seed, []byte("callers:\n  - name: agent\n    token_sha256: \""+auth.HashToken("tok")+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OBS_SEED", seed)
+	var out bytes.Buffer
+	err := run("admin-key", nil, &out, "gen", "--name", "ops")
+	if err == nil || !strings.Contains(err.Error(), "start the server first") {
+		t.Fatalf("err = %v", err)
+	}
+	if s, audit := load(t, dir); !s.Empty() || len(audit) != 0 {
+		t.Fatalf("the refused command changed the catalog: %+v %v", s, audit)
+	}
+	t.Setenv("OBS_SEED", filepath.Join(t.TempDir(), "none.yaml"))
+	genKey(t, "--name", "ops")
+}
+
+func TestAdminKeyDataDirFlag(t *testing.T) {
+	adminKeyEnv(t)
+	other := filepath.Join(t.TempDir(), "other")
+	genKey(t, "--name", "ops", "--data-dir", other)
+	if s, _ := load(t, other); len(s.AdminKeys) != 1 {
+		t.Fatalf("admin keys in --data-dir = %+v", s.AdminKeys)
+	}
+}
+
+func TestSeedCheck(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("OBS_DATA_DIR", root)
-	hash := strings.Repeat("a", 64)
-	write := func(dir, body string) string {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		p := filepath.Join(dir, "config.yaml")
+	t.Setenv("OBS_DATA_DIR", filepath.Join(root, "data"))
+	write := func(body string) string {
+		p := filepath.Join(t.TempDir(), "config.yaml")
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	tests := []struct {
-		name, dir, body, wantErr string
-	}{
-		{"valid", filepath.Join(root, ".obs-srv"), "vaults:\n  - {name: default}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", ""},
-		{"callers without a default vault", filepath.Join(root, ".obs-srv"), "vaults:\n  - {name: notes}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", `"default"`},
-		{"an old seed without vaults holds the config inside the vault", filepath.Join(root, ".obs-srv"), "callers:\n  - {name: c, token_sha256: " + hash + "}\n", "lies inside vault"},
-		{"bad yaml", filepath.Join(root, ".obs-srv"), "callers: [\n", "parse config"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			p := write(tc.dir, tc.body)
-			var out bytes.Buffer
-			err := run("check-config", nil, &out, p)
-			switch {
-			case tc.wantErr == "" && err != nil:
-				t.Fatalf("unexpected error: %v", err)
-			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
-				t.Fatalf("err = %v, want %q", err, tc.wantErr)
-			}
-		})
-	}
-	// No side effects: nothing was created next to the vault.
-	if entries, _ := os.ReadDir(root); len(entries) != 1 || entries[0].Name() != ".obs-srv" {
-		t.Errorf("check-config touched the vault dir: %v", entries)
-	}
 	var out bytes.Buffer
-	if err := run("check-config", nil, &out); err == nil {
-		t.Error("check-config without a file succeeded")
-	}
-	if err := run("check-config", nil, &out, filepath.Join(root, "missing.yaml")); err == nil {
-		t.Error("check-config on a missing file succeeded")
-	}
-}
-
-// --config names the file to edit, so the command works on the host against a
-// mounted config directory without OBS_CONFIG pointing anywhere.
-func TestAdminKeyConfigFlag(t *testing.T) {
-	path := adminKeyEnv(t)
-	t.Setenv("OBS_CONFIG", filepath.Join(t.TempDir(), "does-not-exist.yaml"))
-	var out bytes.Buffer
-	if err := run("admin-key", nil, &out, "gen", "--name", "host"); err == nil {
-		t.Fatal("gen without OBS_CONFIG or --config found a config")
-	}
-	if err := run("admin-key", nil, &out, "gen", "--name", "host", "--config", path); err != nil {
+	good := write("callers:\n  - name: agent\n    token_sha256: \"" + auth.HashToken("x") + "\"\ntimezone: UTC\n")
+	if err := run("seed", nil, &out, "check", good); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("OBS_CONFIG", path)
-	if a := loadAdmins(t, path); len(a) != 1 || a[0].Name != "host" {
-		t.Fatalf("admins = %+v", a)
+	if !strings.Contains(out.String(), "ok: 1 vaults, 4 spaces, 1 users, 1 keys") || !strings.Contains(out.String(), "set OBS_TZ") {
+		t.Errorf("output = %q", out.String())
 	}
-	t.Setenv("OBS_CONFIG", filepath.Join(t.TempDir(), "does-not-exist.yaml"))
-	if err := run("admin-key", nil, &out, "revoke", "--name", "host", "--config", path); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(root, "data")); !os.IsNotExist(err) {
+		t.Error("seed check created the data directory")
 	}
-	t.Setenv("OBS_CONFIG", path)
-	if a := loadAdmins(t, path); len(a) != 0 {
-		t.Fatalf("admins after revoke = %+v", a)
+	for name, body := range map[string]string{
+		"old names":   "zones: []\n",
+		"bad hash":    "callers:\n  - name: a\n    token_sha256: abc\n",
+		"unknown key": "callerz: []\n",
+	} {
+		if err := run("seed", nil, &out, "check", write(body)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
-	// A relative path works too.
-	t.Chdir(filepath.Dir(path))
-	if err := run("admin-key", nil, &out, "gen", "--name", "rel", "--config", "config.yaml"); err != nil {
-		t.Fatal(err)
+	if err := run("seed", nil, &out, "check"); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Errorf("no file: %v", err)
+	}
+	if err := run("check-config", nil, &out, good); err == nil || !strings.Contains(err.Error(), "seed check") {
+		t.Errorf("check-config: %v", err)
 	}
 }

@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -144,7 +143,7 @@ func TestAdminImportHappyPath(t *testing.T) {
 	if resp.Vault != "fresh" || resp.Files != 3 || resp.Replaced != "" {
 		t.Fatalf("response = %+v", resp)
 	}
-	dir := filepath.Join(e.root, "fresh")
+	dir := vaultDir(e.root, "fresh")
 	for _, f := range []string{"codex-mem/topic/imp.md", ".obsidian/app.json", "inbox/raw.md", ".git/HEAD"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Errorf("%s missing after the import: %v", f, err)
@@ -162,10 +161,10 @@ func TestAdminImportHappyPath(t *testing.T) {
 	if !st.Ready || st.Notes != 2 || st.SizeBytes == 0 || st.HeadCommit == "" || st.HeadTime == nil {
 		t.Errorf("status after the import: %+v", st)
 	}
-	if left := stagingLeftovers(t, e.root); len(left) > 0 {
+	if left := stagingLeftovers(t, filepath.Join(e.root, "vaults")); len(left) > 0 {
 		t.Errorf("staging directories left behind: %v", left)
 	}
-	if ents, _ := filepath.Glob(filepath.Join(e.root, ".fresh.replaced-*")); len(ents) > 0 {
+	if ents, _ := filepath.Glob(filepath.Join(e.root, "vaults", ".fresh.replaced-*")); len(ents) > 0 {
 		t.Errorf("an empty vault must not leave a replaced directory: %v", ents)
 	}
 
@@ -180,8 +179,11 @@ func TestAdminImportHappyPath(t *testing.T) {
 	if log := e.logs.String(); !strings.Contains(log, `"admin import"`) || strings.Contains(log, adminTok) || strings.Contains(log, "xylophone") {
 		t.Errorf("log: %s", log)
 	}
-	if h := git(t, e.cfgDir, "log", "--format=%s"); strings.Contains(h, "import") {
-		t.Errorf("the import reached the config history:\n%s", h)
+	// The import is audited: who, which vault, how much.
+	audit, err := e.admin.Audit(ctx, 1)
+	if err != nil || len(audit.Entries) != 1 || audit.Entries[0].Op != "vault.import" || audit.Entries[0].Target != "fresh" ||
+		audit.Entries[0].Admin != "root" || !strings.Contains(string(audit.Entries[0].Detail), `"files":`) {
+		t.Errorf("audit = %+v %v", audit, err)
 	}
 }
 
@@ -203,7 +205,7 @@ func TestAdminImportKeepsAnExistingRepository(t *testing.T) {
 	if _, err := e.importTar(t, "fresh", false, raw); err != nil {
 		t.Fatal(err)
 	}
-	if log := git(t, filepath.Join(e.root, "fresh"), "log", "--format=%s"); !strings.Contains(log, "original history") {
+	if log := git(t, vaultDir(e.root, "fresh"), "log", "--format=%s"); !strings.Contains(log, "original history") {
 		t.Errorf("the imported history is gone:\n%s", log)
 	}
 	if r, err := e.client(token, "fresh").Search(context.Background(), api.SearchRequest{Query: "xylophone-import-words"}); err != nil || len(r.Hits) != 1 {
@@ -281,7 +283,7 @@ func TestAdminImportForceAndNoForce(t *testing.T) {
 	if !strings.Contains(err.Error(), "force") {
 		t.Errorf("the refusal does not mention force: %v", err)
 	}
-	if _, serr := os.Stat(filepath.Join(e.root, "fresh", "codex-mem", "topic", "one.md")); serr != nil {
+	if _, serr := os.Stat(filepath.Join(vaultDir(e.root, "fresh"), "codex-mem", "topic", "one.md")); serr != nil {
 		t.Errorf("a refused import changed the vault: %v", serr)
 	}
 	if r, serr := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "first-generation"}); serr != nil || len(r.Hits) != 1 {
@@ -293,13 +295,13 @@ func TestAdminImportForceAndNoForce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Replaced == "" || filepath.Dir(resp.Replaced) != e.root || !strings.HasPrefix(filepath.Base(resp.Replaced), ".fresh.replaced-") {
+	if resp.Replaced == "" || filepath.Dir(resp.Replaced) != filepath.Join(e.root, "vaults") || !strings.HasPrefix(filepath.Base(resp.Replaced), ".fresh.replaced-") {
 		t.Fatalf("response = %+v", resp)
 	}
 	if _, serr := os.Stat(filepath.Join(resp.Replaced, "codex-mem", "topic", "one.md")); serr != nil {
 		t.Errorf("the replaced content was not kept: %v", serr)
 	}
-	if _, serr := os.Stat(filepath.Join(e.root, "fresh", "codex-mem", "topic", "one.md")); !os.IsNotExist(serr) {
+	if _, serr := os.Stat(filepath.Join(vaultDir(e.root, "fresh"), "codex-mem", "topic", "one.md")); !os.IsNotExist(serr) {
 		t.Errorf("old content is still in the vault: %v", serr)
 	}
 	cl := e.client(token, "fresh")
@@ -322,8 +324,8 @@ func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 	if _, err := e.importTar(t, "fresh", false, makeTarGz(t, tarFile{name: "codex-mem/topic/keep.md", body: noteBody})); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(e.root, "fresh")
-	outside := filepath.Join(e.root, "outside-marker")
+	dir := vaultDir(e.root, "fresh")
+	outside := filepath.Join(e.root, "vaults", "outside-marker")
 
 	big := strings.Repeat("x", 2<<20) // over the 1 MiB test cap
 	var many []tarFile
@@ -384,10 +386,10 @@ func TestAdminImportRejectsUnsafeArchives(t *testing.T) {
 			if r, serr := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); serr != nil || len(r.Hits) != 1 {
 				t.Fatalf("the vault stopped serving: %+v %v", r, serr)
 			}
-			if left := stagingLeftovers(t, e.root); len(left) > 0 {
+			if left := stagingLeftovers(t, filepath.Join(e.root, "vaults")); len(left) > 0 {
 				t.Fatalf("staging directories left behind: %v", left)
 			}
-			if ents, _ := filepath.Glob(filepath.Join(e.root, ".fresh.replaced-*")); len(ents) > 0 {
+			if ents, _ := filepath.Glob(filepath.Join(e.root, "vaults", ".fresh.replaced-*")); len(ents) > 0 {
 				t.Fatalf("a failed import left a replaced directory: %v", ents)
 			}
 		})
@@ -416,7 +418,7 @@ func TestAdminImportNeutralisesAHostileGitDirectory(t *testing.T) {
 	if _, err := e.importTar(t, "fresh", false, tarDir(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	gitDir := filepath.Join(e.root, "fresh", ".git")
+	gitDir := filepath.Join(vaultDir(e.root, "fresh"), ".git")
 	cfgOut, _ := os.ReadFile(filepath.Join(gitDir, "config"))
 	if strings.Contains(string(cfgOut), "fsmonitor") || strings.Contains(string(cfgOut), "touch") || strings.Contains(string(cfgOut), "filter") {
 		t.Errorf("the hostile git config survived:\n%s", cfgOut)
@@ -428,11 +430,11 @@ func TestAdminImportNeutralisesAHostileGitDirectory(t *testing.T) {
 	}
 	// Normal use triggers git: a write, a log. The marker must not appear.
 	writeNote(t, e.client(token, "fresh"), "codex-mem/topic/w.md", "# W\n")
-	git(t, filepath.Join(e.root, "fresh"), "log")
+	git(t, vaultDir(e.root, "fresh"), "log")
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("a program named in the imported .git ran")
 	}
-	if log := git(t, filepath.Join(e.root, "fresh"), "log", "--format=%s"); !strings.Contains(log, "hostile history") {
+	if log := git(t, vaultDir(e.root, "fresh"), "log", "--format=%s"); !strings.Contains(log, "hostile history") {
 		t.Errorf("the history was not kept:\n%s", log)
 	}
 }
@@ -481,14 +483,14 @@ func TestAdminImportFailureKeepsTheOldVault(t *testing.T) {
 	if _, err := e.importTar(t, "fresh", false, makeTarGz(t, tarFile{name: "codex-mem/topic/keep.md", body: noteBody})); err != nil {
 		t.Fatal(err)
 	}
-	headBefore := git(t, filepath.Join(e.root, "fresh"), "rev-parse", "HEAD")
+	headBefore := git(t, vaultDir(e.root, "fresh"), "rev-parse", "HEAD")
 	e.ctl.h.importHook = func() error { return errors.New("injected failure after the swap") }
 	_, err := e.importTar(t, "fresh", true, makeTarGz(t, tarFile{name: "codex-mem/topic/new.md", body: "new"}))
 	e.ctl.h.importHook = nil
 	if err == nil || !strings.Contains(err.Error(), "unchanged") && !strings.Contains(err.Error(), "injected") {
 		t.Fatalf("err = %v", err)
 	}
-	dir := filepath.Join(e.root, "fresh")
+	dir := vaultDir(e.root, "fresh")
 	if _, serr := os.Stat(filepath.Join(dir, "codex-mem", "topic", "new.md")); !os.IsNotExist(serr) {
 		t.Error("the failed import's content is in the vault")
 	}
@@ -500,7 +502,7 @@ func TestAdminImportFailureKeepsTheOldVault(t *testing.T) {
 	}
 	writeNote(t, e.client(token, "fresh"), "codex-mem/topic/still-writable.md", "# W\n")
 	for _, pat := range []string{".fresh.import-*", ".fresh.replaced-*", ".fresh.import-failed-*"} {
-		if m, _ := filepath.Glob(filepath.Join(e.root, pat)); len(m) > 0 {
+		if m, _ := filepath.Glob(filepath.Join(e.root, "vaults", pat)); len(m) > 0 {
 			t.Errorf("%s left behind: %v", pat, m)
 		}
 	}
@@ -559,18 +561,6 @@ func TestAdminImportDoesNotDisturbOtherVaults(t *testing.T) {
 	}
 	if r, err := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); err != nil || len(r.Hits) != 1 {
 		t.Fatalf("the imported vault does not serve afterwards: %+v %v", r, err)
-	}
-}
-
-// A config without a vaults: list serves the data directory itself as its
-// only vault; swapping that directory is not possible and says why.
-func TestAdminImportRefusesTheLegacyVaultDirectoryVault(t *testing.T) {
-	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	e := startAdminConfig(t, "127.0.0.1:0", false, "callers:\n  - {name: a, token_sha256: "+auth.HashToken("tok")+"}\nadmins:\n  - {name: root, sha256: "+auth.HashToken(adminTok)+", expires: "+exp+"}\n")
-	_, err := e.importTar(t, "default", true, makeTarGz(t, tarFile{name: "a.md", body: "x"}))
-	wantCode(t, err, api.CodeBadRequest)
-	if !strings.Contains(err.Error(), "vaults") {
-		t.Errorf("the refusal does not explain: %v", err)
 	}
 }
 

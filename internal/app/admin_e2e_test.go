@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -39,6 +38,9 @@ func (s *syncBuf) String() string {
 	return s.b.String()
 }
 
+// adminEnv is a running server with its admin listener. root is the data
+// directory (the catalog and vaults/<name>); cfgPath is the seed it started
+// from, in cfgDir.
 type adminEnv struct {
 	root, cfgDir, cfgPath string
 	base, adminBase       string
@@ -46,6 +48,7 @@ type adminEnv struct {
 	logs                  *syncBuf
 	admin                 *api.AdminClient
 	ctl                   *Control
+	stop                  func() // stops the server; idempotent
 }
 
 const adminTok = "obs_test-admin-key"
@@ -91,15 +94,10 @@ func startAdminConfig(t *testing.T, listenAddr string, allowPublished bool, conf
 		t.Fatal(err)
 	}
 	e.metricsBase = "http://" + mln.Addr().String()
-	base := &config.Config{
-		DataDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), AdminAllowPublished: allowPublished, ConfigFile: e.cfgPath,
+	cfg := &config.Config{
+		DataDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), AdminAllowPublished: allowPublished, Seed: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
 		ImportMaxBytes: 1 << 20, ImportMaxFiles: 50,
-	}
-	raw, _ := os.ReadFile(e.cfgPath)
-	cfg, err := base.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -109,17 +107,21 @@ func startAdminConfig(t *testing.T, listenAddr string, allowPublished bool, conf
 			Logger: slog.New(slog.NewJSONHandler(e.logs, nil)),
 		})
 	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("Run returned %v", err)
+	var once sync.Once
+	e.stop = func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("Run returned %v", err)
+				}
+			case <-time.After(15 * time.Second):
+				t.Error("Run did not stop after cancel")
 			}
-		case <-time.After(15 * time.Second):
-			t.Error("Run did not stop after cancel")
-		}
-	})
+		})
+	}
+	t.Cleanup(e.stop)
 	e.base = "http://" + ln.Addr().String()
 	e.adminBase = fmt.Sprintf("http://127.0.0.1:%d", aln.Addr().(*net.TCPAddr).Port)
 	e.admin = &api.AdminClient{BaseURL: e.adminBase, Token: adminTok}
@@ -138,25 +140,8 @@ func (e *adminEnv) client(token, vault string) *api.Client {
 	return &api.Client{BaseURL: e.base, Token: token, Vault: vault}
 }
 
-func (e *adminEnv) file(t *testing.T) []byte {
-	t.Helper()
-	b, err := os.ReadFile(e.cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-// gitIn runs git in the config directory.
-func (e *adminEnv) gitIn(t *testing.T, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", e.cfgDir, "-c", "safe.directory=*"}, args...)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return string(out)
-}
+// state fingerprints the catalog: content and audit.
+func (e *adminEnv) state(t *testing.T) string { return catalogState(t, e.root) }
 
 func wantCode(t *testing.T, err error, code api.ErrorCode) {
 	t.Helper()
@@ -215,10 +200,9 @@ func TestAdminCredentialsAreSeparate(t *testing.T) {
 
 func TestAdminKeyExpiry(t *testing.T) {
 	e := startAdmin(t)
-	// A second admin key that already expired (written by hand).
-	raw := e.file(t)
-	raw = append(raw, []byte(fmt.Sprintf("  - {name: stale, sha256: %s, expires: 2020-01-01}\n", auth.HashToken("obs_stale")))...)
-	if err := os.WriteFile(e.cfgPath, raw, 0o600); err != nil {
+	// A second admin key that has expired, written locally with a clock in the past.
+	past := func() time.Time { return time.Date(2019, 6, 1, 0, 0, 0, 0, time.UTC) }
+	if _, err := external(t, e.root, past).PutAdminKey(context.Background(), catalogLocal, "stale", auth.HashToken("obs_stale"), time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	if err := reloadNow(t, e); err != nil {
@@ -228,12 +212,10 @@ func TestAdminKeyExpiry(t *testing.T) {
 	wantCode(t, err, api.CodeUnauthorized)
 }
 
-// reloadNow pokes the server like SIGHUP, through an admin no-op that reloads.
+// reloadNow makes the server read the catalog now, as its watcher would.
 func reloadNow(t *testing.T, e *adminEnv) error {
 	t.Helper()
-	// A description update to the same value reloads the file as a side effect.
-	_, err := e.admin.VaultUpdate(context.Background(), api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"})
-	return err
+	return e.ctl.Reload()
 }
 
 // The admin interface does not check Host or Origin: where it listens (a
@@ -402,7 +384,7 @@ func TestAdminChangesAreLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sp.Dir != filepath.Join(e.root, "gamma") {
+	if sp.Dir != vaultDir(e.root, "gamma") {
 		t.Errorf("vault dir = %s", sp.Dir)
 	}
 	if st, err := os.Stat(sp.Dir); err != nil || !st.IsDir() {
@@ -439,13 +421,13 @@ func TestAdminChangesAreLive(t *testing.T) {
 	}
 	_, err = e.client(k2.Token, "gamma").Status(ctx)
 	wantCode(t, err, api.CodeForbidden)
-	if _, err := os.Stat(filepath.Join(e.root, "gamma", "codex-mem", "topic", "g.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(vaultDir(e.root, "gamma"), "codex-mem", "topic", "g.md")); err != nil {
 		t.Errorf("data of a removed vault must stay on disk: %v", err)
 	}
 	if _, err := e.client(k2.Token, "alpha").Status(ctx); err != nil {
 		t.Errorf("force unbind must keep the key's other vaults: %v", err)
 	}
-	// The last vault cannot be removed; unknown ones are not found.
+	// Unknown vaults are not found.
 	_, err = a.VaultRemove(ctx, api.AdminVaultRemoveRequest{Name: "nope"})
 	wantCode(t, err, api.CodeNotFound)
 
@@ -454,16 +436,23 @@ func TestAdminChangesAreLive(t *testing.T) {
 	if got := len(vaults.Vaults); got != 3 {
 		t.Errorf("vaults = %+v", vaults)
 	}
+	// A caller of the seed is an ordinary user now.
 	users, _ := a.Users(ctx)
 	var legacy bool
 	for _, u := range users.Users {
-		legacy = legacy || (u.Name == "legacy" && u.Legacy)
+		legacy = legacy || (u.Name == "legacy" && u.Keys == 1)
 	}
 	if !legacy {
-		t.Errorf("users = %+v lack the legacy caller", users)
+		t.Errorf("users = %+v lack the seed's caller", users)
 	}
-	_, err = a.UserDisable(ctx, api.AdminUserRequest{Name: "legacy"})
-	wantCode(t, err, api.CodeBadRequest)
+	if _, err := a.UserDisable(ctx, api.AdminUserRequest{Name: "legacy"}); err != nil {
+		t.Fatalf("disable the seed's caller: %v", err)
+	}
+	_, err = e.client(tok("legacy"), "").Whoami(ctx)
+	wantCode(t, err, api.CodeUnauthorized)
+	if _, err := a.UserEnable(ctx, api.AdminUserRequest{Name: "legacy"}); err != nil {
+		t.Fatal(err)
+	}
 	_, err = a.UserDisable(ctx, api.AdminUserRequest{Name: "ghost"})
 	wantCode(t, err, api.CodeNotFound)
 	_, err = a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "ghost", Name: "x", Vaults: []string{"alpha"}})
@@ -475,12 +464,11 @@ func TestAdminCannotSeeOrChangeAdmins(t *testing.T) {
 	ctx := context.Background()
 	rootHash := auth.HashToken(adminTok)
 	adminsSection := func() string {
-		raw := string(e.file(t))
-		i := strings.Index(raw, "admins:")
-		if i < 0 {
-			t.Fatalf("config lost its admins section:\n%s", raw)
+		s, err := external(t, e.root, nil).Load(ctx)
+		if err != nil || len(s.AdminKeys) == 0 {
+			t.Fatalf("catalog lost its admin keys: %v", err)
 		}
-		return raw[i:]
+		return fmt.Sprintf("%+v", s.AdminKeys)
 	}
 	before := adminsSection()
 
@@ -536,15 +524,11 @@ func TestAdminCannotSeeOrChangeAdmins(t *testing.T) {
 	}
 }
 
-func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
+func TestAdminInvalidChangeLeavesCatalogUntouched(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
 	a := e.admin
-	if _, err := a.VaultUpdate(ctx, api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"}); err != nil { // creates the history
-		t.Fatal(err)
-	}
-	before := e.file(t)
-	headBefore := e.gitIn(t, "rev-parse", "HEAD")
+	before := e.state(t)
 
 	tests := []struct {
 		name string
@@ -554,7 +538,7 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 		{"key on unknown vault", func() error {
 			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "x", Vaults: []string{"nope"}})
 			return err
-		}, api.CodeBadRequest},
+		}, api.CodeNotFound},
 		{"duplicate key name", func() error {
 			_, err := a.KeyAdd(ctx, api.AdminKeyAddRequest{User: "alice", Name: "both", Vaults: []string{"alpha"}})
 			return err
@@ -571,7 +555,7 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 			_, err := a.UserAdd(ctx, api.AdminUserRequest{Name: "a b\nc"})
 			return err
 		}, api.CodeBadRequest},
-		{"user clashes with a legacy caller", func() error {
+		{"user clashes with a seeded caller", func() error {
 			_, err := a.UserAdd(ctx, api.AdminUserRequest{Name: "legacy"})
 			return err
 		}, api.CodeConflict},
@@ -596,13 +580,10 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			wantCode(t, tc.call(), tc.code)
-			if !bytes.Equal(e.file(t), before) {
-				t.Fatalf("the config file changed:\n%s", e.file(t))
+			if e.state(t) != before {
+				t.Fatal("a refused change changed the catalog or its audit")
 			}
 		})
-	}
-	if head := e.gitIn(t, "rev-parse", "HEAD"); head != headBefore {
-		t.Errorf("a refused change was committed")
 	}
 	// Strict JSON: unknown fields and trailing data are rejected.
 	for _, body := range []string{`{"name":"zz","bogus":1}`, `{"name":"zz"} {"name":"yy"}`, `nope`} {
@@ -626,45 +607,48 @@ func TestAdminInvalidChangeLeavesFileUntouched(t *testing.T) {
 	if resp.StatusCode != 405 {
 		t.Errorf("POST on a listing: %d", resp.StatusCode)
 	}
-	if !bytes.Equal(e.file(t), before) {
-		t.Fatal("the config file changed")
+	if e.state(t) != before {
+		t.Fatal("the catalog changed")
 	}
 }
 
-func TestAdminReloadFailureRestoresTheFile(t *testing.T) {
+// A change the server cannot apply (here: the new vault's directory cannot be
+// created) is not committed: no catalog change, no audit row, nothing new
+// served.
+func TestAdminApplyFailureChangesNothing(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("directory permissions do not bind root")
 	}
 	e := startAdmin(t)
 	ctx := context.Background()
-	if _, err := e.admin.VaultUpdate(ctx, api.AdminVaultRequest{Name: "alpha", Description: "Alpha notes"}); err != nil {
+	before := e.state(t)
+	vaults := filepath.Join(e.root, "vaults")
+	if err := os.Chmod(vaults, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	before := e.file(t)
-	head := e.gitIn(t, "rev-parse", "HEAD")
-	// The server cannot create the new vault's directory.
-	if err := os.Chmod(e.root, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(e.root, 0o755) })
+	t.Cleanup(func() { _ = os.Chmod(vaults, 0o755) })
 	_, err := e.admin.VaultAdd(ctx, api.AdminVaultRequest{Name: "epsilon", Description: "never"})
 	if err == nil {
 		t.Fatal("vault add succeeded although the directory cannot be created")
 	}
 	wantCode(t, err, api.CodeInternal)
-	if !bytes.Equal(e.file(t), before) {
-		t.Errorf("the config file was not restored:\n%s", e.file(t))
-	}
-	if got := e.gitIn(t, "rev-parse", "HEAD"); got != head {
-		t.Error("a failed change was committed")
+	if e.state(t) != before {
+		t.Error("a change that could not be applied was committed")
 	}
 	// The server still serves the old configuration.
 	if _, err := e.client(tok("both"), "alpha").Status(ctx); err != nil {
 		t.Errorf("old config no longer served: %v", err)
 	}
-	vaults, _ := e.admin.Vaults(ctx)
-	if len(vaults.Vaults) != 3 {
-		t.Errorf("vaults = %+v", vaults)
+	vl, _ := e.admin.Vaults(ctx)
+	if len(vl.Vaults) != 3 {
+		t.Errorf("vaults = %+v", vl)
+	}
+	if _, err := os.Stat(filepath.Join(vaults, "epsilon")); !os.IsNotExist(err) {
+		t.Errorf("the failed vault left a directory: %v", err)
+	}
+	m := fetch(t, e.metricsBase+api.PathMetrics)
+	if !strings.Contains(m, `obs_catalog_changes_total{op="vault.add",result="apply_error"} 1`) {
+		t.Errorf("metrics lack the failed change:\n%s", grepLines(m, "obs_catalog"))
 	}
 }
 
@@ -697,7 +681,7 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 	for _, en := range got.Entries {
 		if en.Admin == "root" {
 			ops = append(ops, en.Op+" "+en.Target)
-			if en.Source != "127.0.0.1" || en.Commit == "" || time.Since(en.Time) > time.Minute {
+			if en.Source != "127.0.0.1" || en.ID == 0 || time.Since(en.Time) > time.Minute {
 				t.Errorf("entry = %+v", en)
 			}
 		}
@@ -706,8 +690,8 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 	if strings.Join(ops, "|") != strings.Join(want, "|") {
 		t.Errorf("audit ops = %v, want %v", ops, want)
 	}
-	if got.Entries[len(got.Entries)-1].Admin != "local" || got.Entries[len(got.Entries)-1].Op != "snapshot" {
-		t.Errorf("first entry should be the snapshot of the initial file: %+v", got.Entries[len(got.Entries)-1])
+	if first := got.Entries[len(got.Entries)-1]; first.Admin != "seed" || first.Op != "seed" || first.Target != e.cfgPath {
+		t.Errorf("first entry should be the seed import: %+v", first)
 	}
 	if lim, _ := a.Audit(ctx, 2); len(lim.Entries) != 2 {
 		t.Errorf("limit 2 returned %d entries", len(lim.Entries))
@@ -716,31 +700,18 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 		t.Errorf("negative limit should fall back to the default: %v", err)
 	}
 
-	// Git: one commit per change, authored by the admin key, touching only the config file.
-	log := e.gitIn(t, "log", "--format=%an|%ae|%s")
-	for _, l := range []string{"root|root@obs-srv.local|key.add dave/laptop", "root|root@obs-srv.local|user.add dave", "local|local@obs-srv.local|snapshot config.yaml"} {
-		if !strings.Contains(log, l) {
-			t.Errorf("history lacks %q:\n%s", l, log)
-		}
-	}
-	if files := strings.Fields(e.gitIn(t, "log", "--name-only", "--format=")); len(files) == 0 || strings.Count(strings.Join(files, " "), "config.yaml") != len(files) {
-		t.Errorf("commits touch more than the config file: %v", files)
-	}
-	if st := e.gitIn(t, "status", "--porcelain"); strings.TrimSpace(st) != "" {
-		t.Errorf("config dir is not clean:\n%s", st)
-	}
-
-	// Neither the new key nor its hash, nor the admin key, in logs, audit or commit messages.
+	// Neither the new key nor its hash, nor the admin key, in logs or the audit;
+	// the catalog file holds hashes only.
 	secrets := map[string]string{"new key": k.Token, "new key hash": auth.HashToken(k.Token), "admin key": adminTok, "wrong token": "obs_wrong-token"}
 	auditJSON, _ := json.Marshal(got)
+	catRaw, _ := os.ReadFile(filepath.Join(e.root, "obs-srv.db"))
+	walRaw, _ := os.ReadFile(filepath.Join(e.root, "obs-srv.db-wal"))
 	haystacks := map[string]string{
-		"server log": e.logs.String(), "audit": string(auditJSON),
-		"commit messages": e.gitIn(t, "log", "--format=%B"),
-		"commit history":  e.gitIn(t, "log", "-p", "--format=%B"),
+		"server log": e.logs.String(), "audit": string(auditJSON), "catalog file": string(catRaw) + string(walRaw),
 	}
 	for hn, h := range haystacks {
 		for sn, s := range secrets {
-			if strings.Contains(h, s) && !(hn == "commit history" && (sn == "new key hash")) {
+			if strings.Contains(h, s) && !(hn == "catalog file" && sn == "new key hash") {
 				t.Errorf("%s contains the %s", hn, sn)
 			}
 		}
@@ -752,7 +723,7 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 	m := fetch(t, e.metricsBase+api.PathMetrics)
 	for _, want := range []string{
 		`obs_admin_requests_total{op="key.add",result="ok"} 1`,
-		`obs_admin_requests_total{op="key.add",result="bad_request"} 1`,
+		`obs_admin_requests_total{op="key.add",result="not_found"} 1`,
 		`obs_admin_requests_total{op="key.list",result="unauthorized"} 1`,
 		`obs_admin_auth_failures_total 1`,
 	} {
@@ -762,23 +733,17 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 	}
 }
 
+// An admin key added by a local command (another connection to the catalog)
+// works once the server has read the catalog, which its watcher does within
+// a second; here the read is forced.
 func TestAdminKeyAddedLocallyIsLive(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
-	cfg, err := (&config.Config{DataDir: e.root, ConfigFile: e.cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}).Parse(e.file(t))
-	if err != nil {
+	if _, err := external(t, e.root, nil).PutAdminKey(ctx, catalogLocal, "second", auth.HashToken("obs_second"), time.Now().AddDate(0, 0, 10)); err != nil {
 		t.Fatal(err)
 	}
-	exp := time.Now().UTC().AddDate(0, 0, 10).Format(time.RFC3339)
-	if _, err := cfg.EditAdmins(func(a *[]config.Admin) error {
-		*a = append(*a, config.Admin{Name: "second", SHA256: auth.HashToken("obs_second"), Expires: exp})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// Written behind the server's back: the poll (here: any reload) picks it up.
 	if _, err := (&api.AdminClient{BaseURL: e.adminBase, Token: "obs_second"}).Vaults(ctx); err == nil {
-		t.Fatal("key worked before the server saw the file")
+		t.Fatal("key worked before the server read the catalog")
 	}
 	if err := reloadNow(t, e); err != nil {
 		t.Fatal(err)

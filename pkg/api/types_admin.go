@@ -1,14 +1,16 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 )
 
-// The admin interface is a separate listener (loopback only) that edits the
-// config file: vaults, users and API keys. It is authenticated with an admin
-// key, which works nowhere else. Every call is JSON; listings are GET, changes
-// are POST. Errors use the same envelope as the main API.
+// The admin interface is a separate listener (loopback only) that changes the
+// catalog: vaults and their spaces, users and API keys. It is authenticated
+// with an admin key or an admin account's session, which work nowhere else.
+// Every call is JSON; listings are GET, changes are POST. Errors use the same
+// envelope as the main API.
 const (
 	PathAdminVaults      = "/admin/v1/vaults"
 	PathAdminVaultAdd    = "/admin/v1/vault/add"
@@ -31,13 +33,23 @@ const (
 	PathAdminBackup      = "/admin/v1/backup"  // ?vault=V: a git bundle of every ref of the vault
 	PathAdminArchive     = "/admin/v1/archive" // ?vault=V: a tar.gz of the vault directory
 	PathAdminImport      = "/admin/v1/import"  // POST ?vault=V[&force=1], body a tar.gz of a vault directory
+	PathAdminSpaces      = "/admin/v1/spaces"  // GET ?vault=V
+	PathAdminSpaceAdd    = "/admin/v1/space/add"
+	PathAdminSpaceUpdate = "/admin/v1/space/update"
+	PathAdminSpaceRemove = "/admin/v1/space/remove"
+	// PathAdminCatalogBackup is a consistent copy of the catalog, a SQLite
+	// file. It holds key and password hashes: keep it like a secret.
+	PathAdminCatalogBackup = "/admin/v1/catalog/backup"
 )
 
-// AdminVault is a configured vault.
+// AdminVault is a vault of the catalog.
 type AdminVault struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Dir         string `json:"dir"`
+	// Spaces, filled in by the vault listing. A vault without spaces is one
+	// area: writable, in git, searched, trusted.
+	Spaces []AdminSpace `json:"spaces,omitempty"`
 	// Status, filled in by the vault listing (not by add and update).
 	Status *AdminVaultStatus `json:"status,omitempty"`
 }
@@ -69,13 +81,15 @@ type AdminVaultsResponse struct {
 }
 
 // AdminVaultRequest adds a vault or changes the description of one. A new
-// vault gets the directory <data dir>/<name>; it is created when missing.
+// vault gets the directory <data dir>/vaults/<name>, created when missing,
+// and no spaces.
 type AdminVaultRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 }
 
-// AdminVaultRemoveRequest stops serving a vault. Its data stays on disk. The
+// AdminVaultRemoveRequest removes a vault (and its spaces) from the catalog
+// and stops serving it. Its data stays on disk. The
 // call is refused while a key is bound to the vault, unless Force is set,
 // which unbinds those keys first.
 type AdminVaultRemoveRequest struct {
@@ -90,12 +104,10 @@ type AdminVaultRemoveResponse struct {
 	Unbound []string `json:"unbound,omitempty"` // "user/key"
 }
 
-// AdminUser is a user. Legacy marks a caller from the config's "callers"
-// list, which the admin interface lists but does not change.
+// AdminUser is a user.
 type AdminUser struct {
 	Name     string `json:"name"`
 	Disabled bool   `json:"disabled,omitempty"`
-	Legacy   bool   `json:"legacy,omitempty"`
 	Keys     int    `json:"keys"`
 }
 
@@ -118,7 +130,6 @@ type AdminKey struct {
 	Expires      *time.Time `json:"expires,omitempty"`
 	Expired      bool       `json:"expired,omitempty"`
 	UserDisabled bool       `json:"user_disabled,omitempty"`
-	Legacy       bool       `json:"legacy,omitempty"`
 }
 
 // AdminKeysResponse lists the keys, sorted by user and name.
@@ -192,17 +203,69 @@ type AdminPasswdResponse struct {
 
 // AdminAuditEntry is one change of the config file.
 type AdminAuditEntry struct {
-	Time   time.Time `json:"time"`
-	Admin  string    `json:"admin"`  // admin key name, "local" for the local command
-	Op     string    `json:"op"`     // for example key.add, vault.remove
-	Target string    `json:"target"` // for example alice/laptop-agent
-	Source string    `json:"source"` // client address, or "local"
-	Commit string    `json:"commit"`
+	ID     int64           `json:"id"`
+	Time   time.Time       `json:"time"`
+	Admin  string          `json:"admin"`  // admin key or account name; "local" for a local command, "seed" for the seed import
+	Op     string          `json:"op"`     // for example key.add, vault.remove, vault.backup
+	Target string          `json:"target"` // for example alice/laptop-agent
+	Source string          `json:"source"` // client address, or "local"
+	Detail json.RawMessage `json:"detail,omitempty"`
 }
 
-// AdminAuditResponse lists changes, newest first.
+// AdminAuditResponse lists audit entries, newest first.
 type AdminAuditResponse struct {
 	Entries []AdminAuditEntry `json:"entries"`
+}
+
+// AdminSpace is a space of a vault: the notes under Prefix follow its rules.
+// As a request (space add) Write defaults to allow; Flag goes with write
+// flag, Registered with write registered.
+type AdminSpace struct {
+	Vault          string   `json:"vault"`
+	Name           string   `json:"name"`
+	Prefix         string   `json:"prefix"` // "" is the fallback for paths outside every prefix
+	Write          string   `json:"write,omitempty"`
+	Flag           string   `json:"flag,omitempty"`
+	Registered     []string `json:"registered,omitempty"`
+	Git            bool     `json:"git"`
+	SearchDefault  bool     `json:"search_default"`
+	Untrusted      bool     `json:"untrusted,omitempty"`
+	Description    string   `json:"description,omitempty"`
+	CommitPrefix   string   `json:"commit_prefix,omitempty"`
+	RequiredFields []string `json:"required_fields,omitempty"`
+	StaleDays      int      `json:"stale_days,omitempty"`
+}
+
+// AdminSpacesResponse lists the spaces of a vault, sorted by name.
+type AdminSpacesResponse struct {
+	Vault  string       `json:"vault"`
+	Spaces []AdminSpace `json:"spaces"`
+}
+
+// AdminSpaceUpdateRequest changes a space; only the fields that are set
+// change. Changing the write policy away from flag or registered drops the
+// flag or the registered directories unless they are set too.
+type AdminSpaceUpdateRequest struct {
+	Vault          string    `json:"vault"`
+	Name           string    `json:"name"`
+	Prefix         *string   `json:"prefix,omitempty"`
+	Write          *string   `json:"write,omitempty"`
+	Flag           *string   `json:"flag,omitempty"`
+	Registered     *[]string `json:"registered,omitempty"`
+	Git            *bool     `json:"git,omitempty"`
+	SearchDefault  *bool     `json:"search_default,omitempty"`
+	Untrusted      *bool     `json:"untrusted,omitempty"`
+	Description    *string   `json:"description,omitempty"`
+	CommitPrefix   *string   `json:"commit_prefix,omitempty"`
+	RequiredFields *[]string `json:"required_fields,omitempty"`
+	StaleDays      *int      `json:"stale_days,omitempty"`
+}
+
+// AdminSpaceRemoveRequest names a space to remove. Its notes stay; they fall
+// to the other spaces of the vault (or the fallback).
+type AdminSpaceRemoveRequest struct {
+	Vault string `json:"vault"`
+	Name  string `json:"name"`
 }
 
 // AdminClient calls the admin interface.

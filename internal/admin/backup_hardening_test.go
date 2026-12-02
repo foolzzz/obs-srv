@@ -12,14 +12,11 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/foolzzz/obs-srv/internal/config"
 )
 
 func backupTestHandler(t *testing.T, dir string) *handler {
 	t.Helper()
 	return New(Deps{
-		Config: &config.Config{},
 		Vault: func(name string) (VaultData, bool) {
 			return VaultData{Dir: dir}, name == "alpha"
 		},

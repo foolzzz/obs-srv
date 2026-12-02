@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/admin"
-	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -99,7 +99,7 @@ func TestImportKeepsRepositoryFormat(t *testing.T) {
 			if err != nil {
 				t.Fatalf("import of a %s repository failed: %v", tc.name, err)
 			}
-			dir := filepath.Join(e.root, "fresh")
+			dir := vaultDir(e.root, "fresh")
 			out, gerr := exec.Command("git", "-C", dir, "-c", "safe.directory=*", "log", "--format=%s").CombinedOutput()
 			if gerr != nil || !strings.Contains(string(out), "original history") {
 				t.Errorf("history of the imported %s repository is not readable: %v\n%s", tc.name, gerr, out)
@@ -124,7 +124,7 @@ func TestImportKeepsHistoryOfAnEmptiedVault(t *testing.T) {
 	if _, err := cl.Apply(ctx, api.ApplyRequest{Reason: "rm", Ops: []api.Op{{Op: api.OpRemove, Path: "precious.md", SHA256: &sum, Force: true}}}); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(e.root, "fresh")
+	dir := vaultDir(e.root, "fresh")
 	if log := git(t, dir, "log", "--all", "--format=%H", "--", "precious.md"); strings.TrimSpace(log) == "" {
 		t.Fatal("setup: the note is not in the history")
 	}
@@ -136,7 +136,7 @@ func TestImportKeepsHistoryOfAnEmptiedVault(t *testing.T) {
 	if resp.Replaced != "" {
 		return // the old repository was kept
 	}
-	if m, _ := filepath.Glob(filepath.Join(e.root, ".fresh.replaced-*")); len(m) > 0 {
+	if m, _ := filepath.Glob(filepath.Join(e.root, "vaults", ".fresh.replaced-*")); len(m) > 0 {
 		return
 	}
 	t.Fatalf("an import without --force replaced a vault with history (a deleted note) and kept nothing: %+v", resp)
@@ -169,10 +169,10 @@ func TestImportClientDisconnect(t *testing.T) {
 		t.Fatal("a truncated upload was accepted")
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for len(stagingLeftovers(t, e.root)) > 0 && time.Now().Before(deadline) {
+	for len(stagingLeftovers(t, filepath.Join(e.root, "vaults"))) > 0 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if left := stagingLeftovers(t, e.root); len(left) > 0 {
+	if left := stagingLeftovers(t, filepath.Join(e.root, "vaults")); len(left) > 0 {
 		t.Fatalf("staging directories left behind: %v", left)
 	}
 	if _, err := e.client(token, "fresh").Status(ctx); err != nil {
@@ -196,7 +196,7 @@ func TestImportCountsImplicitDirectories(t *testing.T) {
 		return
 	}
 	dirs := 0
-	filepath.WalkDir(filepath.Join(e.root, "fresh"), func(p string, d os.DirEntry, err error) error {
+	filepath.WalkDir(vaultDir(e.root, "fresh"), func(p string, d os.DirEntry, err error) error {
 		if err == nil && d.IsDir() && d.Name() != ".git" && !strings.Contains(p, "/.git/") {
 			dirs++
 		}
@@ -284,7 +284,7 @@ func TestImportKeepsEveryReplacedDirectoryAndModes(t *testing.T) {
 			t.Errorf("%s is gone: %v", k, err)
 		}
 	}
-	if st, err := os.Stat(filepath.Join(e.root, "fresh")); err != nil || st.Mode().Perm() != 0o755 {
+	if st, err := os.Stat(vaultDir(e.root, "fresh")); err != nil || st.Mode().Perm() != 0o755 {
 		t.Errorf("vault directory mode %v %v, want 0755", st.Mode().Perm(), err)
 	}
 }
@@ -311,7 +311,7 @@ func TestImportBrokenRepositoryIsRolledBack(t *testing.T) {
 	if err == nil {
 		t.Fatal("a repository without its objects was accepted")
 	}
-	if b, rerr := os.ReadFile(filepath.Join(e.root, "fresh", "codex-mem", "topic", "keep.md")); rerr != nil || string(b) != noteBody {
+	if b, rerr := os.ReadFile(filepath.Join(vaultDir(e.root, "fresh"), "codex-mem", "topic", "keep.md")); rerr != nil || string(b) != noteBody {
 		t.Fatalf("the old content is not back: %v", rerr)
 	}
 	if r, serr := e.client(token, "fresh").Search(ctx, api.SearchRequest{Query: "xylophone-import-words"}); serr != nil || len(r.Hits) != 1 {
@@ -319,7 +319,7 @@ func TestImportBrokenRepositoryIsRolledBack(t *testing.T) {
 	}
 	writeNote(t, e.client(token, "fresh"), "codex-mem/topic/after.md", "# After\n")
 	for _, pat := range []string{".fresh.import-*", ".fresh.import-failed-*", ".fresh.replaced-*"} {
-		if m, _ := filepath.Glob(filepath.Join(e.root, pat)); len(m) > 0 {
+		if m, _ := filepath.Glob(filepath.Join(e.root, "vaults", pat)); len(m) > 0 {
 			t.Errorf("%s left behind: %v", pat, m)
 		}
 	}
@@ -330,12 +330,11 @@ func TestImportBrokenRepositoryIsRolledBack(t *testing.T) {
 // startup; a missing directory alone, or a kept replaced directory alone, is
 // left as it is; stale staging directories are removed.
 func TestRecoverInterruptedImports(t *testing.T) {
-	root := t.TempDir()
-	cfg := &config.Config{DataDir: root, ScanInterval: time.Second, ExternalQuiet: time.Second}
-	cfg, err := cfg.Parse([]byte("vaults:\n  - {name: died}\n  - {name: fresh}\n  - {name: kept}\ncallers:\n  - {name: a, token_sha256: " + auth.HashToken("x") + "}\n"))
-	_ = err
-	if cfg == nil {
-		t.Fatal(err)
+	root := t.TempDir() // the directory that holds the vault directories
+	cfg := &config.Config{DataDir: filepath.Dir(root), ScanInterval: time.Second, ExternalQuiet: time.Second}
+	var vaults []catalog.Vault
+	for _, n := range []string{"died", "fresh", "kept"} {
+		vaults = append(vaults, catalog.Vault{Name: n, Dir: filepath.Join(root, n)})
 	}
 	mk := func(rel, body string) {
 		p := filepath.Join(root, rel)
@@ -357,7 +356,7 @@ func TestRecoverInterruptedImports(t *testing.T) {
 	for _, d := range []string{".died.import-123", ".kept.import-failed-9"} {
 		os.Chtimes(filepath.Join(root, d), old, old)
 	}
-	recoverInterruptedImports(cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	recoverInterruptedImports(cfg, vaults, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 
 	if b, err := os.ReadFile(filepath.Join(root, "died", "note.md")); err != nil || string(b) != "old newest" {
 		t.Errorf("the interrupted swap was not repaired: %q %v", b, err)
@@ -384,9 +383,8 @@ func TestRecoverInterruptedImports(t *testing.T) {
 	ro := t.TempDir()
 	os.MkdirAll(filepath.Join(ro, ".r.replaced-20260101T000000.000000001Z"), 0o755)
 	os.MkdirAll(filepath.Join(ro, ".r.import-1"), 0o755)
-	roCfg := &config.Config{DataDir: ro, ReadOnly: true, ScanInterval: time.Second, ExternalQuiet: time.Second}
-	roCfg, _ = roCfg.Parse([]byte("vaults:\n  - {name: r}\ncallers:\n  - {name: a, token_sha256: " + auth.HashToken("x") + "}\n"))
-	recoverInterruptedImports(roCfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	roCfg := &config.Config{DataDir: filepath.Dir(ro), ReadOnly: true, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	recoverInterruptedImports(roCfg, []catalog.Vault{{Name: "r", Dir: filepath.Join(ro, "r")}}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if _, err := os.Stat(filepath.Join(ro, "r")); !os.IsNotExist(err) {
 		t.Error("a read-only server restored a vault")
 	}
@@ -425,7 +423,7 @@ func TestImportStalledUploadIsGivenUp(t *testing.T) {
 	if _, err := e.client(token, "fresh").Status(context.Background()); err != nil {
 		t.Errorf("the vault stopped serving: %v", err)
 	}
-	if left := stagingLeftovers(t, e.root); len(left) > 0 {
+	if left := stagingLeftovers(t, filepath.Join(e.root, "vaults")); len(left) > 0 {
 		t.Errorf("staging left: %v", left)
 	}
 }

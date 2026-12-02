@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
+	"log/slog"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 )
 
@@ -24,74 +27,64 @@ func reset(t *testing.T, stdin string, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func accounts(t *testing.T) []config.AdminAccount {
+func accounts(t *testing.T) []catalog.AdminAccount {
 	t.Helper()
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg.AdminAccounts
+	s, _ := load(t, os.Getenv("OBS_DATA_DIR"))
+	return s.AdminAccounts
 }
+
+var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 func TestAdminPasswordResetCreatesAndResets(t *testing.T) {
 	lowCost(t)
-	path := adminKeyEnv(t)
-	initial := config.InitialPasswordPath(path)
-	if err := os.WriteFile(initial, []byte("initial\n"), 0o600); err != nil {
+	dir := adminKeyEnv(t)
+	// The server's initial account, with its password file.
+	c, err := catalog.Open(context.Background(), catalog.Options{DataDir: dir, Logger: quietLog})
+	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := reset(t, "first long password\n", "--name", "admin", "--stdin")
-	if err != nil || !strings.Contains(out, "created admin account admin") {
+	hash, _ := config.HashAdminPassword("initial password")
+	if created, err := c.EnsureInitialAdmin(context.Background(), "admin", "initial password", hash); err != nil || !created {
+		t.Fatal(created, err)
+	}
+	initial := c.InitialPasswordPath()
+	c.Close()
+
+	out, err := reset(t, "first long password\n", "--name", "ops", "--stdin")
+	if err != nil || !strings.Contains(out, "created admin account ops") {
 		t.Fatalf("create: %q %v", out, err)
+	}
+	if _, err := os.Stat(initial); err != nil {
+		t.Errorf("resetting another account removed the initial password file: %v", err)
+	}
+	// Resetting the initial account clears must_change_password and removes the file.
+	out, err = reset(t, "second long password\r\n", "--name", "admin", "--stdin", "--data-dir", dir)
+	if err != nil || !strings.Contains(out, "reset the password of admin account admin") {
+		t.Fatalf("reset: %q %v", out, err)
 	}
 	if _, err := os.Stat(initial); !os.IsNotExist(err) {
 		t.Errorf("the initial password file survived the reset: %v", err)
 	}
 	a := accounts(t)
-	if len(a) != 1 || a[0].Name != "admin" || a[0].MustChangePassword || !config.CheckAdminPassword(a[0].PasswordBcrypt, "first long password") {
+	if len(a) != 2 || a[0].Name != "admin" || a[0].MustChangePassword || !config.CheckAdminPassword(a[0].PasswordBcrypt, "second long password") ||
+		!config.CheckAdminPassword(a[1].PasswordBcrypt, "first long password") {
 		t.Fatalf("accounts = %+v", a)
 	}
-	// Reset an account that must change its password: the flag is cleared.
-	a[0].MustChangePassword = true
-	cfg, _ := config.Load()
-	if _, err := cfg.TransactAdminAccounts(func(x *[]config.AdminAccount) error { *x = a; return nil }, config.Steps{}); err != nil {
-		t.Fatal(err)
-	}
-	out, err = reset(t, "second long password\r\n", "--name", "admin", "--stdin", "--config", path)
-	if err != nil || !strings.Contains(out, "reset the password of admin account admin") {
-		t.Fatalf("reset: %q %v", out, err)
-	}
-	a = accounts(t)
-	if len(a) != 1 || a[0].MustChangePassword || !config.CheckAdminPassword(a[0].PasswordBcrypt, "second long password") {
-		t.Fatalf("accounts = %+v", a)
-	}
-	// Each change is one history commit by local; no password or hash in messages.
-	log := gitOut(t, path, "log", "--format=%an|%s|%b")
-	if !strings.Contains(log, "local|admin-password.reset admin|") || strings.Count(log, "admin-password.reset admin") != 2 {
-		t.Errorf("history:\n%s", log)
-	}
-	for _, secret := range []string{"first long password", "second long password", a[0].PasswordBcrypt} {
-		if strings.Contains(log, secret) || strings.Contains(out, secret) {
-			t.Errorf("a secret reached the history or the output: %q", secret)
+	// Each change is one audit row by local; no password or hash in it.
+	_, audit := load(t, dir)
+	var ops []string
+	for _, e := range audit {
+		ops = append(ops, e.Actor+"|"+e.Op+" "+e.Target)
+		for _, secret := range []string{"first long password", "second long password", a[0].PasswordBcrypt, a[1].PasswordBcrypt} {
+			if strings.Contains(e.Detail, secret) || strings.Contains(out, secret) {
+				t.Errorf("a secret reached the audit or the output: %q", secret)
+			}
 		}
 	}
-	raw, _ := os.ReadFile(path)
-	if strings.Contains(string(raw), "long password") || !strings.Contains(string(raw), "# kept") {
-		t.Errorf("config:\n%s", raw)
+	if got := strings.Join(ops, ","); got != "local|admin-password.reset admin,local|admin-password.reset ops,local|admin-account.initial admin" {
+		t.Errorf("audit = %s", got)
 	}
 }
-
-func gitOut(t *testing.T, cfgPath string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dirOf(cfgPath)}, args...)...)
-	b, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, b)
-	}
-	return string(b)
-}
-
-func dirOf(p string) string { return p[:strings.LastIndex(p, "/")] }
 
 func TestAdminPasswordResetRules(t *testing.T) {
 	lowCost(t)

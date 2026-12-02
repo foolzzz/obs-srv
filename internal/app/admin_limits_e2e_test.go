@@ -8,10 +8,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -32,37 +33,31 @@ func TestPasswdWrongOldPasswordIsRateLimited(t *testing.T) {
 }
 
 // The operator ran with admin keys only, then revoked the last one with the
-// local command (or removed the account by hand). The next restart brings
-// the initial admin account back, with only a log line.
+// local command. The next start must not bring an initial admin account back.
 func TestDefaultAccountNotRecreatedAfterTheLastKeyIsRevoked(t *testing.T) {
 	e := startAdmin(t) // admin key "root", no account
-	if strings.Contains(string(e.file(t)), "admin_accounts") {
-		t.Fatal("precondition: an account exists")
-	}
-	if _, err := e.cfg(t).EditAdmins(func(a *[]config.Admin) error { *a = nil; return nil }); err != nil {
+	if err := external(t, e.root, nil).RevokeAdminKey(context.Background(), catalogLocal, "root"); err != nil {
 		t.Fatal(err)
 	}
-	restartOn(t, e) // a second server started on the same config file
-	if strings.Contains(string(e.file(t)), "admin_accounts") {
-		t.Errorf("a restart re-created the default account after the operator revoked every admin credential:\n%s", e.file(t))
+	restartOn(t, e)
+	if s, _ := external(t, e.root, nil).Load(context.Background()); len(s.AdminAccounts) != 0 {
+		t.Errorf("a restart created an admin account after the operator revoked every admin credential: %+v", s.AdminAccounts)
+	}
+	if _, err := os.Stat(filepath.Join(e.root, catalog.InitialAdminPasswordFile)); err == nil {
+		t.Error("a restart wrote an initial password file")
 	}
 }
 
-// restartOn starts another server on e's config file (new vault root, new
-// ports) and points e at its admin port.
+// restartOn stops e's server and starts another one on the same data
+// directory (new ports) and points e at it.
 func restartOn(t *testing.T, e *adminEnv) {
 	t.Helper()
-	root := t.TempDir()
+	e.stop()
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	aln, _ := net.Listen("tcp", "127.0.0.1:0")
-	base := &config.Config{
-		DataDir: root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), ConfigFile: e.cfgPath,
+	cfg := &config.Config{
+		DataDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), Seed: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
-	}
-	raw, _ := os.ReadFile(e.cfgPath)
-	cfg, err := base.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -79,5 +74,6 @@ func restartOn(t *testing.T, e *adminEnv) {
 		resp.Body.Close()
 		return resp.StatusCode == 200
 	})
+	e.base = "http://" + ln.Addr().String()
 	e.adminBase = "http://" + aln.Addr().String()
 }
