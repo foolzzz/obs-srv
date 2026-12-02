@@ -11,9 +11,9 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// A legacy caller (callers:) is bound to the vault "default" only. Adding a
-// vault through the admin interface must not silently grant it access, and the
-// admin interface cannot unbind a legacy caller.
+// A caller of the seed (callers:) is bound to the vault "default" only.
+// Adding a vault through the admin interface must not silently grant it
+// access.
 func TestVaultAddDoesNotGrantLegacyCallers(t *testing.T) {
 	e := startAdmin(t)
 	ctx := context.Background()
@@ -30,8 +30,8 @@ func TestVaultAddDoesNotGrantLegacyCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, k := range keys.Keys {
-		if k.Legacy && len(k.Vaults) != 1 {
-			t.Errorf("legacy key %s is bound to %v", k.Name, k.Vaults)
+		if k.User == "legacy" && (len(k.Vaults) != 1 || k.Vaults[0] != "default") {
+			t.Errorf("the seeded caller's key %s is bound to %v", k.Name, k.Vaults)
 		}
 	}
 }
@@ -75,11 +75,6 @@ func TestAdminListenerMustBeBoundToLoopback(t *testing.T) {
 		t.Skipf("cannot listen on all interfaces: %v", err)
 	}
 	cfg := &config.Config{DataDir: t.TempDir(), ScanInterval: time.Second, ExternalQuiet: time.Second}
-	raw := []byte("callers:\n  - {name: a, token_sha256: " + hashA + "}\n")
-	cfg, err = cfg.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
 	mainLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -89,5 +84,3 @@ func TestAdminListenerMustBeBoundToLoopback(t *testing.T) {
 		t.Fatal("an admin listener on 0.0.0.0 was accepted")
 	}
 }
-
-const hashA = "0000000000000000000000000000000000000000000000000000000000000000"

@@ -16,17 +16,25 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/catalog"
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/pkg/api"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// vaultsEnv is a running server seeded from a YAML text. root is the data
+// directory; vaults live in root/vaults/<name>.
 type vaultsEnv struct {
 	root, cfgPath, base, metricsBase string
 	ctl                              *Control
 }
+
+// cat is the running server's catalog: changes through it apply at once.
+func (e *vaultsEnv) cat() *catalog.Catalog { return e.ctl.Catalog() }
+
+// admin is the actor of changes made in tests.
+var testAdmin = catalog.Actor{Name: "test", Source: "127.0.0.1"}
 
 func tok(name string) string { return "tok-" + name }
 
@@ -80,14 +88,9 @@ func startVaultsEvery(t *testing.T, yamlText string, reloadEvery time.Duration) 
 		t.Fatal(err)
 	}
 	e.metricsBase = "http://" + mln.Addr().String()
-	base := &config.Config{
-		DataDir: e.root, Listen: ln.Addr().String(), ConfigFile: e.cfgPath,
+	cfg := &config.Config{
+		DataDir: e.root, Listen: ln.Addr().String(), Seed: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
-	}
-	raw, _ := os.ReadFile(e.cfgPath)
-	cfg, err := base.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -122,15 +125,6 @@ func startVaultsEvery(t *testing.T, yamlText string, reloadEvery time.Duration) 
 
 func (e *vaultsEnv) client(key, vault string) *api.Client {
 	return &api.Client{BaseURL: e.base, Token: tok(key), Vault: vault}
-}
-
-// setConfig rewrites the config file and reloads it now.
-func (e *vaultsEnv) setConfig(t *testing.T, yamlText string) error {
-	t.Helper()
-	if err := os.WriteFile(e.cfgPath, []byte(yamlText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return e.ctl.Reload()
 }
 
 func (e *vaultsEnv) metrics(t *testing.T) string {
@@ -323,8 +317,22 @@ func TestWhoami(t *testing.T) {
 		t.Fatal(err)
 	}
 	if w.User != "alice" || w.Key != "both" || w.Expires != nil || len(w.Vaults) != 2 ||
-		w.Vaults[0] != (api.VaultGrant{Name: "alpha", Description: "Alpha notes"}) || w.Vaults[1].Name != "beta" {
+		w.Vaults[0].Name != "alpha" || w.Vaults[0].Description != "Alpha notes" || w.Vaults[1].Name != "beta" {
 		t.Errorf("whoami = %+v", w)
+	}
+	// A seeded vault keeps the old built-in spaces, shown with their rules.
+	var spaces []string
+	for _, sp := range w.Vaults[0].Spaces {
+		spaces = append(spaces, fmt.Sprintf("%s %s %s git=%v search=%v untrusted=%v", sp.Name, sp.Prefix, sp.Write, sp.Git, sp.Search, sp.Untrusted))
+	}
+	want := []string{
+		"codex-mem codex-mem/ allow git=true search=true untrusted=false",
+		"generated generated/ registered git=false search=false untrusted=false",
+		"inbox inbox/ allow git=false search=false untrusted=true",
+		"mine mine/ flag git=true search=true untrusted=false",
+	}
+	if !reflect.DeepEqual(spaces, want) {
+		t.Errorf("spaces = %q, want %q", spaces, want)
 	}
 	w, err = e.client("onlybeta", "").Whoami(context.Background())
 	if err != nil || !reflect.DeepEqual(vaultNames(w.Vaults), []string{"beta"}) {
@@ -387,10 +395,10 @@ func TestVaultIsolation(t *testing.T) {
 		t.Error("edit in alpha changed beta")
 	}
 	// Each vault has its own git repository.
-	if _, err := os.Stat(filepath.Join(e.root, "alpha", ".git")); err != nil {
+	if _, err := os.Stat(filepath.Join(vaultDir(e.root, "alpha"), ".git")); err != nil {
 		t.Errorf("alpha repo: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(e.root, "beta", ".git")); err != nil {
+	if _, err := os.Stat(filepath.Join(vaultDir(e.root, "beta"), ".git")); err != nil {
 		t.Errorf("beta repo: %v", err)
 	}
 }
@@ -467,7 +475,7 @@ func TestGitAuthorAndHistoryKey(t *testing.T) {
 	ctx := context.Background()
 	cl := e.client("both", "alpha")
 	writeNote(t, cl, "codex-mem/topic/who.md", "# Who\n")
-	if got := gitAuthors(t, filepath.Join(e.root, "alpha")); got[0] != "alice <both@obs-srv.local>" {
+	if got := gitAuthors(t, vaultDir(e.root, "alpha")); got[0] != "alice <both@obs-srv.local>" {
 		t.Errorf("author = %q", got[0])
 	}
 	h, err := cl.History(ctx, api.HistoryRequest{Path: "codex-mem/topic/who.md"})
@@ -480,29 +488,32 @@ func TestGitAuthorAndHistoryKey(t *testing.T) {
 	}
 	// A legacy caller keeps its old author and email.
 	writeNote(t, e.client("legacy", "default"), "codex-mem/topic/legacy.md", "# Legacy\n")
-	if got := gitAuthors(t, filepath.Join(e.root, "default")); got[0] != "legacy <legacy@obs-srv.local>" {
+	if got := gitAuthors(t, vaultDir(e.root, "default")); got[0] != "legacy <legacy@obs-srv.local>" {
 		t.Errorf("legacy author = %q", got[0])
 	}
 }
 
-func TestHotReload(t *testing.T) {
+// Every catalog change applies at once: keys, bindings, descriptions, vaults.
+func TestCatalogChangesApplyLive(t *testing.T) {
 	e := startVaults(t, baseYAML())
 	ctx := context.Background()
+	c := e.cat()
 	writeNote(t, e.client("both", "alpha"), "codex-mem/topic/keep.md", "# Keep\n\nkeepword\n")
 
-	// A new key works after a reload, and a revoked one stops working.
-	withNew := strings.Replace(baseYAML(), "  - name: bob\n", "  - name: carol\n    keys:\n      - "+keyYAML("fresh", "alpha")+"\n  - name: bob\n", 1)
+	// A new key works at once, and a revoked one stops working.
 	if _, err := e.client("fresh", "").Whoami(ctx); !api.IsCode(err, api.CodeUnauthorized) {
-		t.Fatalf("fresh key before reload: %v", err)
+		t.Fatalf("fresh key before it exists: %v", err)
 	}
-	if err := e.setConfig(t, withNew); err != nil {
+	if _, err := c.AddUser(ctx, testAdmin, "carol"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AddKey(ctx, testAdmin, catalog.KeyInput{User: "carol", Name: "fresh", SHA256: auth.HashToken(tok("fresh")), Vaults: []string{"alpha"}}); err != nil {
 		t.Fatal(err)
 	}
 	if w, err := e.client("fresh", "").Whoami(ctx); err != nil || w.User != "carol" {
-		t.Fatalf("fresh key after reload: %+v, %v", w, err)
+		t.Fatalf("fresh key: %+v, %v", w, err)
 	}
-	revoked := strings.Replace(withNew, "      - "+keyYAML("fresh", "alpha")+"\n", "      - "+keyYAML("fresh2", "alpha")+"\n", 1)
-	if err := e.setConfig(t, revoked); err != nil {
+	if _, err := c.RevokeKey(ctx, testAdmin, "carol", "fresh"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.client("fresh", "").Whoami(ctx); !api.IsCode(err, api.CodeUnauthorized) {
@@ -510,9 +521,10 @@ func TestHotReload(t *testing.T) {
 	}
 
 	// Rebinding and descriptions apply without a restart.
-	rebound := strings.Replace(revoked, keyYAML("onlyalpha", "alpha"), keyYAML("onlyalpha", "alpha", "beta"), 1)
-	rebound = strings.Replace(rebound, `description: "Alpha notes"`, `description: "Alpha, edited"`, 1)
-	if err := e.setConfig(t, rebound); err != nil {
+	if _, err := c.BindKey(ctx, testAdmin, "alice", "onlyalpha", "beta"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateVault(ctx, testAdmin, "alpha", "Alpha, edited"); err != nil {
 		t.Fatal(err)
 	}
 	w, err := e.client("onlyalpha", "").Whoami(ctx)
@@ -520,90 +532,128 @@ func TestHotReload(t *testing.T) {
 		t.Errorf("rebound whoami = %+v, %v", w, err)
 	}
 
-	// An invalid config leaves the running one in place.
-	bad := strings.Replace(rebound, keyYAML("onlybeta", "beta"), keyYAML("onlybeta", "ghost"), 1)
-	if err := e.setConfig(t, bad); err == nil || !strings.Contains(err.Error(), "unknown vault") {
-		t.Fatalf("invalid config: err = %v", err)
+	// A refused change leaves everything in place.
+	if _, err := c.BindKey(ctx, testAdmin, "bob", "onlybeta", "ghost"); catalog.KindOf(err) != catalog.NotFound {
+		t.Fatalf("bind to an unknown vault: err = %v", err)
 	}
 	if _, err := e.client("onlyalpha", "").Whoami(ctx); err != nil {
-		t.Errorf("old config lost after an invalid reload: %v", err)
+		t.Errorf("served state lost after a refused change: %v", err)
 	}
-	if m := e.metrics(t); !strings.Contains(m, `obs_config_reload_total{result="error"} 1`) || !strings.Contains(m, `obs_config_reload_total{result="ok"} 3`) {
-		t.Errorf("reload metrics:\n%s", grepLines(m, "obs_config_reload"))
+	if m := e.metrics(t); !strings.Contains(m, `obs_catalog_changes_total{op="key.bind",result="not_found"} 1`) || !strings.Contains(m, `obs_catalog_changes_total{op="key.bind",result="ok"} 1`) {
+		t.Errorf("change metrics:\n%s", grepLines(m, "obs_catalog"))
 	}
 
 	// A new vault is usable right away; its directory is created and initialised.
-	withGamma := strings.Replace(rebound, "users:\n", "  - {name: gamma, description: \"Gamma notes\"}\nusers:\n", 1)
-	withGamma = strings.Replace(withGamma, keyYAML("onlybeta", "beta"), keyYAML("onlybeta", "beta", "gamma"), 1)
-	if err := e.setConfig(t, withGamma); err != nil {
+	if _, err := c.AddVault(ctx, testAdmin, catalog.VaultInput{Name: "gamma", Description: "Gamma notes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.BindKey(ctx, testAdmin, "bob", "onlybeta", "gamma"); err != nil {
 		t.Fatal(err)
 	}
 	gamma := e.client("onlybeta", "gamma")
-	writeNote(t, gamma, "codex-mem/topic/g.md", "# G\n\ngammaword\n")
+	writeNote(t, gamma, "topic/g.md", "# G\n\ngammaword\n")
 	if r, err := gamma.Search(ctx, api.SearchRequest{Query: "gammaword"}); err != nil || len(r.Hits) != 1 || r.Hits[0].Vault != "gamma" {
 		t.Errorf("gamma search: %+v, %v", r, err)
 	}
-	if _, err := os.Stat(filepath.Join(e.root, "gamma", ".git")); err != nil {
+	if _, err := os.Stat(filepath.Join(vaultDir(e.root, "gamma"), ".git")); err != nil {
 		t.Errorf("gamma repo: %v", err)
 	}
 
 	// A removed vault answers 403 and its data stays on disk.
-	if err := e.setConfig(t, rebound); err != nil {
+	if _, err := c.RemoveVault(ctx, testAdmin, "gamma", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gamma.Status(ctx); !api.IsCode(err, api.CodeForbidden) {
 		t.Errorf("removed vault: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(e.root, "gamma", "codex-mem", "topic", "g.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(vaultDir(e.root, "gamma"), "topic", "g.md")); err != nil {
 		t.Errorf("data of the removed vault is gone: %v", err)
 	}
 	// Existing vaults were not disturbed by any of it.
 	if r, err := e.client("both", "alpha").Search(ctx, api.SearchRequest{Query: "keepword"}); err != nil || len(r.Hits) != 1 {
-		t.Errorf("alpha after reloads: %+v, %v", r, err)
+		t.Errorf("alpha after the changes: %+v, %v", r, err)
 	}
 }
 
-func TestReloadKeepsDirAndSpaces(t *testing.T) {
+// A space change applies at once to its vault only: the vault is reindexed
+// with the new rules, the others keep running untouched.
+func TestSpaceChangesApplyLive(t *testing.T) {
 	e := startVaults(t, baseYAML())
-	moved := strings.Replace(baseYAML(), `{name: alpha, description: "Alpha notes"}`, `{name: alpha, description: "Alpha notes", dir: `+filepath.Join(e.root, "elsewhere")+`}`, 1)
-	if err := e.setConfig(t, moved); err != nil {
+	ctx := context.Background()
+	c := e.cat()
+	alpha, beta := e.client("both", "alpha"), e.client("both", "beta")
+	writeNote(t, alpha, "notes/a.md", "# A\n\nalphaword\n")
+	writeNote(t, beta, "codex-mem/topic/b.md", "# B\n\nbetaword\n")
+	betaBefore := e.ctl.h.hub.State().Vaults["beta"].API
+
+	// A deny space over notes/: writes there are refused, reads still work.
+	if _, err := c.AddSpace(ctx, testAdmin, "alpha", catalog.Space{Name: "notes", Prefix: "notes/", Write: catalog.WriteDeny, Git: true, SearchDefault: true, Description: "read only"}); err != nil {
 		t.Fatal(err)
 	}
-	// The change is not applied: alpha still serves its original directory.
-	writeNote(t, e.client("onlyalpha", ""), "codex-mem/topic/n.md", "# N\n")
-	if _, err := os.Stat(filepath.Join(e.root, "alpha", "codex-mem", "topic", "n.md")); err != nil {
-		t.Errorf("write went elsewhere: %v", err)
+	empty := ""
+	_, err := alpha.Apply(ctx, api.ApplyRequest{Reason: "x", Ops: []api.Op{{Op: api.OpWrite, Path: "notes/b.md", SHA256: &empty, Content: "# B\n"}}})
+	if !api.IsCode(err, api.CodeForbidden) {
+		t.Fatalf("write into a deny space: %v", err)
+	}
+	if r, err := alpha.Search(ctx, api.SearchRequest{Query: "alphaword"}); err != nil || len(r.Hits) != 1 || r.Hits[0].Space != "notes" {
+		t.Errorf("search after the space was added: %+v, %v", r, err)
+	}
+	// whoami shows the vault's spaces with their descriptions.
+	w, _ := e.client("both", "").Whoami(ctx)
+	var found bool
+	for _, g := range w.Vaults {
+		for _, sp := range g.Spaces {
+			found = found || (g.Name == "alpha" && sp.Name == "notes" && sp.Description == "read only" && sp.Write == "deny")
+		}
+	}
+	if !found {
+		t.Errorf("whoami lacks the new space: %+v", w.Vaults)
+	}
+	// Allowing writes applies at once too.
+	allow := catalog.WriteAllow
+	if _, err := c.UpdateSpace(ctx, testAdmin, "alpha", "notes", catalog.SpacePatch{Write: &allow}); err != nil {
+		t.Fatal(err)
+	}
+	writeNote(t, alpha, "notes/b.md", "# B\n")
+	// Removing it: notes/ falls back to the vault's root again.
+	if _, err := c.RemoveSpace(ctx, testAdmin, "alpha", "notes"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := alpha.Search(ctx, api.SearchRequest{Query: "alphaword"}); err != nil || len(r.Hits) != 1 || r.Hits[0].Space != "root" {
+		t.Errorf("search after the space was removed: %+v, %v", r, err)
+	}
+	// beta kept its service throughout.
+	if e.ctl.h.hub.State().Vaults["beta"].API != betaBefore {
+		t.Error("a space change in alpha restarted beta")
+	}
+	if r, err := beta.Search(ctx, api.SearchRequest{Query: "betaword"}); err != nil || len(r.Hits) != 1 {
+		t.Errorf("beta: %+v, %v", r, err)
 	}
 }
 
-func TestConfigFilePolling(t *testing.T) {
+// A local command changes the catalog from another process; the server's
+// watcher applies it within its interval.
+func TestCatalogWatchPicksUpLocalChanges(t *testing.T) {
 	e := startVaultsEvery(t, baseYAML(), 50*time.Millisecond)
 	ctx := context.Background()
-	withNew := strings.Replace(baseYAML(), "  - name: bob\n", "  - name: carol\n    keys:\n      - "+keyYAML("polled", "alpha")+"\n  - name: bob\n", 1)
-	if err := os.WriteFile(e.cfgPath, []byte(withNew), 0o600); err != nil {
+	local := external(t, e.root, nil)
+	if _, err := local.AddUser(ctx, catalogLocal, "carol"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 10*time.Second, "the polled config to apply", func() bool {
+	if _, err := local.AddKey(ctx, catalogLocal, catalog.KeyInput{User: "carol", Name: "polled", SHA256: auth.HashToken(tok("polled")), Vaults: []string{"alpha"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Second, "the local change to apply", func() bool {
 		_, err := e.client("polled", "").Whoami(ctx)
 		return err == nil
 	})
-	// Garbage is rejected once and the old config keeps serving.
-	if err := os.WriteFile(e.cfgPath, []byte("users: [\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, 10*time.Second, "the bad config to be counted", func() bool {
-		return strings.Contains(e.metrics(t), `obs_config_reload_total{result="error"} 1`)
-	})
-	if _, err := e.client("polled", "").Whoami(ctx); err != nil {
-		t.Errorf("old config lost: %v", err)
-	}
-	time.Sleep(300 * time.Millisecond) // the same bad content is not retried on every poll
-	if m := e.metrics(t); !strings.Contains(m, `obs_config_reload_total{result="error"} 1`) {
-		t.Errorf("bad config counted again:\n%s", grepLines(m, "obs_config_reload"))
+	if m := e.metrics(t); !strings.Contains(m, `obs_catalog_refresh_total{result="ok"}`) {
+		t.Errorf("refresh metrics:\n%s", grepLines(m, "obs_catalog"))
 	}
 }
 
-// Requests in flight while configs are swapped must not race; run with -race.
+// Requests in flight while the served state is swapped (and alpha's runner
+// replaced by a space change) must not race; run with -race.
 func TestReloadWhileServing(t *testing.T) {
 	e := startVaults(t, baseYAML())
 	ctx := context.Background()
@@ -624,11 +674,14 @@ func TestReloadWhileServing(t *testing.T) {
 		}
 	}()
 	for i := 0; i < 6; i++ {
-		y := baseYAML()
-		if i%2 == 0 {
-			y = strings.Replace(y, `description: "Alpha notes"`, fmt.Sprintf(`description: "Alpha %d"`, i), 1)
+		if _, err := e.cat().UpdateVault(ctx, testAdmin, "alpha", fmt.Sprintf("Alpha %d", i)); err != nil {
+			t.Error(err)
 		}
-		if err := e.setConfig(t, y); err != nil {
+		if i%2 == 0 {
+			if _, err := e.cat().AddSpace(ctx, testAdmin, "alpha", catalog.Space{Name: "s", Prefix: "s/", Git: true, SearchDefault: true}); err != nil {
+				t.Error(err)
+			}
+		} else if _, err := e.cat().RemoveSpace(ctx, testAdmin, "alpha", "s"); err != nil {
 			t.Error(err)
 		}
 	}
@@ -710,16 +763,14 @@ func TestMCPVaults(t *testing.T) {
 	}
 
 	// Rebinding takes effect on the next call of an open session.
-	narrowed := strings.Replace(baseYAML(), keyYAML("both", "alpha", "beta"), keyYAML("both", "alpha"), 1)
-	if err := e.setConfig(t, narrowed); err != nil {
+	if _, err := e.cat().UnbindKey(ctx, testAdmin, "alice", "both", "beta"); err != nil {
 		t.Fatal(err)
 	}
 	if out, isErr := call(sess, "obs_read", map[string]any{"paths": []string{"codex-mem/topic/m.md"}, "vault": "beta"}); !isErr || !strings.Contains(out, "forbidden") {
 		t.Errorf("unbound after reload: %v %s", isErr, out)
 	}
 	// A revoked key fails on the next call of an open session.
-	revoked := strings.Replace(narrowed, keyYAML("both", "alpha"), keyYAML("renamed", "alpha"), 1)
-	if err := e.setConfig(t, revoked); err != nil {
+	if _, err := e.cat().RevokeKey(ctx, testAdmin, "alice", "both"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "obs_status", Arguments: map[string]any{}}); err == nil {
@@ -804,27 +855,33 @@ users:
 	}
 }
 
-// A reload that fails for a reason that may pass later (the new vault's
-// directory cannot be created yet) is retried by the next poll.
-func TestPollRetriesATransientApplyFailure(t *testing.T) {
+// A local change the server cannot apply yet (the new vault's directory
+// cannot be created) is retried by the watcher until it can.
+func TestWatchRetriesATransientApplyFailure(t *testing.T) {
 	e := startVaultsEvery(t, baseYAML(), 50*time.Millisecond)
-	blocker := filepath.Join(e.root, "blocker")
+	blocker := filepath.Join(t.TempDir(), "blocker")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	y := strings.Replace(baseYAML(), "users:\n", "  - {name: gamma, dir: "+filepath.Join(blocker, "sub")+"}\nusers:\n", 1)
-	y = strings.Replace(y, keyYAML("onlybeta", "beta"), keyYAML("onlybeta", "beta", "gamma"), 1)
-	if err := os.WriteFile(e.cfgPath, []byte(y), 0o600); err != nil {
+	ctx := context.Background()
+	local := external(t, e.root, nil)
+	if _, err := local.AddVault(ctx, catalogLocal, catalog.VaultInput{Name: "gamma", Dir: filepath.Join(blocker, "sub")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.BindKey(ctx, catalogLocal, "bob", "onlybeta", "gamma"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, "the first failed attempt", func() bool {
-		return strings.Contains(e.metrics(t), `obs_config_reload_total{result="error"}`)
+		return strings.Contains(e.metrics(t), `obs_catalog_refresh_total{result="error"}`)
 	})
+	if _, err := e.client("onlybeta", "beta").Status(ctx); err != nil {
+		t.Errorf("the served state was lost: %v", err)
+	}
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, "the retry to succeed", func() bool {
-		_, err := e.client("onlybeta", "gamma").Status(context.Background())
+		_, err := e.client("onlybeta", "gamma").Status(ctx)
 		return err == nil
 	})
 }
