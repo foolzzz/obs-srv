@@ -16,6 +16,7 @@ import (
 	"github.com/foolzzz/obs-srv/internal/config"
 	"github.com/foolzzz/obs-srv/internal/metrics"
 	"github.com/foolzzz/obs-srv/internal/spaces"
+	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
 // DefaultReloadInterval is how often the config file is checked for changes.
@@ -37,6 +38,10 @@ type host struct {
 	mu       sync.Mutex // serialises apply; guards the fields below
 	running  map[string]*runner
 	lastHash string // content hash of the last config file seen
+
+	// importHook, if set, runs between the directory swap and the start of the
+	// imported space (a test seam: it can fail or stall that window).
+	importHook func() error
 }
 
 // runner is one served space and its background loop.
@@ -185,7 +190,117 @@ func (h *host) spaceData(name string) (admin.SpaceData, bool) {
 	if r == nil {
 		return admin.SpaceData{}, false
 	}
-	return admin.SpaceData{Dir: r.spec.Dir, WithLock: r.app.store.WithWriteLock}, true
+	return admin.SpaceData{
+		Dir: r.spec.Dir, WithLock: r.app.store.WithWriteLock,
+		Status: func() (bool, string, int) {
+			ok, why := r.app.ready()
+			notes := 0
+			if snap := r.app.ix.Current(); snap != nil {
+				notes = len(snap.Notes)
+			}
+			return ok, why, notes
+		},
+	}, true
+}
+
+// importSpace makes the extracted directory tmp (on the same volume as the
+// space) the content of the running space name, for the admin import. Only
+// that space stops serving, and only for the swap and the index rebuild; the
+// others are untouched. Any failure puts the old directory back and starts the
+// old space again, so the space is left as it was. The previous directory is
+// returned as replaced when it held content and is kept next to the space
+// (force only: without force the space had to be empty and nothing is kept).
+func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (replaced string, err error) {
+	if h.base.ReadOnly {
+		return "", api.Errorf(api.CodeReadOnly, "the server is read-only")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock() // also keeps config reloads from running meanwhile
+	old := h.running[name]
+	if old == nil {
+		return "", api.Errorf(api.CodeNotFound, "no space %q", name)
+	}
+	dir := old.spec.Dir
+	if !force {
+		if empty, err := admin.SpaceIsEmpty(ctx, dir); err != nil {
+			return "", err
+		} else if !empty {
+			return "", api.Errorf(api.CodeConflict, "space %q is not empty; import with force to replace it", name)
+		}
+	}
+	served := h.hub.State()
+	setServed := func(sp *spaces.Space) {
+		m := make(map[string]*spaces.Space, len(served.Spaces)+1)
+		for n, s := range served.Spaces {
+			if n != name {
+				m[n] = s
+			}
+		}
+		if sp != nil {
+			m[name] = sp
+		}
+		served = &spaces.State{Auth: h.hub.State().Auth, Spaces: m}
+		h.hub.Swap(served)
+	}
+
+	setServed(nil) // this space stops answering; the others carry on
+	h.stop(old)    // its loop ends and no commit of external edits runs
+	restoreOld := func(cause error) (string, error) {
+		nr, serr := h.start(old.spec, h.base)
+		if serr != nil {
+			h.log.Error("import: restarting the previous space failed", "space", name, "err", serr.Error())
+			delete(h.running, name)
+			return "", fmt.Errorf("%w; restarting the previous space also failed: %v", cause, serr)
+		}
+		h.running[name] = nr
+		setServed(nr.space)
+		return "", cause
+	}
+
+	backup := filepath.Join(filepath.Dir(dir), "."+name+".replaced-"+time.Now().UTC().Format("20060102T150405Z"))
+	swapErr := old.app.store.WithWriteLock(ctx, func() error {
+		if err := os.Rename(dir, backup); err != nil {
+			return fmt.Errorf("move the current space aside: %w", err)
+		}
+		if err := os.Rename(tmp, dir); err != nil {
+			if rerr := os.Rename(backup, dir); rerr != nil {
+				return fmt.Errorf("move the import into place: %w (and putting the old space back failed: %v)", err, rerr)
+			}
+			return fmt.Errorf("move the import into place: %w", err)
+		}
+		return nil
+	})
+	if swapErr != nil {
+		return restoreOld(swapErr)
+	}
+	var startErr error
+	var nr *runner
+	if h.importHook != nil {
+		startErr = h.importHook()
+	}
+	if startErr == nil {
+		nr, startErr = h.start(old.spec, h.base) // git init if needed, index rebuild
+	}
+	if startErr != nil {
+		// Put the old content back: the import goes to a side directory.
+		failed := filepath.Join(filepath.Dir(dir), "."+name+".import-failed-"+time.Now().UTC().Format("20060102T150405Z"))
+		if err := os.Rename(dir, failed); err == nil {
+			if err := os.Rename(backup, dir); err != nil {
+				h.log.Error("import: putting the old space back failed", "space", name, "err", err.Error())
+				return "", fmt.Errorf("start the imported space: %w; the previous content is in %s", startErr, backup)
+			}
+			_ = os.RemoveAll(failed)
+		}
+		return restoreOld(fmt.Errorf("start the imported space: %w", startErr))
+	}
+	h.running[name] = nr
+	setServed(nr.space)
+	// What was replaced is only worth keeping when it held something.
+	if empty, err := admin.SpaceIsEmpty(ctx, backup); err == nil && empty {
+		_ = os.RemoveAll(backup)
+		return "", nil
+	}
+	return backup, nil
 }
 
 // reload re-reads the config file and applies it. A poll skips unchanged

@@ -170,14 +170,14 @@ users:
 
 ### 10.1 形态
 
-管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，端口约定为 6066。默认只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`），配置成其他地址时服务拒绝启动，除非显式设置 `OBS_ADMIN_ALLOW_PUBLISHED=true`：这时允许非回环地址（容器里要监听 `0.0.0.0`，Docker 才能把端口发布出去），服务在启动时打一条 WARN，说明这个端口只能发布在宿主机的回环地址上。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，Host 只接受回环名称（任意端口），带 `Origin` 的请求一律拒绝。
+管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，端口约定为 6066。默认只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`），配置成其他地址时服务拒绝启动，除非显式设置 `OBS_ADMIN_ALLOW_PUBLISHED=true`：这时允许非回环地址（容器里要监听 `0.0.0.0`，Docker 才能把端口发布出去），服务在启动时打一条 WARN，说明这个端口只能发布在宿主机的回环地址上。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，不检查 `Host` 和 `Origin`：保护它的是它监听的位置（回环地址，或只发布在宿主机回环上的端口）和 admin key。
 
 管理口不对外网开放，从下面两条路进去，都是在本机直接运行 `obs-cli admin ...`：
 
 - 本机 Docker：compose 在容器里设 `OBS_ADMIN_LISTEN=0.0.0.0:6066` 和 `OBS_ADMIN_ALLOW_PUBLISHED=true`，并只发布到宿主机回环：`127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`，绝不发布到所有网卡。
 - k8s：StatefulSet 里 `OBS_ADMIN_LISTEN=127.0.0.1:6066`（不设 `OBS_ADMIN_ALLOW_PUBLISHED`），不放进 Service 和 Ingress，用 `kubectl port-forward pod/obs-srv-0 6066` 访问：port-forward 的终点是 Pod 自己的回环。
 
-风险：`OBS_ADMIN_ALLOW_PUBLISHED=true` 配合把端口发布到所有网卡，会把管理接口暴露给网络，这时只剩 admin key 和“1 分钟内 3 次失败封禁 5 分钟”的限流在保护它。所以文档、compose 和启动时的警告都要求只发布到宿主机的回环地址。
+风险：`OBS_ADMIN_ALLOW_PUBLISHED=true` 配合把端口发布到所有网卡，会把管理接口暴露给网络，这时只剩 admin key 和“1 分钟内 3 次错误的 key 封禁 5 分钟”的限流在保护它。所以文档、compose 和启动时的警告都要求只发布到宿主机的回环地址。
 
 接口修改的就是配置文件：读入、修改、校验、原子写回，然后立即走第 9 节的热生效流程，调用返回时改动已经生效。应用失败（例如新 space 的目录建不出来）时，把改动前的文件内容写回并重新加载，错误返回给调用方。配置文件要放在服务可写的位置：
 
@@ -216,6 +216,7 @@ obs-cli admin logout
 obs-cli admin whoami
 obs-cli admin backup  --space S [-o FILE]           # git bundle
 obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的区
+obs-cli admin import  --space S [--force] DIR       # 上传一个 vault 目录，换进这个 space
 ```
 
 `login` 把 admin key 存到 `~/.config/obs-cli/admin.key`（权限 0600），把 `admin: {url, api_key_file}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`），默认地址 `http://127.0.0.1:6066`；验证失败时什么都不写。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没配置 admin key 时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
@@ -223,6 +224,10 @@ obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的
 第一个 admin key 在放配置文件的机器上用 `obs-srv admin-key gen --name N [--config PATH]` 创建（`--config` 默认取 `OBS_CONFIG`）：在容器里 `docker compose exec obs-srv obs-srv admin-key gen --name me`（Linux 上配置目录属于 uid 10001，只能这样），或 macOS Docker Desktop 上直接在宿主机对挂载的配置目录运行。
 
 备份走管理接口：`GET /admin/v1/backup?space=S` 流式返回该 space 全部 ref 的 git bundle，`GET /admin/v1/archive?space=S` 返回该 space 目录的 tar.gz（含 `.git` 和不进 git 的区）。一致性：服务先持有该 space 的写锁，把快照写到临时文件，释放锁，再把文件发给客户端，所以慢客户端不会阻塞写入，发出去的内容就是快照那一刻的状态。space 不存在返回 404。每次调用记日志和指标（`op` 为 backup、archive），不进配置的 git 历史。
+
+导入走 `POST /admin/v1/import?space=S[&force=1]`，请求体是 vault 目录的 tar.gz（含隐藏目录和 `.git`）；`obs-cli admin import` 边打包边上传。服务端的处理：space 必须已在配置里；没有 `force` 时，space 必须是空的（只有 `.git` 和新仓库自带的 `.gitignore`），否则 409；解压到 space 目录旁边同一个卷上的临时目录，检查很严：只允许普通文件和目录，不允许绝对路径和 `..`，不允许任何链接（符号链接、硬链接），不允许重复路径，总字节数和条目数有上限（`OBS_IMPORT_MAX_BYTES` 默认 2 GiB、`OBS_IMPORT_MAX_FILES` 默认 20 万）。上传里的 `.git` 要是目录，保留历史和对象，但丢弃它的 config、hooks、`objects/info/alternates` 等（这些能指定要执行的程序），改写成最小的 config。然后只让这个 space 停止服务（其他 space 继续服务）：停后台循环、拿写锁、把旧目录改名、把解压好的目录换进来，没有 `.git` 就 `git init` 并提交，重建索引，恢复服务。任何一步失败都把旧目录换回来，旧 space 照常服务。带 `force` 且旧目录有内容时，旧目录留在原处旁边，名为 `.<space>.replaced-<时间>`，响应里写明路径，不自动清理。没有 `spaces` 段的配置里唯一的 space 就是 vault 目录本身，不能被换掉，导入会拒绝并说明原因。导入记日志和指标（`op` 为 import），不进配置的 git 历史。
+
+`space list` 对每个 space 还给出状态：是否就绪、笔记数、磁盘占用、最新提交及其时间。
 
 `key add` 返回 key 明文，只返回这一次。key 的格式是 `obs_` 加 32 字节随机数的 base64url 编码。服务端只存 SHA-256；key 是高熵随机数，不需要慢哈希。
 
@@ -237,7 +242,7 @@ obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的
 | 审计 | 每次成功的管理操作是配置目录这个 git 仓库里的一个提交：作者是 admin key 的名字，信息是 `<操作> <对象>` 加来源地址，`obs-cli admin audit` 列出（时间、admin、操作、对象、来源）。本机命令 `obs-srv admin-key gen/revoke` 同样提交，作者是 `local`。失败的尝试（认证失败、校验失败）只进服务日志和指标。key 明文、哈希、token 不进提交信息和日志 |
 | 配置有历史 | 配置目录是一个独立的 git 仓库（第一次管理写入时初始化，只按路径暂存配置文件），可以查看和回滚。仓库里已有的手工改动在下一次写入前先记一条 `snapshot`，作者是 `local` |
 | 不能删数据 | 管理接口只能停用 space。删除数据要在本机手工操作 |
-| 限流 | 管理接口上的认证失败按来源地址限流，1 分钟内 3 次失败封禁 5 分钟（封禁期间该地址的合法 key 也被拒） |
+| 限流 | 先验证 admin key：合法的 key 任何时候都能通过，包括从被封禁的地址。只有错误的 bearer key 计入失败，1 分钟内 3 次封禁该地址 5 分钟，封禁期间也只有错误的 key 得到 429；完全没带凭证的请求是普通的 401，不计数、不返回 429 |
 | 指标 | `obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total` |
 
 `space remove` 只把 space 从配置里移除（数据不动）；还有 key 绑定它时拒绝，加 `force` 则先解绑。没有 `spaces` 段的旧配置（单个 `default`，目录就是 `OBS_VAULT_DIR`）不能用接口新增 space，要先把 space 列表写进配置文件。

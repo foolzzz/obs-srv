@@ -217,8 +217,8 @@ func TestAdminBackupWhileWriting(t *testing.T) {
 }
 
 // OBS_ADMIN_ALLOW_PUBLISHED lets the admin listener sit on a non-loopback
-// address (a container behind a published loopback port): it serves, the Host
-// check still allows loopback names on any port, and a warning is logged.
+// address (a container behind a published loopback port): it serves whatever
+// Host header arrives (there is no Host check) and a warning is logged.
 func TestAdminAllowPublishedListener(t *testing.T) {
 	e := startAdminWith(t, "0.0.0.0:0", true)
 	if _, err := e.admin.Spaces(context.Background()); err != nil {
@@ -238,7 +238,7 @@ func TestAdminAllowPublishedListener(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	for host, want := range map[string]int{"127.0.0.1:6066": 200, "localhost:6066": 200, "[::1]:12345": 200, "localhost": 200, "admin.example.com:6066": 403, "10.0.0.5:6066": 403, "0.0.0.0:6066": 403} {
+	for host, want := range map[string]int{"127.0.0.1:6066": 200, "localhost:6066": 200, "[::1]:12345": 200, "localhost": 200, "admin.example.com:6066": 200, "10.0.0.5:6066": 200, "0.0.0.0:6066": 200} {
 		if got := get(host); got != want {
 			t.Errorf("Host %q: %d, want %d", host, got, want)
 		}

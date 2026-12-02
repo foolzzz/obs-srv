@@ -7,8 +7,11 @@
 # is often that project. This file does not claim it. The Docker volume is
 # obssrv_obs-srv-vault. Set COMPOSE_PROJECT_NAME to run a second stack.
 #
-# Copy deploy/config.example.yaml to deploy/compose/config/config.yaml and
-# replace the placeholder token hash before `docker compose up`.
+# Run this file straight from a release archive:
+#   export OBS_VERSION=vX.Y.Z
+#   docker compose -f deploy/compose/docker-compose.yaml up -d
+# after writing deploy/compose/config/config.yaml (copy deploy/config.example.yaml
+# and replace the placeholder token hash). README.md has the whole path.
 #
 # The config DIRECTORY (deploy/compose/config, or OBS_CONFIG_DIR) is mounted
 # read-write at /etc/obs-srv: the admin interface edits config.yaml, and the
@@ -42,10 +45,10 @@ services:
     restart: "no"
 
   obs-srv:
-    build:
-      context: ../..
-      dockerfile: deploy/docker/Dockerfile
-    image: ${OBS_IMAGE:-obs-srv:local}
+    # The published release image; no source tree needed. OBS_VERSION is a
+    # release tag (for example v0.1.0); OBS_IMAGE overrides the whole name. A
+    # local build adds docker-compose.build.yaml (make compose-up does).
+    image: ${OBS_IMAGE:-ghcr.io/foolzzz/obs-srv:${OBS_VERSION:?set OBS_VERSION to a release tag such as v0.1.0, or OBS_IMAGE to an image}}
     depends_on:
       vault-init:
         condition: service_completed_successfully

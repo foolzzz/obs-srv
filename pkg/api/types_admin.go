@@ -27,6 +27,7 @@ const (
 	PathAdminWhoami      = "/admin/v1/whoami"
 	PathAdminBackup      = "/admin/v1/backup"  // ?space=S: a git bundle of every ref of the space
 	PathAdminArchive     = "/admin/v1/archive" // ?space=S: a tar.gz of the space directory
+	PathAdminImport      = "/admin/v1/import"  // POST ?space=S[&force=1], body a tar.gz of a vault directory
 )
 
 // AdminSpace is a configured space.
@@ -34,6 +35,29 @@ type AdminSpace struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Dir         string `json:"dir"`
+	// Status, filled in by the space listing (not by add and update).
+	Status *AdminSpaceStatus `json:"status,omitempty"`
+}
+
+// AdminSpaceStatus is what the server knows about a space right now.
+type AdminSpaceStatus struct {
+	Ready      bool       `json:"ready"`
+	NotReady   string     `json:"not_ready,omitempty"` // why, when Ready is false
+	SizeBytes  int64      `json:"size_bytes"`          // the space directory on disk
+	Notes      int        `json:"notes"`
+	HeadCommit string     `json:"head_commit,omitempty"`
+	HeadTime   *time.Time `json:"head_time,omitempty"`
+}
+
+// AdminImportResponse reports an import.
+type AdminImportResponse struct {
+	Space string `json:"space"`
+	Files int    `json:"files"`
+	Bytes int64  `json:"bytes"`
+	// Replaced is the directory that held the previous content of the space,
+	// kept next to it, when the import used force and there was content. It
+	// is not served and not cleaned up: delete it when you no longer need it.
+	Replaced string `json:"replaced,omitempty"`
 }
 
 // AdminSpacesResponse lists the spaces, sorted by name.

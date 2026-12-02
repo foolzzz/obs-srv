@@ -9,10 +9,12 @@
 #
 # It deploys the base into a fresh namespace through a temporary overlay with
 # a freshly generated token, then checks: Ready, write/read/search through the
-# API, a git commit in the pod, persistence across a pod restart, clean import,
-# backup bundle and archive, in-cluster Host header handling, and the admin
-# interface (admin key, key add and revoke taking effect, the config surviving
-# a pod restart). The namespace is deleted on exit. Nothing under deploy/k8s is modified.
+# API, a git commit in the pod, persistence across a pod restart, the admin
+# interface through a port-forward and a local obs-cli (first admin key made in
+# the pod, admin login, import into a space, backup bundle and archive, key add
+# and revoke taking effect, the config surviving a pod restart), and in-cluster
+# Host header handling. Only released binaries are involved: no make target.
+# The namespace is deleted on exit. Nothing under deploy/k8s is modified.
 #
 # Variables: IMAGE, NS (default obs-e2e), PORT (local port-forward port,
 # default 18181), ADMIN_PORT (admin port-forward, default 18182), KEEP=1 (do not delete the namespace on exit).
@@ -191,8 +193,39 @@ for n in 1 2 3 4 5; do
 	git_log_has "round write $n" "round $n: history lost after restart"
 done
 
-# --- 4. import -----------------------------------------------------------
-log "4. clean import"
+# --- 4. admin login ------------------------------------------------------
+log "4. admin key and login through a port-forward"
+# The admin interface is reached the way a user reaches it: a port-forward to
+# the pod's loopback and a local obs-cli. obs-cli gets a private HOME so its
+# config (admin login) never touches the real one.
+ADMIN_PORT=${ADMIN_PORT:-18182}
+export OBS_ADMIN_URL="http://127.0.0.1:$ADMIN_PORT"
+adm() { HOME="$work/home" XDG_CONFIG_HOME="$work/xdg" "$cli" admin "$@"; }
+admin_forward() {
+	kubectl -n "$NS" port-forward pod/obs-srv-0 "$ADMIN_PORT:6066" >"$work/apf.log" 2>&1 &
+	apf_pid=$!
+	for _ in $(seq 1 30); do
+		code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$OBS_ADMIN_URL/admin/v1/whoami" 2>/dev/null || true)
+		[ "$code" = 401 ] && return 0
+		sleep 1
+	done
+	fail "the admin port-forward does not answer"
+}
+# The first admin key is created in the pod (the admin interface cannot do it).
+out=$(kubectl -n "$NS" exec obs-srv-0 -- obs-srv admin-key gen --name e2e-admin --expires 30d)
+adminkey=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
+[ -n "$adminkey" ] || fail "no admin key printed"
+# The server notices the new admin key at its next config poll (every 5s). Wait
+# it out: failed attempts count toward the admin rate limit.
+sleep 7
+admin_forward
+# login verifies the key with the admin whoami call, then saves it (0600).
+printf '%s\n' "$adminkey" | adm login --url "$OBS_ADMIN_URL" --api-key-stdin >/dev/null || fail "admin login failed"
+[ "$(stat -c %a "$work/xdg/obs-cli/admin.key" 2>/dev/null || stat -f %Lp "$work/xdg/obs-cli/admin.key")" = 600 ] || fail "admin.key is not mode 0600"
+unset OBS_ADMIN_URL
+
+# --- 5. import -----------------------------------------------------------
+log "5. import over the admin API"
 src="$work/src"
 cp -R testdata/vault "$src"
 git -C "$src" init -q
@@ -201,48 +234,38 @@ git -C "$src" -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m "e
 # The server skips notes under hidden directories (.obsidian, .git), so does the count.
 want=$(find "$src" -name '.?*' -prune -o -name '*.md' -type f -print | wc -l | tr -d ' ')
 
-kill "$pf_pid" 2>/dev/null || true
-wait "$pf_pid" 2>/dev/null || true
-pf_pid=""
-# Without FORCE the target must refuse, and must leave the server running.
-if make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=default >"$work/refuse.log" 2>&1; then
-	fail "import into a non-empty claim should refuse without FORCE=1"
-fi
-grep -q 'FORCE=1' "$work/refuse.log" || fail "refusal message missing FORCE=1 hint"
-kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s
-make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=default FORCE=1
+# The space already has the notes written in step 2, so without --force the
+# import is refused and changes nothing.
+if adm import --space default "$src" >"$work/refuse.log" 2>&1; then fail "import into a non-empty space should refuse without --force"; fi
+grep -q 'force' "$work/refuse.log" || fail "the refusal does not mention --force"
+git_log_has "e2e write" "a refused import changed the space"
+adm import --space default --force "$src" >"$work/import.log" || { cat "$work/import.log" >&2; fail "admin import failed"; }
+grep -q 'kept on the server' "$work/import.log" || fail "the import did not report where the replaced content is"
 kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail ".git did not arrive"
 kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the import removed the config directory"
+kept=$(kubectl -n "$NS" exec obs-srv-0 -- sh -c 'ls -d /vault/.default.replaced-*' | head -n 1)
+[ -n "$kept" ] || fail "the replaced content was not kept next to the space"
+kubectl -n "$NS" exec obs-srv-0 -- test -f "$kept/codex-mem/e2e-note.md" || fail "the kept directory lacks the old note"
 git_log_has "e2e imported tree" "imported commit not in pod history"
-
-kubectl -n "$NS" port-forward svc/obs-srv "$PORT:8080" >"$work/pf.log" 2>&1 &
-pf_pid=$!
-for _ in $(seq 1 30); do
-	curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
-	sleep 1
-done
 got=$("$cli" --json status | python3 -c 'import json,sys; print(json.load(sys.stdin)["notes"])')
 [ "$got" = "$want" ] || fail "note count: API says $got, local tree has $want"
 echo "imported notes: $got"
+status_out=$(adm space list)
+grep -q 'default' <<<"$status_out" && grep -q 'ready' <<<"$status_out" || fail "space list shows no status"
 
-# --- 5. backup -----------------------------------------------------------
-log "5. backup bundle and archive"
-# Without SPACE the claim is in the multi-space layout: backup and archive
-# refuse, and a SPACE that is not a space name is refused before anything runs.
-if make --no-print-directory k8s-vault-backup OUT="$work/root.bundle" NS="$NS" >"$work/guard.log" 2>&1; then fail "backup of the claim root should be refused"; fi
-grep -q 'SPACE=' "$work/guard.log" || fail "the refusal does not tell the user to pass SPACE"
-if make --no-print-directory k8s-vault-archive OUT="$work/root.tar.gz" NS="$NS" >/dev/null 2>&1; then fail "archive of the claim root should be refused"; fi
-if make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=.. FORCE=1 >/dev/null 2>&1; then fail "SPACE=.. should be refused"; fi
-kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail "a refused import changed the vault"
-make --no-print-directory k8s-vault-backup OUT="$work/vault.bundle" NS="$NS" SPACE=default
+# --- 5b. backup ----------------------------------------------------------
+log "5b. backup bundle and archive over the admin API"
+adm backup --space default -o "$work/vault.bundle" >/dev/null || fail "admin backup failed"
 git clone -q "$work/vault.bundle" "$work/restored"
 git -C "$work/restored" log --oneline | grep -q 'e2e imported tree' || fail "bundle clone lacks the imported commit"
-make --no-print-directory k8s-vault-archive OUT="$work/vault.tar.gz" NS="$NS" SPACE=default
+adm archive --space default -o "$work/vault.tar.gz" >/dev/null || fail "admin archive failed"
 mkdir "$work/unpacked"
 tar -C "$work/unpacked" -xzf "$work/vault.tar.gz"
 [ -d "$work/unpacked/.git" ] || fail "archive has no .git"
 unpacked=$(find "$work/unpacked" -name '.?*' -prune -o -name '*.md' -type f -print | wc -l | tr -d ' ')
 [ "$unpacked" = "$want" ] || fail "archive has $unpacked notes, want $want"
+if adm backup --space nosuchspace -o "$work/none.bundle" >/dev/null 2>&1; then fail "backup of an unknown space succeeded"; fi
+[ ! -e "$work/none.bundle" ] || fail "a failed backup left a file"
 
 # --- 6. in-cluster Host header ------------------------------------------
 log "6. in-cluster access by Service name"
@@ -277,34 +300,6 @@ adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
 
 # --- 7. admin interface ---------------------------------------------------
 log "7. admin interface"
-# The admin interface is reached the way a user reaches it: a port-forward to
-# the pod's loopback and a local obs-cli. obs-cli gets a private HOME so its
-# config (admin login) never touches the real one.
-ADMIN_PORT=${ADMIN_PORT:-18182}
-export OBS_ADMIN_URL="http://127.0.0.1:$ADMIN_PORT"
-adm() { HOME="$work/home" XDG_CONFIG_HOME="$work/xdg" "$cli" admin "$@"; }
-admin_forward() {
-	kubectl -n "$NS" port-forward pod/obs-srv-0 "$ADMIN_PORT:6066" >"$work/apf.log" 2>&1 &
-	apf_pid=$!
-	for _ in $(seq 1 30); do
-		code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$OBS_ADMIN_URL/admin/v1/whoami" 2>/dev/null || true)
-		[ "$code" = 401 ] && return 0
-		sleep 1
-	done
-	fail "the admin port-forward does not answer"
-}
-# The first admin key is created in the pod (the admin interface cannot do it).
-out=$(kubectl -n "$NS" exec obs-srv-0 -- obs-srv admin-key gen --name e2e-admin --expires 30d)
-adminkey=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
-[ -n "$adminkey" ] || fail "no admin key printed"
-# The server notices the new admin key at its next config poll (every 5s). Wait
-# it out: failed attempts count toward the admin rate limit.
-sleep 7
-admin_forward
-# login verifies the key with the admin whoami call, then saves it (0600).
-printf '%s\n' "$adminkey" | adm login --url "$OBS_ADMIN_URL" --api-key-stdin >/dev/null || fail "admin login failed"
-[ "$(stat -c %a "$work/xdg/obs-cli/admin.key" 2>/dev/null || stat -f %Lp "$work/xdg/obs-cli/admin.key")" = 600 ] || fail "admin.key is not mode 0600"
-unset OBS_ADMIN_URL
 whoami_out=$(adm whoami)
 grep -q 'e2e-admin' <<<"$whoami_out" || fail "admin whoami does not name the key"
 adm user add e2e-bot >/dev/null
@@ -322,16 +317,6 @@ if grep -qF "$newkey" <<<"$list"; then fail "key list shows the key"; fi
 # An admin key is no API key, and an API key is no admin key.
 if OBS_API_KEY="$adminkey" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
 if OBS_ADMIN_KEY="$newkey" adm key list >/dev/null 2>&1; then fail "an API key worked on the admin interface"; fi
-# Backups over the admin API: a bundle that clones, an archive that extracts.
-adm backup --space default -o "$work/admin.bundle" >/dev/null || fail "admin backup failed"
-git clone -q "$work/admin.bundle" "$work/admin-clone"
-git -C "$work/admin-clone" log --oneline | grep -q 'e2e imported tree' || fail "the admin bundle lacks the imported commit"
-adm archive --space default -o "$work/admin.tar.gz" >/dev/null || fail "admin archive failed"
-mkdir "$work/admin-unpacked"
-tar -C "$work/admin-unpacked" -xzf "$work/admin.tar.gz"
-[ -d "$work/admin-unpacked/.git" ] || fail "the admin archive has no .git"
-if adm backup --space nosuchspace -o "$work/none.bundle" >/dev/null 2>&1; then fail "backup of an unknown space succeeded"; fi
-[ ! -e "$work/none.bundle" ] || fail "a failed backup left a file"
 adm key revoke --user e2e-bot --name k1 >/dev/null
 revoked=""
 for _ in $(seq 1 10); do

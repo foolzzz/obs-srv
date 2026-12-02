@@ -1,7 +1,11 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -292,7 +296,7 @@ func TestAdminBackupAndArchiveCommands(t *testing.T) {
 	if b, err := os.ReadFile(want); err != nil || string(b) != "BUNDLE-BYTES" {
 		t.Fatalf("default bundle file: %q %v\n%s%s", b, err, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "restore: git clone "+want) || !strings.Contains(r.stdout, "SPACE=notes") {
+	if !strings.Contains(r.stdout, "restore: git clone "+want) || !strings.Contains(r.stdout, "obs-cli admin import --space notes --force") {
 		t.Errorf("no restore hint:\n%s", r.stdout)
 	}
 	r = runCLI(t, home, environ, "", "admin", "archive", "--space", "notes")
@@ -333,5 +337,120 @@ func TestAdminBackupAndArchiveCommands(t *testing.T) {
 	}
 	if r = runCLI(t, home, environ, "", "admin", "backup", "--space", "Bad_Name"); r.code != exitUsage {
 		t.Errorf("bad --space: exit %d", r.code)
+	}
+}
+
+func TestAdminSpaceListShowsStatus(t *testing.T) {
+	f := adminWhoamiServer(t)
+	head := time.Date(2026, 11, 30, 10, 20, 0, 0, time.UTC)
+	f.responses[api.PathAdminSpaces] = api.AdminSpacesResponse{Spaces: []api.AdminSpace{
+		{Name: "notes", Dir: "/vault/notes", Description: "Notes", Status: &api.AdminSpaceStatus{Ready: true, SizeBytes: 3 << 20, Notes: 42, HeadCommit: "0123456789abcdef", HeadTime: &head}},
+		{Name: "idle", Dir: "/vault/idle", Status: &api.AdminSpaceStatus{Ready: false, NotReady: "index not built"}},
+		{Name: "old", Dir: "/vault/old"},
+	}}
+	r := runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obs_k"}, "", "admin", "space", "list")
+	if r.code != exitOK {
+		t.Fatal(r.stderr)
+	}
+	for _, want := range []string{"STATUS", "NOTES", "SIZE", "HEAD", "ready", "42", "3.0 MiB", "01234567 2026-11-30 10:20Z", "not ready (index not built)"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("space list lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	r = runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": f.URL, "OBS_ADMIN_KEY": "obs_k"}, "", "admin", "space", "list", "--json")
+	if !strings.Contains(r.stdout, `"head_commit"`) || !strings.Contains(r.stdout, `"size_bytes"`) {
+		t.Errorf("--json lacks the status:\n%s", r.stdout)
+	}
+}
+
+func TestAdminImportCommand(t *testing.T) {
+	var gotPath, gotQuery string
+	var gotAuth, gotType string
+	var gotBody []byte
+	status := 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		gotAuth, gotType = r.Header.Get("Authorization"), r.Header.Get("Content-Type")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(status)
+		if status != 200 {
+			fmt.Fprint(w, `{"error":{"code":"conflict","message":"space is not empty; import with force"}}`)
+			return
+		}
+		fmt.Fprint(w, `{"space":"notes","files":3,"bytes":2048,"replaced":"/vault/.notes.replaced-20261201T000000Z"}`)
+	}))
+	defer srv.Close()
+	environ := map[string]string{"OBS_ADMIN_URL": srv.URL, "OBS_ADMIN_KEY": "obs_k"}
+	src := t.TempDir()
+	os.MkdirAll(filepath.Join(src, ".git"), 0o755)
+	os.MkdirAll(filepath.Join(src, ".obsidian"), 0o755)
+	os.MkdirAll(filepath.Join(src, "sub"), 0o755)
+	os.WriteFile(filepath.Join(src, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+	os.WriteFile(filepath.Join(src, ".obsidian", "app.json"), []byte("{}"), 0o644)
+	os.WriteFile(filepath.Join(src, "sub", "a.md"), []byte("# a\n"), 0o644)
+
+	r := runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", "--force", src)
+	if r.code != exitOK {
+		t.Fatalf("exit %d %s", r.code, r.stderr)
+	}
+	if gotPath != api.PathAdminImport || gotQuery != "space=notes&force=1" || gotAuth != "Bearer obs_k" || gotType != "application/gzip" {
+		t.Errorf("request: %s ?%s %q %q", gotPath, gotQuery, gotAuth, gotType)
+	}
+	// The body is a tar.gz with root-relative names, hidden entries and .git included.
+	gz, err := gzip.NewReader(bytes.NewReader(gotBody))
+	if err != nil {
+		t.Fatalf("the upload is not gzip: %v", err)
+	}
+	tr := tar.NewReader(gz)
+	names := map[string]string{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(tr)
+		names[h.Name] = string(b)
+	}
+	for _, want := range []string{".git/HEAD", ".obsidian/app.json", "sub/a.md", "sub/"} {
+		if _, ok := names[want]; !ok {
+			t.Errorf("the upload lacks %q: %v", want, names)
+		}
+	}
+	if names["sub/a.md"] != "# a\n" {
+		t.Errorf("content = %q", names["sub/a.md"])
+	}
+	for name := range names {
+		if strings.HasPrefix(name, "/") || strings.Contains(name, "..") || strings.HasPrefix(name, "./") {
+			t.Errorf("bad name %q", name)
+		}
+	}
+	if !strings.Contains(r.stdout, "imported 3 files") || !strings.Contains(r.stdout, "/vault/.notes.replaced-20261201T000000Z") {
+		t.Errorf("stdout:\n%s", r.stdout)
+	}
+	if !strings.Contains(r.stderr, "uploading 3 files") {
+		t.Errorf("stderr: %s", r.stderr)
+	}
+
+	// Without --force no query flag; a refusal is exit 3 with the server's words.
+	status = 409
+	r = runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", src)
+	if r.code != exitConflict || !strings.Contains(r.stderr, "force") || gotQuery != "space=notes" {
+		t.Errorf("exit %d stderr %q query %q", r.code, r.stderr, gotQuery)
+	}
+
+	// A symbolic link is refused before anything is sent.
+	gotPath = ""
+	os.Symlink("/etc/passwd", filepath.Join(src, "link"))
+	r = runCLI(t, t.TempDir(), environ, "", "admin", "import", "--space", "notes", src)
+	if r.code != exitUsage || !strings.Contains(r.stderr, "link") || gotPath != "" {
+		t.Errorf("symlink: exit %d stderr %q (request sent: %v)", r.code, r.stderr, gotPath != "")
+	}
+	for _, args := range [][]string{{"admin", "import", src}, {"admin", "import", "--space", "notes"}, {"admin", "import", "--space", "notes", filepath.Join(src, "nope")}, {"admin", "import", "--space", "Bad_Name", src}} {
+		if r = runCLI(t, t.TempDir(), environ, "", args...); r.code != exitUsage {
+			t.Errorf("%v: exit %d", args, r.code)
+		}
 	}
 }

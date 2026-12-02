@@ -6,7 +6,47 @@ Copy bundles off the machine that runs the service. A disk failure there takes t
 
 ## Local Docker (default)
 
-The compose file is `deploy/compose/docker-compose.yaml`. The project name is `obssrv`, so Compose does not claim a container that is already named `obs-srv`. The vault volume in that file is `obs-srv-vault`. Docker names it `obssrv_obs-srv-vault`. Set `COMPOSE_PROJECT_NAME` to run a second stack; the volume and containers are prefixed with that name.
+The compose file is `deploy/compose/docker-compose.yaml`, in the release archive as in the source tree. It pulls the published image `ghcr.io/foolzzz/obs-srv:$OBS_VERSION` (no build, no source needed); `OBS_IMAGE` replaces the whole image name, for example `obs-srv:local` after a local build. Release images are multi-arch (`linux/amd64`, `linux/arm64`); the tag `latest` points at the newest release that is not a prerelease, but pin a version for anything you keep. The project name is `obssrv`, so Compose does not claim a container that is already named `obs-srv`. The vault volume is `obs-srv-vault`; Docker names it `obssrv_obs-srv-vault`. Set `COMPOSE_PROJECT_NAME` to run a second stack; the volume and containers are prefixed with that name.
+
+### From a release, step by step
+
+Everything operational is `obs-srv`, `obs-cli`, `docker compose` and `curl`; no make and no source tree.
+
+```bash
+# 1. the release archive (README: Download the release) and its tag
+export OBS_VERSION=vX.Y.Z
+cd obs-srv_${OBS_VERSION#v}_<os>_<arch>
+
+# 2. the config: a first API key, and the space "default"
+out=$(obs-srv gen-token)
+SHA=$(printf '%s\n' "$out" | awk '/^sha256:/ {print $2}')
+mkdir -p deploy/compose/config
+cat > deploy/compose/config/config.yaml <<EOF
+spaces:
+  - name: default
+callers:
+  - name: agent
+    token_sha256: "$SHA"
+allowed_hosts: [localhost, 127.0.0.1]
+EOF
+printf '%s\n' "$out"      # the API key is the "token:" line; keep it
+
+# 3. start
+docker compose -f deploy/compose/docker-compose.yaml up -d
+
+# 4. an admin key, made where the config file is, then log in once
+docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me
+obs-cli admin login
+
+# 5. spaces, keys, your notes
+obs-cli admin space add recipes --description "Recipes and menus"
+obs-cli admin key add --user alice --name laptop --space default --space recipes
+obs-cli admin import --space default ~/my-vault
+
+# 6. use it
+obs-cli login           # the API key printed in step 2, or one made in step 5
+obs-cli status
+```
 
 The server listens on `127.0.0.1:${OBS_PORT:-8080}` only. The config DIRECTORY is bind-mounted read-write at `/etc/obs-srv` (`deploy/compose/config`, holding `config.yaml`): the admin interface edits that file and keeps its history in a git repository in that directory. A single-file mount would not do, because an editor that saves by rename leaves the container looking at the old file. The process is the image user, uid 10001. A one-shot `vault-init` container chowns the volume and the config directory to `10001:10001` before `obs-srv` starts, because a new named volume is owned by root and the process must write both. On Linux this makes the directory, `config.yaml` (mode 0600, written that way by the server) and the `.git` directory inside it (mode 0700) owned by uid 10001, so your own user cannot read them. Use the admin interface, or reach the files as root:
 
@@ -16,114 +56,48 @@ sudo git -C deploy/compose/config log -p            # the history
 sudo chown -R "$(id -u)" deploy/compose/config      # take the directory over (the next `up` chowns it back)
 ```
 
-Create admin keys inside the container (`docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me`), never through sudo on the host: `obs-srv admin-key` refuses to run as a user other than the config file's owner, because root-owned files in that directory would stop the server from writing its config. On macOS Docker Desktop the file share maps ownership, so the host user may also run `bin/obs-srv admin-key gen --name me --config deploy/compose/config/config.yaml`.
+Create admin keys inside the container (as in step 4), never through sudo on the host: `obs-srv admin-key` refuses to run as a user other than the config file's owner, because root-owned files in that directory would stop the server from writing its config. On macOS Docker Desktop the file share maps ownership, so the host user may also run `obs-srv admin-key gen --name me --config deploy/compose/config/config.yaml`.
+
+`docker compose -f deploy/compose/docker-compose.yaml down` stops and removes the containers and leaves the volume. Add `-v` to delete the volume and the vault with it. `OBS_CONFIG_DIR` overrides the config directory (absolute, or relative to the compose file). `OBS_READONLY` is passed through (default `false`). A stack from before the admin interface kept `deploy/compose/config.yaml`: move it with `mkdir -p deploy/compose/config && mv deploy/compose/config.yaml deploy/compose/config/`.
+
+### Spaces and import
+
+A space is a directory `/vault/<name>` in the volume with its own git repository and index. `obs-cli admin import --space NAME DIR` uploads a vault directory (hidden entries and `.git` included, no links) over the admin API and swaps it in as the content of the space, which must exist; the other spaces keep serving. Without `--force` the space must be empty (a new space is). With `--force` the old content is kept next to the space as `.NAME.replaced-<time>` and the command prints where; delete it with `docker compose exec obs-srv rm -rf /vault/.NAME.replaced-<time>` when you no longer need it. The upload is extracted with strict checks (regular files and directories, no absolute or `..` paths, no links, at most `OBS_IMPORT_MAX_BYTES` and `OBS_IMPORT_MAX_FILES`, 2 GiB and 200000 by default), into a staging directory beside the space on the same volume; an imported `.git` keeps its history and objects but loses its config, hooks and alternates. A failure at any step leaves the old space intact and serving. A config without a `spaces:` list serves the vault directory itself as its single space and refuses imports; list the spaces first.
+
+`obs-cli admin space list` shows each space's readiness, notes, size on disk and newest commit.
+
+### Backup and restore
 
 ```bash
-mkdir -p deploy/compose/config
-cp deploy/config.example.yaml deploy/compose/config/config.yaml
-# replace the placeholder token hash; generate a token and hash with:
-#   docker run --rm obs-srv:local gen-token
-# (the README has a copy-pasteable sequence that writes the file for you)
-make compose-up
+obs-cli admin backup  --space default      # obs-srv-default-YYYY-MM-DD.bundle: every ref of the space
+obs-cli admin archive --space default      # obs-srv-default-YYYY-MM-DD.tar.gz: the whole space directory
 ```
 
-`make compose-down` stops and removes the containers. It leaves the volume in place. `docker compose -f deploy/compose/docker-compose.yaml down -v` deletes the volume and the vault with it.
+Both are taken consistently: the server holds the space's write lock while it writes a snapshot to a temporary file (in `/tmp` of the container), releases the lock, then sends the file, so writers wait only for the snapshot and never for the download. The bundle is committed history only; API writes are committed immediately and edits made outside the API after `OBS_EXTERNAL_QUIET` (default 60s). It leaves out the zones git does not track (`inbox/`, `generated/`); the archive has everything, `.git` included. A bundle plus an archive is a complete backup, and the archive alone also restores everything. Copy them off the machine that runs the service; a disk failure there takes the volume with it. Each call is logged and counted (`obs_admin_requests_total{op="backup"|"archive"}`) and is not in the config history. The config directory (`deploy/compose/config`) is not part of a space; copy it separately.
 
-`OBS_CONFIG_DIR` overrides the config directory (absolute, or relative to the compose file). A stack from before the admin interface kept `deploy/compose/config.yaml`: move it with `mkdir -p deploy/compose/config && mv deploy/compose/config.yaml deploy/compose/config/`. `OBS_IMAGE` overrides the image tag (default `obs-srv:local`). `OBS_READONLY` is passed through (default `false`).
-
-### Data targets and spaces
-
-For backups, prefer `obs-cli admin backup --space NAME` and `obs-cli admin archive --space NAME` (see [Admin interface](#admin-interface)): they need no Docker access, take a consistent snapshot, and work the same on Kubernetes through a port-forward. The `vault-*` and `k8s-vault-*` targets below remain for import, export and for backing up from the volume itself.
-
-Every `vault-*` and `k8s-vault-*` target takes `SPACE=<name>`. With it the target acts on `/vault/<name>`, one space, and `FORCE=1` replaces that subdirectory only. Without it the target acts on the volume root, which is what a single-vault install without a `spaces:` list uses. To bring a tree into a new space, import first, then register it: `make vault-import SRC=<dir> SPACE=recipes` creates `/vault/recipes`, chowns it and restarts the server, then `obs-cli admin space add recipes --description ...` serves it (an existing directory, with its `.git`, is used as it is). The config must already list spaces (`spaces:` in `config.yaml`).
-
-`SPACE` must be a space name (`^[a-z0-9][a-z0-9-]{0,31}$`); anything else, such as `SPACE=..`, is refused before anything runs. Without `SPACE`, `vault-import`, `vault-backup`, `vault-archive` and their `k8s-` twins refuse to act on a volume that is in the multi-space layout (the root is not itself a git repository but holds directories that are, or `/vault/.obs-srv` exists), because they would treat every space as one vault; they tell you to name the space.
-
-### First-time import
-
-`make vault-import SRC=<dir>` stops `obs-srv`, copies `SRC` into the volume (`cp -a`, so `.git` and hidden directories are kept), chowns the tree to `10001:10001`, starts the service, and waits for `/readyz`.
-
-`SRC` must be a directory. If the volume already has any file, the target refuses unless `FORCE=1`, which deletes the volume contents first and then copies.
+Restore by unpacking and importing:
 
 ```bash
-make vault-import SRC=testdata/vault
+git clone obs-srv-default-2026-12-01.bundle /tmp/restore                  # from a bundle
+# or: mkdir /tmp/restore && tar -C /tmp/restore -xzf obs-srv-default-2026-12-01.tar.gz
+obs-cli admin import --space default --force /tmp/restore
 ```
-
-An empty volume, started with `make compose-up` and no import, is initialized by the server: `git init`, then a first commit of the files that belong in git.
-
-### Export
-
-`make vault-export DEST=<dir>` copies the volume out, including `.git` and hidden directories. `DEST` must not already contain files. The copy is owned by the user who runs make. The service keeps running.
-
-### Backup
-
-`make vault-backup` writes a git bundle of every ref (`git bundle create - --all`). The default file is `obs-srv-YYYY-MM-DD.bundle` in the current directory. Set `OUT` to choose the path.
-
-```bash
-make vault-backup OUT=obs-srv-2026-12-01.bundle
-```
-
-The bundle is committed history only. It does not include uncommitted files. API writes are committed immediately. Edits made outside the API are committed after `OBS_EXTERNAL_QUIET` (default 60s). Zones that are not stored in git (the built-in `inbox/` and `generated/` zones) are absent from the bundle. Use `vault-archive` (below) or `vault-export` when you need the work tree as it sits on disk, and copy the backups to another disk or to object storage.
-
-`make vault-archive` writes a gzip tar of the whole volume, including the files git does not track (`inbox/`, `generated/`) and the `.git` directory itself. The default file is `obs-srv-YYYY-MM-DD.tar.gz`; set `OUT` to choose the path. A bundle plus an archive is a complete backup; the archive alone also restores everything.
-
-`make vault-status` prints the volume's size and the last three commits.
-
-The vault targets need Docker, Python 3 (to read `docker compose config`), and `curl` (the import target waits on `/readyz`). Backup and status install `git` inside a throwaway `alpine:3.20` container; archive only needs `tar` from that image.
-
-### Restore
-
-```bash
-git clone obs-srv-2026-12-01.bundle /tmp/vault-restore
-make vault-import SRC=/tmp/vault-restore FORCE=1
-```
-
-From an archive:
-
-```bash
-mkdir /tmp/vault-restore && tar -C /tmp/vault-restore -xzf obs-srv-2026-12-01.tar.gz
-make vault-import SRC=/tmp/vault-restore FORCE=1
-```
-
-`FORCE=1` is required when the volume already has files. Omit it for an empty volume.
 
 ### Upgrade
 
-Rebuild the image and recreate the container. The volume is reused.
+Set the new tag and recreate the container. The volume is reused.
 
 ```bash
-make docker
-make compose-up
+export OBS_VERSION=vX.Y.Z
+docker compose -f deploy/compose/docker-compose.yaml pull
+docker compose -f deploy/compose/docker-compose.yaml up -d
 ```
-
-`make docker` tags `obs-srv:local`. `make compose-up` runs `docker compose up -d --build`.
-
-To run a published image instead, set `OBS_IMAGE` and skip the build. `--build` would rebuild from source and tag the result with the `OBS_IMAGE` name, so do not use `make compose-up` here:
-
-```bash
-export OBS_IMAGE=ghcr.io/foolzzz/obs-srv:vX.Y.Z
-docker pull "$OBS_IMAGE"
-docker compose -f deploy/compose/docker-compose.yaml up -d --no-build
-```
-
-Release images are multi-arch (`linux/amd64`, `linux/arm64`). The tag `latest` points at the newest release that is not a prerelease.
 
 ### Admin interface
 
-The admin interface (spaces, users, API keys, backups) is a second listener on port 6066. The compose file sets `OBS_ADMIN_LISTEN=0.0.0.0:6066` with `OBS_ADMIN_ALLOW_PUBLISHED=true` inside the container and publishes it as `127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`: loopback of the host only, never all interfaces. Docker can only publish a port the process listens on from the container's own network, which is why the container listens on `0.0.0.0` (that needs the switch); the host side is what keeps it private. The binary's own default is `off`, and without `OBS_ADMIN_ALLOW_PUBLISHED` any non-loopback address makes the server refuse to start. If you set the switch, the server logs a warning. Publishing the port on all interfaces would expose the admin API to the network, leaving the admin key and the limit of three failed logins per minute per source address (then five minutes blocked) as the only protection.
-
-```bash
-docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me   # printed once
-obs-cli admin login                                         # key typed without echo, checked, then saved (mode 0600)
-obs-cli admin space list
-obs-cli admin key add --user bot --name main --space default
-obs-cli admin backup --space default                        # git bundle of the space
-obs-cli admin archive --space default                       # tar.gz including inbox/ and generated/
-```
+The admin interface (spaces, users, API keys, import, backups) is a second listener on port 6066. The compose file sets `OBS_ADMIN_LISTEN=0.0.0.0:6066` with `OBS_ADMIN_ALLOW_PUBLISHED=true` inside the container and publishes it as `127.0.0.1:${OBS_ADMIN_PORT:-6066}:6066`: loopback of the host only, never all interfaces. Docker can only publish a port the process listens on from the container's own network, which is why the container listens on `0.0.0.0` (that needs the switch); the host side is what keeps it private. The binary's own default is `off`, and without `OBS_ADMIN_ALLOW_PUBLISHED` any non-loopback address makes the server refuse to start. If you set the switch, the server logs a warning. Publishing the port on all interfaces would expose the admin API to the network, leaving the admin key and the limit on wrong keys (three in a minute from one address, then five minutes of 429 for wrong keys only) as the only protection. The admin interface does not check the `Host` or `Origin` header: where it listens and the admin key are its protection.
 
 `obs-cli admin login` saves `~/.config/obs-cli/admin.key` and an `admin:` entry (address and key file) in the obs-cli config; `OBS_ADMIN_URL`, `OBS_ADMIN_KEY` and `OBS_ADMIN_KEY_FILE` override it, and `obs-cli admin logout` removes it. Plain http is only accepted to a loopback host; use https for anything else.
-
-Backups stream from the server: it takes the space's write lock, writes the bundle (or tar.gz) to a temporary file in `/tmp`, releases the lock, then sends the file, so writers wait only for the snapshot and never for the download. Each call is logged and counted (`obs_admin_requests_total{op="backup"|"archive"}`) and does not appear in the config history. Restore as with the data targets: `git clone FILE dir` or `tar -xzf`, then `make vault-import SRC=dir SPACE=NAME FORCE=1`.
 
 Every change is one commit in the config directory's own git repository (`git -C deploy/compose/config log -p`): author = the admin key's name, message = operation, target and source address. `obs-cli admin audit` lists them. The server also refuses to start with a config file inside a space directory, since the key hashes in it would be committed with the notes.
 
@@ -139,24 +113,52 @@ Prefer the named volume. At very high concurrency (32 parallel clients) Docker D
 
 The base manifests are a StatefulSet with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, `fsGroup: 10001`, a ClusterIP Service, and the config Secret. The Secret only seeds the config: an init container copies it to `/vault/.obs-srv/config.yaml` when that file does not exist, and the server runs with `OBS_CONFIG=/vault/.obs-srv/config.yaml`. The file lives on the volume, outside every space, so the admin interface can edit it and keep its history (a git repository in `/vault/.obs-srv`), and a pod restart keeps it. The base config lists the space `default` explicitly, stored in `/vault/default`. Applying them is described in the README. The volume is the claim created by `volumeClaimTemplates` (`vault` on pod `obs-srv-0`, so the claim is `vault-obs-srv-0`). It is not a host directory.
 
-`make k8s-e2e` deploys the base to a throwaway namespace and checks it on a real cluster. CI runs it on kind. See [Check it on a cluster](#check-it-on-a-cluster).
+### From a release, step by step
 
-The `k8s-vault-*` targets below act on the current kubectl context. Set `NS=<namespace>` to use another namespace, and `KUBECONFIG` to use another cluster.
+The release archive (README: Download the release) carries `deploy/k8s`. You need `kubectl` and the release's `obs-cli` and `obs-srv`; there is no make and no source tree. The published image is used through the release overlay.
+
+```bash
+# 1. the config seed: a first API key and the space "default"
+out=$(obs-srv gen-token); printf '%s\n' "$out"      # keep the "token:" line
+$EDITOR deploy/k8s/base/config.yaml                  # paste the sha256, add obs-srv.<namespace>.svc to allowed_hosts
+$EDITOR deploy/k8s/overlays/release/kustomization.yaml   # set newTag to your release, for example vX.Y.Z
+
+# 2. deploy (add -n <namespace> to every kubectl command if you use one)
+kubectl apply -k deploy/k8s/overlays/release
+kubectl rollout status statefulset/obs-srv
+
+# 3. an admin key, made in the pod, then log in through a port-forward to the pod's loopback
+kubectl exec obs-srv-0 -- obs-srv admin-key gen --name me
+kubectl port-forward pod/obs-srv-0 6066 &            # or in another terminal
+obs-cli admin login
+
+# 4. keys, spaces, your notes
+obs-cli admin key add --user alice --name laptop --space default
+obs-cli admin import --space default ~/my-vault
+
+# 5. use it: forward the API port and log in with the key
+kubectl port-forward svc/obs-srv 8080 &
+obs-cli login
+```
+
+The overlay is `deploy/k8s/overlays/release`; `kubectl kustomize deploy/k8s/overlays/release` shows what it applies. CI renders it on every change.
+
+`make k8s-e2e` (developers, from a clone) deploys the base to a throwaway namespace and checks it on a real cluster. CI runs it on kind. See [Check it on a cluster](#check-it-on-a-cluster).
 
 ### Image
 
-The manifest uses `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. That name is not on a public registry. Make the image available to the nodes, or point the manifest at a registry.
+The base uses the image name `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. That name is not on a public registry, so the base alone needs the image on the nodes. The release overlay (above) points it at the published image. For your own build, make the image available to the nodes, or point the manifest at a registry.
 
 Load a local build into kind:
 
 ```bash
-make docker OBS_IMAGE=obs-srv:latest
+docker build -f deploy/docker/Dockerfile -t obs-srv:latest .     # from a clone
 kind load docker-image obs-srv:latest --name <cluster>
 ```
 
 For k3s, import it on the node: `docker save obs-srv:latest | sudo k3s ctr images import -`. For containerd on any node, `ctr -n k8s.io images import`.
 
-Each release publishes `ghcr.io/foolzzz/obs-srv:<version>` (for example `v0.1.0`). Point the manifests at it with an overlay, as shown below, using `newName: ghcr.io/foolzzz/obs-srv` and `newTag: <version>`. Prefer a version tag over `latest`.
+Each release publishes `ghcr.io/foolzzz/obs-srv:<version>` (for example `v0.1.0`); `deploy/k8s/overlays/release` already names it, so set its `newTag`. Prefer a version tag over `latest`.
 
 For any registry, push the image, then set the name in an overlay with kustomize `images:`. The manifests stay unchanged:
 
@@ -237,75 +239,52 @@ A port-forward ends in the pod's own loopback, which is why it reaches a listene
 
 ### Upgrading an existing cluster
 
-An install from before the admin interface keeps its notes at the root of the claim (`/vault`, with its `.git`) and mounts the Secret at `/etc/obs-srv`. The new base keeps them in `/vault/default` next to the config directory, because the config file must not lie inside a space. Two things must be in place before the pod starts. The Secret needs a `spaces:` list that names a space `default` (the base `config.yaml` has it): the init container runs `obs-srv check-config` on the seed and fails with a clear message if the file is not valid, for example if it has `callers` and no `spaces`, which would put the config file inside the vault. Then move the data with the targets in this file: back up first, apply the new manifests, then import the backup into the space.
+An install from before the admin interface keeps its notes at the root of the claim (`/vault`, with its `.git`) and mounts the Secret at `/etc/obs-srv`. The new base keeps them in `/vault/default` next to the config directory, because the config file must not lie inside a space. Two things must be in place before the pod starts. The Secret needs a `spaces:` list that names a space `default` (the base `config.yaml` has it): the init container runs `obs-srv check-config` on the seed and fails with a clear message if the file is not valid, for example if it has `callers` and no `spaces`, which would put the config file inside the vault. Then move the data: the old deployment has no admin interface, so take the backup with `kubectl exec`, apply the new manifests, and import the backup into the space with the new release's `obs-cli`.
 
 ```bash
-make k8s-vault-backup OUT=before-upgrade.bundle NS=obs      # old manifests still applied
-kubectl apply -k deploy/k8s/base -n obs                     # new manifests; the init container seeds the config
-git clone before-upgrade.bundle /tmp/vault-restore
-make k8s-vault-import SRC=/tmp/vault-restore SPACE=default FORCE=1 NS=obs
+kubectl exec obs-srv-0 -- tar -C /vault -czf - . > before-upgrade.tar.gz     # old manifests still applied
+kubectl apply -k deploy/k8s/overlays/release                                 # new manifests; the init container seeds the config
+mkdir /tmp/restore && tar -C /tmp/restore -xzf before-upgrade.tar.gz
+# then, with obs-cli admin logged in through a port-forward (see above):
+obs-cli admin import --space default --force /tmp/restore
 ```
 
 The old files stay at the claim root until you delete them.
 
-If the init container fails on a config that is already on the volume (the pod sits in `Init:Error`), `kubectl cp` from the pod does not work because there is no running container. Fix the file through a helper pod instead:
+### Fixing a config the pod cannot start with
+
+If the init container fails on a config that is already on the volume (the pod sits in `Init:Error`), `kubectl cp` from the pod does not work because there is no running container. Fix the file through the recovery pod instead (`deploy/k8s/tools/recovery-pod.yaml`, which only mounts the claim; imports and backups do not need it):
 
 ```bash
 image=$(kubectl get statefulset obs-srv -o jsonpath='{.spec.template.spec.containers[0].image}')
 kubectl scale statefulset obs-srv --replicas=0 && kubectl wait --for=delete pod/obs-srv-0 --timeout=180s
-sed "s|__IMAGE__|$image|" deploy/k8s/tools/import-pod.yaml | kubectl apply -f -
-kubectl wait --for=condition=Ready pod/obs-srv-import --timeout=180s
-kubectl cp obs-srv-import:/vault/.obs-srv/config.yaml config.yaml
+sed "s|__IMAGE__|$image|" deploy/k8s/tools/recovery-pod.yaml | kubectl apply -f -
+kubectl wait --for=condition=Ready pod/obs-srv-recovery --timeout=180s
+kubectl cp obs-srv-recovery:/vault/.obs-srv/config.yaml config.yaml
 $EDITOR config.yaml                     # add spaces: with a space named default, or whatever the init log says
-kubectl cp config.yaml obs-srv-import:/vault/.obs-srv/config.yaml
-kubectl delete pod obs-srv-import
+kubectl cp config.yaml obs-srv-recovery:/vault/.obs-srv/config.yaml
+kubectl delete pod obs-srv-recovery
 kubectl scale statefulset obs-srv --replicas=1
 ```
 
 Add `-n <namespace>` to each kubectl command if you use one. The init log (`kubectl logs obs-srv-0 -c seed-config`) shows what `obs-srv check-config` objects to.
 
-### Import
+### Import, backup and restore
 
-`make k8s-vault-import SRC=<dir>` does a clean import while the server is stopped. `SPACE=<name>` targets the space `/vault/<name>` (use `SPACE=default` with the base config); without it the claim root is imported, and the config directory `/vault/.obs-srv` is left alone:
-
-1. Scale the StatefulSet to 0 and wait for `obs-srv-0` to go away.
-2. Start a helper pod from the same image (`deploy/k8s/tools/import-pod.yaml`: `sleep 3600`, uid, gid, and `fsGroup` 10001) that mounts the claim at `/vault`.
-3. If the target directory (`/vault/<SPACE>`, or `/vault`) has any file, stop with an error unless `FORCE=1`. With `FORCE=1`, empty it first.
-4. `kubectl cp <dir>/. obs-srv-import:<target>/`, so `.git` and other hidden entries are kept. The target compares the top-level entry count afterwards.
-5. Delete the helper pod, scale back to 1, and wait until the pod is Ready.
-
-If a step fails, the helper pod is deleted and the StatefulSet is scaled back to 1. With `FORCE=1`, a failure after the vault is emptied leaves it empty or partly copied. Restart from the same `SRC`.
+They are the admin commands, through the port-forward to the pod's port 6066, exactly as on Docker (see [Spaces and import](#spaces-and-import) and [Backup and restore](#backup-and-restore) above for what they do and check):
 
 ```bash
-make k8s-vault-import SRC=testdata/vault SPACE=default NS=obs
+kubectl port-forward pod/obs-srv-0 6066 &
+obs-cli admin import --space default ~/my-vault           # empty space; --force replaces and keeps the old content
+obs-cli admin backup  --space default
+obs-cli admin archive --space default
 ```
 
-The helper pod runs the StatefulSet's image, so the image must be on the nodes. If `SRC` has a `.git` directory, the server uses that repository. If not, it initializes one on startup.
-
-A fresh claim is empty only until the server first starts. After that it holds the server's own repository, so the first import onto a running install needs `FORCE=1`.
-
-### Backup
-
-`make k8s-vault-backup` writes a git bundle of every ref of one space (`SPACE=default` for the base config), taken from the running pod with `git bundle create - --all`. The default file is `obs-srv-YYYY-MM-DD.bundle` in the current directory. Set `OUT` to choose the path. The bundle is written on the machine where you run make.
-
-```bash
-make k8s-vault-backup OUT=obs-srv.bundle SPACE=default NS=obs
-```
-
-As with the Docker bundle, it holds committed history only. It leaves out the `inbox/` and `generated/` zones, which git does not track.
-
-`make k8s-vault-archive` writes a gzip tar of the space (`SPACE`) or, without it, of the whole claim including the config directory `/vault/.obs-srv`, `.git` included (`obs-srv-YYYY-MM-DD.tar.gz`, or `OUT`). It reads the volume while the server runs. Use the bundle and the archive together for a complete backup, and copy both off the cluster. A volume snapshot of the claim is the other option, taken outside this service.
-
-Restore by cloning the bundle (or extracting the archive) and importing it again:
-
-```bash
-git clone obs-srv.bundle /tmp/vault-restore
-make k8s-vault-import SRC=/tmp/vault-restore SPACE=default FORCE=1 NS=obs
-```
+On Kubernetes the previous content kept by `import --force` is a directory `/vault/.NAME.replaced-<time>` on the claim; remove it with `kubectl exec obs-srv-0 -- rm -rf /vault/.NAME.replaced-<time>` when you no longer need it. The staging directory for an upload is also on the claim, next to the space, so the claim needs room for the upload once more while it is imported. The config directory `/vault/.obs-srv` is not part of a space: copy it with `kubectl exec obs-srv-0 -- tar -C /vault/.obs-srv -czf - . > obs-srv-config.tar.gz`. A volume snapshot of the claim, taken outside this service, is the other option.
 
 ### Check it on a cluster
 
-`make k8s-e2e` runs `deploy/k8s/e2e.sh` against the cluster in `KUBECONFIG`. It needs the image `IMAGE` (default `obs-srv:e2e`) loaded on the nodes, plus `kubectl`, `docker`, `go`, `git`, and `curl`. With kind:
+`make k8s-e2e` (developers; from a clone) runs `deploy/k8s/e2e.sh` against the cluster in `KUBECONFIG`. It needs the image `IMAGE` (default `obs-srv:e2e`) loaded on the nodes, plus `kubectl`, `docker`, `go`, `git`, and `curl`. With kind:
 
 ```bash
 kind create cluster --name obs-srv-e2e
@@ -319,9 +298,7 @@ The script builds a temporary overlay (image `IMAGE`, a freshly generated token,
 - The pod becomes Ready and the claim binds, and the config was seeded onto the volume.
 - A note can be written, read, and found by search through `kubectl port-forward` (local port 18181, or `PORT`), and the write is a git commit in the pod.
 - The note and its history survive deleting the pod.
-- Import refuses a non-empty vault without `FORCE=1`, and `testdata/vault` imports with its `.git`; the API note count matches the local count.
-- The backup bundle clones and the archive extracts.
-- The admin interface: an admin key created in the pod, a local `obs-cli admin login` through a port-forward to the pod's port 6066, a user and key added with it, the new key working over the main port at once, an admin key refused on the main port and an API key refused on the admin interface, revoke giving 401 within 10 seconds, the audit listing it, `admin backup` and `admin archive` producing a bundle that clones and a tar.gz with `.git`, an unknown space giving an error and no file, the Service not carrying port 6066, and the config and its history surviving a pod restart without being re-seeded.
+- The admin interface: an admin key created in the pod, a local `obs-cli admin login` through a port-forward to the pod's port 6066, `admin import` refusing a non-empty space without `--force` and importing `testdata/vault` with its `.git` and keeping the replaced content (the API note count matches the local count), the backup bundle cloning and the archive extracting, a user and key added with it, the new key working over the main port at once, an admin key refused on the main port and an API key refused on the admin interface, revoke giving 401 within 10 seconds, the audit listing it, `admin backup` and `admin archive` producing a bundle that clones and a tar.gz with `.git`, an unknown space giving an error and no file, the Service not carrying port 6066, and the config and its history surviving a pod restart without being re-seeded.
 - A pod in the namespace gets 200 from `obs-srv` and `obs-srv.<namespace>.svc`, and 403 from `obs-srv.<namespace>.svc.cluster.local`, which is not listed. This step pulls `curlimages/curl` (`CURL_IMAGE` to override).
 
 The namespace is deleted on exit unless `KEEP=1`. The files under `deploy/k8s` are not changed.
@@ -330,17 +307,18 @@ The namespace is deleted on exit unless `KEEP=1`. The files under `deploy/k8s` a
 
 The binary is not isolated from other programs. Point `OBS_VAULT_DIR` at a directory this process alone should write. Do not point it at a vault another application has open.
 
+Use the `obs-srv` and `obs-cli` binaries from the release archive (README: Download the release). The config must list `spaces:` (as in `deploy/config.example.yaml`) so that spaces are directories under `OBS_VAULT_DIR`.
+
 ```bash
-make build
 cp deploy/config.example.yaml /tmp/obs-srv-config.yaml
-# replace the placeholder token hash
+# replace the placeholder token hash; `obs-srv gen-token` prints a key and its hash
 export OBS_VAULT_DIR=/tmp/obs-srv-vault
 export OBS_CONFIG=/tmp/obs-srv-config.yaml
 export OBS_LISTEN=127.0.0.1:8080
-./bin/obs-srv gen-token
-./bin/obs-srv serve
+obs-srv gen-token
+obs-srv serve
 ```
 
 `/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_API_KEY` (or `obs-cli login`).
 
-The admin interface is off by default. Set `OBS_ADMIN_LISTEN=127.0.0.1:6066` to turn it on, then `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, or the one named with `--config`; the file must be writable and outside `OBS_VAULT_DIR`), and `./bin/obs-cli admin login` saves it.
+The admin interface is off by default. Set `OBS_ADMIN_LISTEN=127.0.0.1:6066` to turn it on, then `obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, or the one named with `--config`; the file must be writable and outside `OBS_VAULT_DIR`), and `obs-cli admin login` saves it.

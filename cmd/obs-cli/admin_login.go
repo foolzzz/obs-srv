@@ -1,11 +1,14 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -311,9 +314,9 @@ func setupAdminBackup(archive bool) func(*flag.FlagSet) func(context.Context, *a
 					return fmt.Errorf("write %s: %w", dst, err)
 				}
 			}
-			hint := fmt.Sprintf("restore: git clone %s <dir> && make vault-import SRC=<dir> SPACE=%s FORCE=1", dst, *space)
+			hint := fmt.Sprintf("restore: git clone %s <dir> && obs-cli admin import --space %s --force <dir>", dst, *space)
 			if archive {
-				hint = fmt.Sprintf("restore: mkdir <dir> && tar -C <dir> -xzf %s && make vault-import SRC=<dir> SPACE=%s FORCE=1", dst, *space)
+				hint = fmt.Sprintf("restore: mkdir <dir> && tar -C <dir> -xzf %s && obs-cli admin import --space %s --force <dir>", dst, *space)
 			}
 			log := c.out
 			if dst == "-" {
@@ -323,4 +326,140 @@ func setupAdminBackup(archive bool) func(*flag.FlagSet) func(context.Context, *a
 			return nil
 		}
 	}
+}
+
+func humanBytes(n int64) string {
+	const k = 1024
+	switch {
+	case n < k:
+		return fmt.Sprintf("%d B", n)
+	case n < k*k:
+		return fmt.Sprintf("%.1f KiB", float64(n)/k)
+	case n < k*k*k:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(k*k))
+	}
+	return fmt.Sprintf("%.1f GiB", float64(n)/(k*k*k))
+}
+
+// setupAdminImport is `admin import`: it tars the directory on the fly
+// (gzip, hidden entries and .git included) and uploads it. The walk before the
+// upload fails early on anything the server would refuse (links, special
+// files), so nothing is sent for a directory that cannot be imported.
+func setupAdminImport(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
+	space := fs.String("space", "", "space to import into (it must exist)")
+	force := fs.Bool("force", false, "replace a space that has content; the old content is kept next to it on the server")
+	return func(ctx context.Context, c *adminCtx, args []string) error {
+		if err := needArgs(args, 1, 1, "a directory"); err != nil {
+			return err
+		}
+		if *space == "" {
+			return usageErrorf("--space is required")
+		}
+		if err := checkSpace(*space, "--space"); err != nil {
+			return err
+		}
+		dir := args[0]
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			return usageErrorf("%s is not a directory", dir)
+		}
+		files, size, err := scanImportDir(dir)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.env.stderr, "uploading %d files (%s) from %s to space %s\n", files, humanBytes(size), dir, *space)
+		pr, pw := io.Pipe()
+		go func() { pw.CloseWithError(writeTarGz(ctx, dir, pw)) }()
+		resp, err := c.client.Import(ctx, *space, *force, pr)
+		pr.CloseWithError(errors.New("upload finished"))
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprintf(c.out, "imported %d files (%s) into space %s\n", resp.Files, humanBytes(resp.Bytes), resp.Space)
+		if resp.Replaced != "" {
+			fmt.Fprintf(c.out, "the previous content of the space was kept on the server in %s; delete it when you no longer need it\n", resp.Replaced)
+		}
+		return nil
+	}
+}
+
+// scanImportDir counts what will be uploaded and refuses what the server
+// would: anything that is not a regular file or a directory.
+func scanImportDir(dir string) (files int, size int64, err error) {
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		switch {
+		case d.IsDir():
+		case d.Type().IsRegular():
+			info, ierr := d.Info()
+			if ierr != nil {
+				return ierr
+			}
+			files++
+			size += info.Size()
+		default:
+			rel, _ := filepath.Rel(dir, p)
+			return usageErrorf("%s is a symbolic link or a special file; only regular files and directories can be imported", rel)
+		}
+		return nil
+	})
+	return files, size, err
+}
+
+// writeTarGz writes dir as a gzip-compressed tar with root-relative names.
+func writeTarGz(ctx context.Context, dir string, w io.Writer) error {
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return fmt.Errorf("%s changed while uploading: not a regular file or directory", rel)
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		if info.IsDir() {
+			hdr.Name += "/"
+		}
+		hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = 0, 0, "", ""
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.CopyN(tw, f, hdr.Size)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
 }

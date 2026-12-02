@@ -8,32 +8,48 @@ This README takes you from a clean machine to an AI agent that reads and writes 
 
 | Tool | Needed for |
 | --- | --- |
-| Docker with Compose v2 (`docker compose version`) | running the service |
-| `make`, `git` | every `make` target below |
-| `python3`, `curl` | `make vault-import` and the other vault targets |
-| Go 1.25 or newer (`go version`) | building `obs-cli` only. Not needed if you only call the REST or MCP API |
+| Docker with Compose v2 (`docker compose version`) | running the service locally |
+| `curl`, `tar` | downloading and unpacking a release |
+| `kubectl` | running it on Kubernetes instead |
 
-## Quick start (Docker, local)
+Everything below uses the released binaries and the published image. There is no `make` step and no Go toolchain in this path; building from source is a short section at the end ([Build from source](#build-from-source)).
 
-Run everything from a clone of this repository.
+## Quick start (Docker, from a release)
+
+### 1. Download the release
+
+Pick the archive for your OS and CPU on the [Releases page](https://github.com/foolzzz/obs-srv/releases): `obs-srv_<version>_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arch` `amd64` or `arm64`. Each archive holds `obs-srv`, `obs-cli`, this README, `LICENSE`, `skills/` and `deploy/` (the compose file, a config example and the Kubernetes manifests). Example for macOS on Apple silicon (replace `TAG` with a release tag such as `v0.1.0`, and the platform to match your machine):
 
 ```bash
-git clone https://github.com/foolzzz/obs-srv.git && cd obs-srv
+TAG=vX.Y.Z; VER=${TAG#v}; PLATFORM=darwin_arm64
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/obs-srv_${VER}_${PLATFORM}.tar.gz"
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/SHA256SUMS"
+grep "_${PLATFORM}.tar.gz" SHA256SUMS | shasum -a 256 -c -     # on Linux: sha256sum -c -
+tar -xzf "obs-srv_${VER}_${PLATFORM}.tar.gz"
+cd "obs-srv_${VER}_${PLATFORM}"
+mkdir -p ~/.local/bin && cp obs-cli obs-srv ~/.local/bin/
+export PATH="$PATH:$HOME/.local/bin"                 # add this line to your shell profile too
+obs-cli --help
 ```
 
-### 1. Create a caller token
+With the GitHub CLI: `gh release download "$TAG" -R foolzzz/obs-srv -p "*_${PLATFORM}.tar.gz" -p SHA256SUMS`. The shasum line must print `OK`. Stay in the extracted folder for the next steps: the compose file is `deploy/compose/docker-compose.yaml` and it pulls the image `ghcr.io/foolzzz/obs-srv:$OBS_VERSION`. Copy `skills/` as described under "Connect AI agents".
 
-A caller is one client of the service: each agent CLI or service gets its own caller and token, and the caller name becomes the git commit author of that client's writes. The config file stores only the token's SHA-256; the client keeps the token itself.
+The macOS binaries are not notarized. A file downloaded with a browser may be quarantined and refuse to start; clear it with `xattr -d com.apple.quarantine obs-cli obs-srv`. Downloads with `curl` or `gh` are not quarantined.
 
-`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. To use the published image instead, skip `make docker` and run `docker pull ghcr.io/foolzzz/obs-srv:vX.Y.Z` (a release tag, see the [Releases page](https://github.com/foolzzz/obs-srv/releases)), then `export OBS_IMAGE=ghcr.io/foolzzz/obs-srv:vX.Y.Z` in every shell that runs the commands below, and start the service with `docker compose -f deploy/compose/docker-compose.yaml up -d --no-build` instead of `make compose-up` (which passes `--build` and would rebuild the image from source). Then generate a token and write the config with its hash:
+### 2. Write the config
+
+The server needs at least one key before it starts, so the config carries a first API key (a caller named `agent`). The config stores only the key's SHA-256; you keep the key itself. `obs-srv gen-token` prints both:
 
 ```bash
-make docker
-out=$(docker run --rm "${OBS_IMAGE:-obs-srv:local}" gen-token)
+export OBS_VERSION=$TAG
+out=$(obs-srv gen-token)
 OBS_API_KEY=$(printf '%s\n' "$out" | awk '/^token:/ {print $2}')
 SHA=$(printf '%s\n' "$out" | awk '/^sha256:/ {print $2}')
 mkdir -p deploy/compose/config
 cat > deploy/compose/config/config.yaml <<EOF
+spaces:
+  - name: default
+    description: General knowledge and memory
 callers:
   - name: agent
     token_sha256: "$SHA"
@@ -45,66 +61,44 @@ EOF
 echo "$OBS_API_KEY"
 ```
 
-The last line prints your token (43 characters). Save it now: it cannot be recovered from the hash, and it is the API key that `OBS_API_KEY` means everywhere below. `obs-cli login` (step 4) asks for it and stores it for you.
+The last line prints your first API key (43 characters). Save it now: it cannot be recovered from the hash, and it is the key `obs-cli login` asks for in step 5. The space `default` lives in the volume at `/vault/default`; a legacy `callers` entry is bound to that space only. See [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including zones. Later keys and spaces are managed with `obs-cli admin` (next steps), not by editing this file.
 
-To add a caller later, run `gen-token` again, append another entry under `callers:` in `deploy/compose/config/config.yaml` (see [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including zones), and run `docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`.
-
-### 2. Start the service: pick ONE of these
-
-The vault lives in a Docker named volume (`obssrv_obs-srv-vault`), not in a host directory. The port is published on `127.0.0.1` only.
-
-**A. Start with an empty vault**
+### 3. Start the service
 
 ```bash
-make compose-up
+docker compose -f deploy/compose/docker-compose.yaml up -d
 ```
 
-This builds the image if needed (`up -d --build`) and starts the service. An empty volume becomes a new git repository.
-
-**B. Start from an existing vault (a directory of Markdown files, with or without `.git`)**
+The vault lives in a Docker named volume (`obssrv_obs-srv-vault`), not in a host directory. The API port is published on `127.0.0.1:8080` and the admin port on `127.0.0.1:6066`, both host loopback only. Check it:
 
 ```bash
-make vault-import SRC=/path/to/your/vault
+curl -s http://127.0.0.1:8080/readyz        # expect: {"status":"ok"}
 ```
 
-This creates the volume, copies `SRC` in (hidden directories and `.git` included), starts the service itself, and waits until it is ready. Do not run `make compose-up` first: the volume would no longer be empty and the import is refused with `volume ... already has content; re-run with FORCE=1`. `FORCE=1` deletes whatever is in the volume and replaces it with `SRC`, so use it only when that is what you want. To try the service with sample notes, use `SRC=testdata/vault`.
+Stop the service with `docker compose -f deploy/compose/docker-compose.yaml down`; the volume stays. Upgrading is a new `OBS_VERSION` and `up -d` again.
 
-Stop the service with `make compose-down`; the volume stays. Export, backup and restore: [Deploying obs-srv](docs/deploy.md).
+### 4. Create an admin key and import your notes
 
-### 3. Install obs-cli
-
-**Download a release.** Pick the archive for your OS and CPU on the [Releases page](https://github.com/foolzzz/obs-srv/releases): `obs-srv_<version>_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arch` `amd64` or `arm64`. Each archive holds `obs-srv`, `obs-cli`, this README, `LICENSE` and `skills/`. Example for macOS on Apple silicon (replace `TAG` with a release tag such as `v0.1.0`, and the platform to match your machine):
+An admin key opens only the admin interface (spaces, users, API keys, import, backups); it cannot read a note. It is created where the config file is, inside the container:
 
 ```bash
-TAG=vX.Y.Z; VER=${TAG#v}; PLATFORM=darwin_arm64
-curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/obs-srv_${VER}_${PLATFORM}.tar.gz"
-curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/SHA256SUMS"
-grep "_${PLATFORM}.tar.gz" SHA256SUMS | shasum -a 256 -c -     # on Linux: sha256sum -c -
-tar -xzf "obs-srv_${VER}_${PLATFORM}.tar.gz"
-cd "obs-srv_${VER}_${PLATFORM}"
-mkdir -p ~/.local/bin && cp obs-cli ~/.local/bin/    # add obs-srv too for a native run
-export PATH="$PATH:$HOME/.local/bin"                 # add this line to your shell profile too
-obs-cli --help
+docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me
+obs-cli admin login            # paste the key (typed without echo); it is checked, then saved
 ```
 
-With the GitHub CLI: `gh release download "$TAG" -R foolzzz/obs-srv -p "*_${PLATFORM}.tar.gz" -p SHA256SUMS`. The shasum line must print `OK`. Copy `skills/` from the extracted folder as described under "Connect AI agents".
-
-The macOS binaries are not notarized. A file downloaded with a browser may be quarantined and refuse to start; clear it with `xattr -d com.apple.quarantine obs-cli obs-srv`. Downloads with `curl` or `gh` are not quarantined.
-
-**Or build from source.**
+Then bring in an existing vault (a directory of Markdown files, with or without `.git`; hidden directories are included) and add more spaces and keys if you want them:
 
 ```bash
-go install github.com/foolzzz/obs-srv/cmd/obs-cli@latest
-export PATH="$PATH:$(go env GOPATH)/bin"   # add this line to your shell profile too
-obs-cli --help
-which obs-cli
+obs-cli admin import --space default ~/my-vault
+obs-cli admin space add recipes --description "Recipes and menus"
+obs-cli admin user add alice
+obs-cli admin key add --user alice --name laptop --space default --space recipes   # prints the key once
+obs-cli admin space list                                                           # size, notes, head commit, readiness
 ```
 
-If your Go is older than 1.25, `go install` prints `requires go >= 1.25.0; switching to go1.x` and downloads a newer toolchain automatically (needs network access; set `GOTOOLCHAIN=local` to forbid that and upgrade Go instead). `--help` prints the command list and exits 0. `which obs-cli` must print the binary you just installed; if an older `obs-cli` earlier on PATH shadows it, put `$(go env GOPATH)/bin` first. Alternatively, from the clone run `make build` and put `bin/obs-cli` on your PATH (for example `cp bin/obs-cli /usr/local/bin/`). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
+A space must be empty to import into it; `--force` replaces one that has content and keeps the old content in a directory next to it on the server (the command says where). To try the service with sample notes, import the `testdata/vault` directory of a clone of this repository. More on the admin commands, backups and the security model: [Administration](#administration).
 
-Whichever way you installed it, finish with `obs-cli login` (step 4).
-
-### 4. Point obs-cli at the service
+### 5. Point obs-cli at the service
 
 Run the login command. It asks for the URL and the API key (typed without echo), checks them against the server and saves them:
 
@@ -114,7 +108,7 @@ obs-cli login
 
 It saves the key to `~/.config/obs-cli/<vault>.key` (mode 0600) and an entry to `~/.config/obs-cli/config.yaml`. Options: `--vault NAME` (entry name, default `default`), `--url URL`, and `--api-key-stdin` to read the key from stdin without any prompt (for scripts: `printf '%s' "$OBS_API_KEY" | obs-cli login --url http://127.0.0.1:8080 --api-key-stdin`). The key is never accepted as an argument and never printed. `obs-cli logout [--vault NAME]` removes an entry and its key file. A command run in a terminal with nothing configured offers to start `login` for you; agents and scripts get an error instead and never a prompt.
 
-Or, with environment variables (`OBS_API_KEY` is the key printed by `gen-token`, never the sha256):
+Or, with environment variables (`OBS_API_KEY` is the key printed by `gen-token` or by `admin key add`, never the sha256):
 
 ```bash
 export OBS_URL=http://127.0.0.1:8080     # use your OBS_PORT if you changed it
@@ -139,7 +133,7 @@ Each entry takes `url` plus one of `api_key` (plain text, discouraged), `api_key
 
 Renamed settings: this client used to call the key a token. `OBS_TOKEN`, `--token` and the entry keys `token`, `token_file` and `token_cmd` still work; `OBS_API_KEY` wins when both environment variables are set, and an entry that mixes old and new key names is rejected.
 
-### 5. Verify
+### 6. Verify
 
 ```bash
 curl -s http://127.0.0.1:8080/readyz        # expect: {"status":"ok"}
@@ -172,14 +166,14 @@ Copy the folder [`skills/obs-cli`](skills/obs-cli/SKILL.md) into the agent's ski
 | Agents that read the shared directory | `~/.agents/skills/obs-cli/` |
 
 ```bash
-# from the repository root; run the lines for the agents you use
+# from the extracted release folder; run the lines for the agents you use
 mkdir -p ~/.claude/skills && cp -R skills/obs-cli ~/.claude/skills/    # Claude Code
 mkdir -p ~/.codex/skills && cp -R skills/obs-cli ~/.codex/skills/      # Codex
 mkdir -p ~/.agents/skills && cp -R skills/obs-cli ~/.agents/skills/    # shared directory
 ls ~/.claude/skills/obs-cli/SKILL.md                                   # expect the file
 ```
 
-The agent then runs `obs-cli`, so `obs-cli` must be on its PATH and configured (steps 3 and 4; the config file is the most reliable way, because it does not depend on the agent's environment).
+The agent then runs `obs-cli`, so `obs-cli` must be on its PATH and configured (steps 1 and 5; the config file is the most reliable way, because it does not depend on the agent's environment).
 
 ### Option 2: MCP
 
@@ -233,9 +227,9 @@ Give every agent its own key. Commits then name the agent's user and key, each k
 1. Create a key per agent (each command prints its key once; see [Administration](#administration) for the admin key):
 
    ```bash
-   make admin ARGS="user add me"
-   make admin ARGS="key add --user me --name claude-code --space default"
-   make admin ARGS="key add --user me --name codex --space default"
+   obs-cli admin user add me
+   obs-cli admin key add --user me --name claude-code --space default
+   obs-cli admin key add --user me --name codex --space default
    ```
 
 2. Store each key under its own obs-cli entry; paste the matching key at the prompt:
@@ -292,11 +286,10 @@ An admin key opens only this interface; it cannot read a single note, and an API
 docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me
 ```
 
-or, on macOS with Docker Desktop (the host user owns the config directory there), run the binary on the host against the mounted config:
+or, on macOS with Docker Desktop (the host user owns the config directory there), run the `obs-srv` binary from the release on the host against the mounted config:
 
 ```bash
-make build
-bin/obs-srv admin-key gen --name me --config deploy/compose/config/config.yaml
+obs-srv admin-key gen --name me --config deploy/compose/config/config.yaml
 ```
 
 On Linux use the first form: the config directory is owned by uid 10001 and `obs-srv admin-key` refuses to run as another user. The server accepts the new key within 5 seconds. Then log in once (the key is typed without echo, checked against the server, and only then saved to `~/.config/obs-cli/admin.key` with mode 0600):
@@ -315,11 +308,13 @@ obs-cli admin key revoke --user bot --name main                  # the key stops
 obs-cli admin audit                                              # who changed what, when, from where
 ```
 
-The commands are `login`, `logout`, `whoami`, `space add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list`, `audit`, `backup` and `archive` (`obs-cli admin help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. Removing a space stops serving it and leaves its data on disk. A config without a `spaces:` list serves one vault and cannot gain spaces until you list them in the file ([config keys](#configuration)). Legacy `callers` stay bound to the space named `default` only; a new space is never granted to them, and a config with `callers` needs a space named `default`.
+The commands are `login`, `logout`, `whoami`, `space add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list`, `audit`, `import`, `backup` and `archive` (`obs-cli admin help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. `space list` shows, per space, whether it is ready, its notes, its size on disk and its newest commit. Removing a space stops serving it and leaves its data on disk. A config without a `spaces:` list serves one vault and cannot gain spaces until you list them in the file ([config keys](#configuration)). Legacy `callers` stay bound to the space named `default` only; a new space is never granted to them, and a config with `callers` needs a space named `default`.
 
 **Backups.** `obs-cli admin backup --space default` downloads a git bundle of every ref of that space (`obs-srv-default-YYYY-MM-DD.bundle` in the current directory, or `-o FILE`), and `obs-cli admin archive --space default` a tar.gz of its directory, including the files git does not track (`inbox/`, `generated/`). Both are consistent: the server takes the space's write lock, writes the snapshot to a temporary file, releases the lock and then sends the file, so a slow download never blocks writers. Together they are a complete backup; copy them off the machine. They are logged and counted (`obs_admin_requests_total{op="backup"}`, `op="archive"`), and never enter the config history.
 
-The config directory (`deploy/compose/config`) is a git repository the first admin change creates: one commit per change, authored by the admin key's name, with the operation, the target and the source address in the message, never a key or a hash. `obs-cli admin audit` reads it, and `git log -p` in that directory shows the diffs; restore an older file with `git checkout`. Failed attempts are only logged and counted (`obs_admin_requests_total`, `obs_admin_auth_failures_total`). Three failed admin logins from one address in a minute block that address for five minutes.
+**Import.** `obs-cli admin import --space NAME DIR` uploads a vault directory (hidden entries and `.git` included) into a space that exists and is empty; `--force` replaces a space that has content. The server extracts the upload next to the space with strict checks (regular files and directories only, no absolute paths or `..`, no links of any kind, caps of `OBS_IMPORT_MAX_BYTES` and `OBS_IMPORT_MAX_FILES`), then stops serving that space (the others keep serving), swaps the directory in, creates the git repository and index if the upload has none, and serves it again. An imported `.git` keeps its history and objects but loses its config, hooks and alternates, which can name programs to run. Any failure leaves the old space intact and serving. With `--force` the previous content is kept as `.NAME.replaced-<time>` next to the space on the server and the command prints that path. The import needs a space directory under the vault directory, so the config must list `spaces:` (a config without them serves the vault directory itself and refuses). Imports are logged and counted (`op="import"`) and never enter the config history.
+
+The config directory (`deploy/compose/config`) is a git repository the first admin change creates: one commit per change, authored by the admin key's name, with the operation, the target and the source address in the message, never a key or a hash. `obs-cli admin audit` reads it, and `git log -p` in that directory shows the diffs; restore an older file with `git checkout`. Failed attempts are only logged and counted (`obs_admin_requests_total`, `obs_admin_auth_failures_total`). Three wrong admin keys from one address in a minute block that address for five minutes: further wrong keys then get 429, but a valid admin key always gets in, and a request with no key at all is a plain 401 that counts nothing. The admin interface does not check the `Host` or `Origin` header; where it listens (a loopback address, or a port published on the host loopback) and the admin key are its protection.
 
 On Kubernetes:
 
@@ -337,32 +332,38 @@ obs-cli admin login
 | --- | --- |
 | `error: unauthorized` / HTTP 401 | Wrong API key, or `OBS_API_KEY` holds the sha256 instead of the key, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block your address for a minute |
 | 403 `host not allowed` | The `Host` header is not in `allowed_hosts`. Add the host (with `:port` if it is not 80/443) to `deploy/compose/config/config.yaml` and restart |
-| `address already in use` on `compose-up` | Port 8080 is taken. Use another port: `OBS_PORT=8090 make compose-up`, and `OBS_URL=http://127.0.0.1:8090` for the client. The same for the admin port 6066: `OBS_ADMIN_PORT=6067`, and `OBS_ADMIN_URL=http://127.0.0.1:6067` |
-| `volume ... already has content; re-run with FORCE=1` | The volume already holds a vault (you started the service or imported before). `FORCE=1 make vault-import SRC=...` replaces its content; leave it off to keep what is there |
+| `address already in use` on `docker compose up` | Port 8080 is taken. Use another port: `OBS_PORT=8090 docker compose -f deploy/compose/docker-compose.yaml up -d`, and `OBS_URL=http://127.0.0.1:8090` for the client. The same for the admin port 6066: `OBS_ADMIN_PORT=6067`, and `OBS_ADMIN_URL=http://127.0.0.1:6067` |
+| `conflict: space "..." is not empty; import with force` | `obs-cli admin import` only fills an empty space. `--force` replaces the content and keeps the old content in a directory next to the space on the server (the command prints where; delete it when you no longer need it) |
+| `OBS_VERSION` is missing | The compose file pulls `ghcr.io/foolzzz/obs-srv:$OBS_VERSION`. Set it to a release tag (`export OBS_VERSION=vX.Y.Z`), or set `OBS_IMAGE` to a full image name |
 | obs-cli exit 3 | Conflict. Re-read the file, redo the edit on the new content, retry. Never retry with the old sha |
-| obs-cli exit 2, "no API key configured" | Neither `OBS_URL`/`OBS_API_KEY` nor `~/.config/obs-cli/config.yaml` is set. Run `obs-cli login` (step 4) |
+| obs-cli exit 2, "no API key configured" | Neither `OBS_URL`/`OBS_API_KEY` nor `~/.config/obs-cli/config.yaml` is set. Run `obs-cli login` (step 5) |
 | Failures under 32+ parallel clients on macOS | Docker Desktop's port forwarding drops connections; it is not obs-srv. 1 to 8 clients are fine. See [docs/deploy.md](docs/deploy.md#macos-docker-desktop) |
 
 Logs: `docker compose -f deploy/compose/docker-compose.yaml logs obs-srv` (add `-f` to follow). Logs never contain note content or tokens.
 
 ## Backup
 
-`make vault-backup` writes a git bundle of the committed history; `make vault-archive` writes a tar of the whole volume, including the `inbox/` and `generated/` files git does not track. Together they are a complete backup, and the archive alone also restores everything. Copy them off the machine. Details and restore steps: [Deploying obs-srv](docs/deploy.md#backup).
+`obs-cli admin backup --space NAME` downloads a git bundle of the committed history of one space, and `obs-cli admin archive --space NAME` a tar.gz of its directory including the `inbox/` and `generated/` files git does not track. Together they are a complete backup, and the archive alone also restores everything; copy them off the machine, one pair per space. The config directory is separate: back up `deploy/compose/config` (Docker) or `/vault/.obs-srv` (Kubernetes), which is a git repository of the admin history. To restore, unpack and import: `git clone FILE.bundle dir` (or `mkdir dir && tar -C dir -xzf FILE.tar.gz`) and then `obs-cli admin import --space NAME --force dir`. Details: [Deploying obs-srv](docs/deploy.md#backup-and-restore).
 
 ## Kubernetes
 
 The manifests set no namespace. They land in the namespace you pass to `kubectl`.
 
-Edit `deploy/k8s/base/config.yaml` first: replace the placeholder hash, and uncomment the `obs-srv.<namespace>.svc` names for the namespace you use. Then render or apply the base:
+From the release archive (step 1 of the quick start), edit `deploy/k8s/base/config.yaml` first: replace the placeholder hash (`obs-srv gen-token` makes the key and hash) and uncomment the `obs-srv.<namespace>.svc` names for the namespace you use. Then apply the release overlay, which runs the published image instead of a locally loaded one (edit its `newTag` to pin a version):
 
 ```bash
-kubectl kustomize deploy/k8s/base
-kubectl apply -k deploy/k8s/base
+kubectl apply -k deploy/k8s/overlays/release
+kubectl rollout status statefulset/obs-srv
+kubectl exec obs-srv-0 -- obs-srv admin-key gen --name me      # printed once
+kubectl port-forward pod/obs-srv-0 6066                        # keep running in another terminal
+obs-cli admin login
+obs-cli admin import --space default ~/my-vault
+obs-cli admin key add --user alice --name laptop --space default
 ```
 
 The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file. The Secret is only the seed: an init container copies it to `/vault/.obs-srv/config.yaml` the first time, and the server runs on that copy, which the admin interface edits (a Secret mount is read-only). A later change of the Secret does not touch a volume that already has a config. The base config lists one explicit space, `default`, stored in `/vault/default`, so the config directory sits next to the spaces and never inside one; the server refuses a config file inside a space. See [Administration](#administration) and, for an install that keeps its notes at the claim root, [Deploying obs-srv](docs/deploy.md#upgrading-an-existing-cluster). Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
 
-The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or use the published image `ghcr.io/foolzzz/obs-srv:<version>` or push your own to a registry, and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
+The base itself uses the image name `obs-srv:latest` with `imagePullPolicy: IfNotPresent`; the release overlay swaps in `ghcr.io/foolzzz/obs-srv`. To run your own build, load it onto the nodes under that name (`kind load docker-image obs-srv:latest`) or push it to a registry and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
 
 The claim uses the cluster's default StorageClass. With no default, apply `deploy/k8s/overlays/storage-class` after naming a class in it ([details](docs/deploy.md#storage-class)).
 
@@ -379,7 +380,7 @@ kubectl apply -k deploy/k8s/overlays/ingress
 
 Leave the overlay off to keep the Service inside the cluster.
 
-`make k8s-vault-import SRC=<dir> SPACE=default` imports a tree into one space of the claim while the server is stopped (`FORCE=1` replaces an existing vault). `make k8s-vault-backup` and `make k8s-vault-archive` write a git bundle and a tar of that space. All three take `NS=<namespace>`. `make k8s-e2e` deploys the base to a kind cluster and checks it. See [Deploying obs-srv](docs/deploy.md#kubernetes).
+Import and backups work the same as on Docker, through the port-forward: `obs-cli admin import`, `admin backup`, `admin archive`. See [Deploying obs-srv](docs/deploy.md#kubernetes).
 
 ## Configuration
 
@@ -391,6 +392,8 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 | `OBS_LISTEN` | Listen address | `0.0.0.0:8080` |
 | `OBS_CONFIG` | YAML config path. It must be writable (the admin interface edits it) and must not lie inside a space | `/etc/obs-srv/config.yaml` |
 | `OBS_ADMIN_ALLOW_PUBLISHED` | `true` lets `OBS_ADMIN_LISTEN` be a non-loopback address (for a container whose port is published on a host loopback address only); a startup warning is logged. Anything else keeps the loopback-only refusal | `false` |
+| `OBS_IMPORT_MAX_BYTES` | Most bytes one `obs-cli admin import` may extract | `2147483648` (2 GiB) |
+| `OBS_IMPORT_MAX_FILES` | Most entries one import may contain | `200000` |
 | `OBS_ADMIN_LISTEN` | Admin interface address: a loopback `host:port`, or `off`. Anything else is refused at startup. Compose sets `0.0.0.0:6066` (published on the host's loopback only), the StatefulSet `127.0.0.1:6066` | `off` |
 | `OBS_READONLY` | Read-only: index and read APIs only. Writes return 403. Out-of-band edits are not committed | `false` |
 | `OBS_SCAN_INTERVAL` | How often the vault is scanned (`time.ParseDuration`, for example `2s`) | `2s` |
@@ -416,19 +419,29 @@ Compose interpolates these. Only `OBS_READONLY` is passed into the process (the 
 | `OBS_ADMIN_PORT` | Loopback port on the host for the admin interface (use it as `OBS_ADMIN_URL=http://127.0.0.1:<port>`) | `6066` |
 | `OBS_READONLY` | Passed through to the process | `false` |
 | `OBS_CONFIG_DIR` | Host directory that holds `config.yaml`, mounted read-write at `/etc/obs-srv` (the admin interface edits the file there; a single-file mount would not see an editor's save) | `deploy/compose/config` |
-| `OBS_IMAGE` | Image tag compose runs | `obs-srv:local` |
+| `OBS_VERSION` | Release tag of the image `ghcr.io/foolzzz/obs-srv` that compose pulls (required unless `OBS_IMAGE` is set) | none |
+| `OBS_IMAGE` | A full image name; overrides `OBS_VERSION` | `ghcr.io/foolzzz/obs-srv:$OBS_VERSION` |
 
 `/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `off`; compose sets `127.0.0.1:9464` inside the container, the StatefulSet `0.0.0.0:9464`), not on the API port. `/readyz` answers 503 without naming the space that is not ready; the reason is in the log.
 
 The image runs `git config --system --add safe.directory /vault` so git accepts `/vault` when its owner is not the process uid. The named volume is chowned to uid 10001, which is the process uid. If you change `OBS_VAULT_DIR`, mark the new path safe as well.
 
-## Make
+## Build from source
 
-From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`), and `build` (both binaries under `bin/`). Other targets: `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up`, `compose-down`, `k8s-render`, `k8s-e2e`, `k8s-vault-import` (`SRC`, optional `SPACE`, `FORCE=1`, `NS`), `k8s-vault-backup` and `k8s-vault-archive` (optional `OUT`, `SPACE`, `NS`), `vault-import` (`SRC`, optional `FORCE=1`), `vault-export` (`DEST`), `vault-backup` (optional `OUT`), `vault-status`. All the `vault-*` and `k8s-vault-*` targets take `SPACE=<name>` to act on `/vault/<name>` instead of the volume root.
+Developers build with `make` from a clone (Go 1.25 or newer): `make all` runs `fmt-check`, `vet`, `lint` (`staticcheck`), `test` (`go test -race ./...`) and `build` (both binaries under `bin/`). Other targets: `dist` (release archives, `make dist VERSION=vX.Y.Z`), `docker` (image `obs-srv:local`, or `OBS_IMAGE`), `compose-up` and `compose-down` (the release compose file plus `deploy/compose/docker-compose.build.yaml`, which builds the image from the clone), `k8s-render` and `k8s-e2e`. Operating a deployment never needs make: the commands above are all `obs-srv`, `obs-cli`, `docker compose` and `kubectl`.
+
+```bash
+git clone https://github.com/foolzzz/obs-srv.git && cd obs-srv
+make build                                    # bin/obs-srv and bin/obs-cli
+go install github.com/foolzzz/obs-srv/cmd/obs-cli@latest   # or just obs-cli, into $(go env GOPATH)/bin
+make compose-up                               # build the image and start the stack (config as in step 2)
+```
+
+If your Go is older than 1.25, `go install` prints `requires go >= 1.25.0; switching to go1.x` and downloads a newer toolchain automatically (needs network access; set `GOTOOLCHAIN=local` to forbid that and upgrade Go instead). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
 
 ## Further reading
 
-- [Deploying obs-srv](docs/deploy.md): named volume, import and export, git-bundle backup and restore, upgrade, Kubernetes claim, native binary.
+- [Deploying obs-srv](docs/deploy.md): the release-only path for Docker and Kubernetes, the admin interface, import, backup and restore, upgrade, native binary.
 - [Development guide](docs/dev.md): layout, contracts, tests, and the PR checklist.
 - [Design document](docs/2026-11-30-obs-srv-erd.md): full design.
 - [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian): where obs-srv deliberately behaves differently.
