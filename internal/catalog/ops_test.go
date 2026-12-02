@@ -201,11 +201,27 @@ func TestRefusedOperationsChangeNothing(t *testing.T) {
 		{"account bad hash", func(c *Catalog) error { return c.AddAdminAccount(ctx, Local, "ops", "plain", false) }, Invalid, "not a bcrypt hash"},
 		{"account dup", func(c *Catalog) error { return c.AddAdminAccount(ctx, Local, "ops", testBcrypt, false) }, Conflict, ""},
 		{"password missing account", func(c *Catalog) error {
-			return c.SetAdminPassword(ctx, Local, "admin-password.reset", "zz", testBcrypt, true)
+			_, err := c.SetAdminPassword(ctx, Local, "admin.passwd", PasswordChange{Name: "zz", PasswordBcrypt: testBcrypt})
+			return err
 		}, NotFound, ""},
 		{"password bad hash", func(c *Catalog) error {
-			return c.SetAdminPassword(ctx, Local, "admin-password.reset", "ops", "x", true)
+			_, err := c.SetAdminPassword(ctx, Local, "admin.passwd", PasswordChange{Name: "ops", PasswordBcrypt: "x"})
+			return err
 		}, Invalid, "bcrypt"},
+		{"password check refuses", func(c *Catalog) error {
+			_, err := c.SetAdminPassword(ctx, Local, "admin.passwd", PasswordChange{Name: "ops", PasswordBcrypt: testBcrypt,
+				Check: func(cur string) error {
+					if cur != testBcrypt {
+						return errf(Invalid, "check saw %q", cur)
+					}
+					return errf(Invalid, "the old password is wrong")
+				}})
+			return err
+		}, Invalid, "the old password is wrong"},
+		{"create with bad name", func(c *Catalog) error {
+			_, err := c.SetAdminPassword(ctx, Local, "admin-password.reset", PasswordChange{Name: "a b", PasswordBcrypt: testBcrypt, Create: true})
+			return err
+		}, Invalid, "invalid admin account name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

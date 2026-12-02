@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func TestInitialAdmin(t *testing.T) {
 		t.Fatalf("second: %v %v", created, err)
 	}
 	// Changing the password removes the file.
-	if err := c.SetAdminPassword(ctx, Actor{Name: "admin", Source: "127.0.0.1"}, "admin-password.change", "admin", testBcrypt, false); err != nil {
+	if _, err := c.SetAdminPassword(ctx, Actor{Name: "admin", Source: "127.0.0.1"}, "admin.passwd", PasswordChange{Name: "admin", PasswordBcrypt: testBcrypt}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
@@ -51,6 +52,25 @@ func TestInitialAdmin(t *testing.T) {
 	}
 	if created, err := c.EnsureInitialAdmin(ctx, "admin", "again", testBcrypt); err != nil || created {
 		t.Fatalf("after removal: %v %v", created, err)
+	}
+}
+
+// The local reset creates a missing account and resets an existing one.
+func TestResetAdminPassword(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newCatalog(t)
+	created, err := c.SetAdminPassword(ctx, Local, "admin-password.reset", PasswordChange{Name: "ops", PasswordBcrypt: testBcrypt, Create: true})
+	if err != nil || !created {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	other := "$2a$04$" + strings.Repeat("a", 53)
+	created, err = c.SetAdminPassword(ctx, Local, "admin-password.reset", PasswordChange{Name: "ops", PasswordBcrypt: other, Create: true})
+	if err != nil || created {
+		t.Fatalf("reset: %v %v", created, err)
+	}
+	s := must[*Snapshot](t)(c.Load(ctx))
+	if a, _ := s.AdminAccount("ops"); a.PasswordBcrypt != other || a.MustChangePassword {
+		t.Fatalf("account = %+v", a)
 	}
 }
 

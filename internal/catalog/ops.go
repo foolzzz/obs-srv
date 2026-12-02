@@ -919,23 +919,68 @@ func (c *Catalog) AddAdminAccount(ctx context.Context, a Actor, name, passwordBc
 	return err
 }
 
-// SetAdminPassword replaces an admin account's password hash. op is
-// admin-password.change (the account itself) or admin-password.reset (local).
-// When the account is the initial admin, its password file is removed.
-func (c *Catalog) SetAdminPassword(ctx context.Context, a Actor, op, name, passwordBcrypt string, mustChange bool) error {
+// PasswordChange is a new password for an admin account.
+type PasswordChange struct {
+	Name           string
+	PasswordBcrypt string
+	MustChange     bool
+	// Check, when set, runs inside the transaction with the account's current
+	// hash, so the old password is verified against what is committed; an
+	// error refuses the change.
+	Check func(currentBcrypt string) error
+	// Create makes the account when it does not exist (the local reset).
+	Create bool
+}
+
+// SetAdminPassword replaces an admin account's password hash (op is
+// admin.passwd for the account itself, admin-password.reset for the local
+// command). When the account is the initial admin, its password file is
+// removed. It reports whether the account was created.
+func (c *Catalog) SetAdminPassword(ctx context.Context, a Actor, op string, p PasswordChange) (created bool, err error) {
 	initial := false
-	_, err := c.Change(ctx, a, op, name, func(t *Tx) (any, error) {
-		if err := t.SetAdminPassword(name, passwordBcrypt, mustChange); err != nil {
+	_, err = c.Change(ctx, a, op, p.Name, func(t *Tx) (any, error) {
+		cur, err := t.AdminAccount(p.Name)
+		switch {
+		case KindOf(err) == NotFound && p.Create:
+			if _, err := t.AddAdminAccount(p.Name, p.PasswordBcrypt, p.MustChange); err != nil {
+				return nil, err
+			}
+			created = true
+		case err != nil:
 			return nil, err
+		default:
+			if p.Check != nil {
+				if err := p.Check(cur.PasswordBcrypt); err != nil {
+					return nil, err
+				}
+			}
+			if err := t.SetAdminPassword(p.Name, p.PasswordBcrypt, p.MustChange); err != nil {
+				return nil, err
+			}
 		}
 		v, err := t.meta(metaInitialAdmin)
-		initial = v == name
-		return map[string]any{"must_change_password": mustChange}, err
+		initial = v == p.Name
+		return map[string]any{"must_change_password": p.MustChange, "created": created}, err
 	})
 	if err == nil && initial {
 		c.removeInitialPassword()
 	}
-	return err
+	return created, err
+}
+
+// AdminAccount returns an admin account as this transaction sees it.
+func (t *Tx) AdminAccount(name string) (AdminAccount, error) {
+	var a AdminAccount
+	var ca, ua string
+	err := t.tx.QueryRowContext(t.ctx, `SELECT name, password_bcrypt, must_change_password, created_at, updated_at FROM admin_accounts WHERE name = ?`, name).
+		Scan(&a.Name, &a.PasswordBcrypt, &a.MustChangePassword, &ca, &ua)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AdminAccount{}, errf(NotFound, "no admin account %q", name)
+	}
+	if err != nil {
+		return AdminAccount{}, fmt.Errorf("catalog: %w", err)
+	}
+	return a, parseTimes(&a.CreatedAt, ca, &a.UpdatedAt, ua)
 }
 
 // InitialAdminPasswordFile is the file, in the data directory, that holds the
