@@ -112,7 +112,8 @@ func Open(ctx context.Context, o Options) (*Catalog, error) {
 	if strings.ContainsAny(fileDir, "?#\x00") {
 		return nil, fmt.Errorf("catalog: data directory %q must not contain '?', '#' or NUL", fileDir)
 	}
-	if err := ensurePrivateDir(fileDir); err != nil {
+	warn, err := ensurePrivateDir(fileDir)
+	if err != nil {
 		return nil, err
 	}
 	path := filepath.Join(fileDir, FileName)
@@ -148,6 +149,9 @@ func Open(ctx context.Context, o Options) (*Catalog, error) {
 	if c.log == nil {
 		c.log = slog.Default()
 	}
+	if warn != "" {
+		c.log.Warn(warn, "dir", fileDir)
+	}
 	var mode string
 	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode = WAL`).Scan(&mode); err != nil || !strings.EqualFold(mode, "wal") {
 		db.Close()
@@ -178,24 +182,26 @@ func (c *Catalog) DataDir() string { return c.dataDir }
 
 // ensurePrivateDir creates dir (0700), or takes write access to an existing
 // one away from group and others: only the server may create files next to
-// the catalog.
-func ensurePrivateDir(dir string) error {
+// the catalog. A directory this process does not own (the root of some
+// volumes) cannot be changed; that is a warning, returned for the log: the
+// catalog files themselves are private either way.
+func ensurePrivateDir(dir string) (warning string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("catalog: create %s: %w", dir, err)
+		return "", fmt.Errorf("catalog: create %s: %w", dir, err)
 	}
 	st, err := os.Stat(dir)
 	if err != nil {
-		return fmt.Errorf("catalog: %w", err)
+		return "", fmt.Errorf("catalog: %w", err)
 	}
 	if !st.IsDir() {
-		return fmt.Errorf("catalog: %s is not a directory", dir)
+		return "", fmt.Errorf("catalog: %s is not a directory", dir)
 	}
 	if perm := st.Mode().Perm(); perm&0o022 != 0 {
 		if err := os.Chmod(dir, perm&^0o022); err != nil {
-			return fmt.Errorf("catalog: %s is writable by others and cannot be made private: %w", dir, err)
+			return "the data directory is writable by other users and cannot be changed by this process; make it writable by the server's user only", nil
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // ensurePrivateFiles creates the catalog file with mode 0600 when missing (so
