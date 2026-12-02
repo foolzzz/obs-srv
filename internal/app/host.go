@@ -62,7 +62,7 @@ func (h *host) start(spec config.SpaceSpec, cfg *config.Config) (*runner, error)
 	ctx, cancel := context.WithCancel(h.loopCtx)
 	r := &runner{
 		app: a, spec: spec, cancel: cancel, done: make(chan struct{}),
-		space: &spaces.Space{Name: spec.Name, Description: spec.Description, API: svc, Ready: a.ready},
+		space: &spaces.Space{Name: spec.Name, Description: spec.Description, API: svc, Ready: a.ready, HasZone: func(n string) bool { _, ok := a.zones.Get(n); return ok }},
 	}
 	go func() {
 		defer close(r.done)
@@ -87,6 +87,9 @@ func (h *host) stopAll() {
 	}
 }
 
+// invalidConfig marks an error that retrying the same file cannot fix.
+type invalidConfig struct{ error }
+
 // apply makes cfg the served configuration. On error nothing changes.
 func (h *host) apply(cfg *config.Config) error {
 	h.mu.Lock()
@@ -95,6 +98,23 @@ func (h *host) apply(cfg *config.Config) error {
 	want := make(map[string]config.SpaceSpec, len(specs))
 	for _, sp := range specs {
 		want[sp.Name] = sp
+	}
+
+	// A kept space keeps serving the directory it started with, whatever the
+	// new config says, so overlap is judged on those running directories.
+	dirs := make(map[string]string, len(specs))
+	for _, sp := range specs {
+		dirs[sp.Name] = sp.Dir
+		if r := h.running[sp.Name]; r != nil {
+			dirs[sp.Name] = r.spec.Dir
+		}
+	}
+	for i, a := range specs {
+		for _, b := range specs[i+1:] {
+			if config.DirsOverlap(dirs[a.Name], dirs[b.Name]) {
+				return invalidConfig{fmt.Errorf("spaces %q and %q would serve equal or nested directories (%s, %s)", a.Name, b.Name, dirs[a.Name], dirs[b.Name])}
+			}
+		}
 	}
 
 	var started []*runner
@@ -107,7 +127,7 @@ func (h *host) apply(cfg *config.Config) error {
 			// The description is the only hot field; the service itself is kept.
 			nr := *r
 			nr.spec.Description = sp.Description
-			nr.space = &spaces.Space{Name: sp.Name, Description: sp.Description, API: r.space.API, Ready: r.space.Ready}
+			nr.space = &spaces.Space{Name: sp.Name, Description: sp.Description, API: r.space.API, Ready: r.space.Ready, HasZone: r.space.HasZone}
 			next[sp.Name] = &nr
 			continue
 		}
@@ -160,14 +180,27 @@ func (h *host) reload(force bool) error {
 	hash := config.Hash(raw)
 	h.mu.Lock()
 	same := hash == h.lastHash
-	h.lastHash = hash
 	h.mu.Unlock()
 	if same && !force {
 		return nil
 	}
+	// Content that can never apply is remembered so it is not retried and
+	// logged on every poll; a transient failure (a space that failed to
+	// start) is retried by the next poll.
+	remember := func() {
+		h.mu.Lock()
+		h.lastHash = hash
+		h.mu.Unlock()
+	}
 	cfg, err := h.base.Parse(raw)
-	if err == nil {
-		err = h.apply(cfg)
+	if err != nil {
+		remember()
+	} else if err = h.apply(cfg); err != nil {
+		if _, bad := err.(invalidConfig); bad {
+			remember()
+		}
+	} else {
+		remember()
 	}
 	if err != nil {
 		h.metrics.ConfigReload("error")

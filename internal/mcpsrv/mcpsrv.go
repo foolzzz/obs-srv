@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -48,9 +49,12 @@ type Whoamier interface {
 // multi-space svc every call re-checks the key and its spaces against the
 // live configuration.
 func NewHandler(svc service.API, version string) http.Handler {
+	cache := &serverCache{m: map[string]*mcp.Server{}}
 	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		// Built per connection so the instructions list this key's spaces.
-		return newServer(svc, version, instructionsFor(svc, r.Context()))
+		// The instructions list this key's spaces, so servers are shared by
+		// every key with the same list. Permissions are checked per call.
+		instr := instructionsFor(svc, r.Context())
+		return cache.get(instr, func() *mcp.Server { return newServer(svc, version, instr) })
 	}, &mcp.StreamableHTTPOptions{
 		// Host and Origin checks are done by the HTTP server's middleware,
 		// which knows the deployment's public host names.
@@ -58,6 +62,30 @@ func NewHandler(svc service.API, version string) http.Handler {
 	})
 	bridge := auth.RequireBearerToken(callerTokenInfo, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})
 	return bridge(h)
+}
+
+// maxCachedServers bounds the cache; the number of distinct instruction
+// strings is the number of distinct space-binding sets, normally a handful.
+const maxCachedServers = 64
+
+// serverCache shares one *mcp.Server per distinct instructions string, so a
+// request does not rebuild every tool.
+type serverCache struct {
+	mu sync.Mutex
+	m  map[string]*mcp.Server
+}
+
+func (c *serverCache) get(instr string, build func() *mcp.Server) *mcp.Server {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s, ok := c.m[instr]; ok {
+		return s
+	}
+	s := build()
+	if len(c.m) < maxCachedServers {
+		c.m[instr] = s
+	}
+	return s
 }
 
 // instructionsFor appends the key's spaces to the base instructions.
@@ -94,7 +122,11 @@ func callerTokenInfo(_ context.Context, _ string, req *http.Request) (*auth.Toke
 	if !ok || c.Name == "" {
 		return nil, auth.ErrInvalidToken
 	}
-	return &auth.TokenInfo{UserID: c.Name, Extra: map[string]any{"key": c.Key}}, nil
+	extra := map[string]any{"key": c.Key}
+	if rec := spaces.RecorderFrom(req.Context()); rec != nil {
+		extra["recorder"] = rec // lets the tool call report its space to the access log and metrics
+	}
+	return &auth.TokenInfo{UserID: c.Name, Extra: extra}, nil
 }
 
 // callerContext returns ctx carrying the identity recorded for this tool call
@@ -109,6 +141,9 @@ func callerContext(ctx context.Context, req *mcp.CallToolRequest) (context.Conte
 	c := iauth.Caller{Name: extra.TokenInfo.UserID, Key: key}
 	ctx = iauth.WithCaller(ctx, c)
 	ctx = iauth.WithPrincipal(ctx, iauth.Principal{User: c.Name, Key: c.Key})
+	if rec, ok := extra.TokenInfo.Extra["recorder"].(*spaces.Recorder); ok {
+		ctx = spaces.WithRecorder(ctx, rec)
+	}
 	var args struct {
 		Space string `json:"space"`
 	}

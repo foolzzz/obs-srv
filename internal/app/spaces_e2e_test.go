@@ -24,8 +24,8 @@ import (
 )
 
 type spacesEnv struct {
-	root, cfgPath, base string
-	ctl                 *Control
+	root, cfgPath, base, metricsBase string
+	ctl                              *Control
 }
 
 func tok(name string) string { return "tok-" + name }
@@ -74,6 +74,11 @@ func startSpacesEvery(t *testing.T, yamlText string, reloadEvery time.Duration) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	mln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.metricsBase = "http://" + mln.Addr().String()
 	base := &config.Config{
 		VaultDir: e.root, Listen: ln.Addr().String(), ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
@@ -87,7 +92,7 @@ func startSpacesEvery(t *testing.T, yamlText string, reloadEvery time.Duration) 
 	done := make(chan error, 1)
 	go func() {
 		done <- RunWith(ctx, cfg, "e2e", Options{
-			Listener: ln, Control: e.ctl, ReloadInterval: reloadEvery,
+			Listener: ln, MetricsListener: mln, Control: e.ctl, ReloadInterval: reloadEvery,
 			Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		})
 	}()
@@ -129,7 +134,7 @@ func (e *spacesEnv) setConfig(t *testing.T, yamlText string) error {
 
 func (e *spacesEnv) metrics(t *testing.T) string {
 	t.Helper()
-	resp, err := http.Get(e.base + api.PathMetrics)
+	resp, err := http.Get(e.metricsBase + api.PathMetrics)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -730,4 +735,95 @@ func (h *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.Header.Set(api.HeaderSpace, h.space)
 	}
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestMetricsAndReadyzAreNotOnTheAPIPort(t *testing.T) {
+	e := startSpaces(t, baseYAML())
+	resp, err := http.Get(e.base + api.PathMetrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("API port /metrics = %d, want 404", resp.StatusCode)
+	}
+	if m := e.metrics(t); !strings.Contains(m, "obs_srv_index_notes") {
+		t.Error("metrics listener does not serve the metrics")
+	}
+}
+
+func TestMCPCallsRecordTheirSpace(t *testing.T) {
+	e := startSpaces(t, baseYAML())
+	ctx := context.Background()
+	sess, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: e.base + api.PathMCP, HTTPClient: &http.Client{Transport: &headerTransport{token: tok("both")}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if _, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "obs_status", Arguments: map[string]any{"space": "beta"}}); err != nil {
+		t.Fatal(err)
+	}
+	if m := e.metrics(t); !strings.Contains(m, `op="mcp",space="beta"`) {
+		t.Errorf("no mcp request counted for space beta:\n%s", grepLines(m, "op=\"mcp\""))
+	}
+}
+
+func TestFanOutSkipsSpacesWithoutTheZone(t *testing.T) {
+	yamlText := `
+spaces:
+  - {name: alpha}
+  - name: beta
+    zones:
+      - {name: only-beta, prefix: "ob/", git: true, write: allow, search_default: true}
+      - {name: root, prefix: "", git: true, write: allow, search_default: true}
+users:
+  - name: alice
+    keys:
+      - ` + keyYAML("both", "alpha", "beta") + `
+`
+	e := startSpaces(t, yamlText)
+	ctx := context.Background()
+	empty := ""
+	if _, err := e.client("both", "beta").Apply(ctx, api.ApplyRequest{Reason: "x", Ops: []api.Op{{Op: api.OpWrite, Path: "ob/n.md", SHA256: &empty, Content: "zoneword\n"}}}); err != nil {
+		t.Fatal(err)
+	}
+	all := e.client("both", "")
+	r, err := all.Search(ctx, api.SearchRequest{Query: "zoneword", Zones: []string{"only-beta"}})
+	if err != nil || len(r.Hits) != 1 || r.Hits[0].Space != "beta" {
+		t.Errorf("search: %+v, %v", r, err)
+	}
+	g, err := all.Grep(ctx, api.GrepRequest{Pattern: "zoneword", Zones: []string{"only-beta"}})
+	if err != nil || len(g.Matches) != 1 {
+		t.Errorf("grep: %+v, %v", g, err)
+	}
+	if _, err := all.Search(ctx, api.SearchRequest{Query: "zoneword", Zones: []string{"nowhere"}}); !api.IsCode(err, api.CodeBadRequest) {
+		t.Errorf("a zone no space has: %v", err)
+	}
+}
+
+// A reload that fails for a reason that may pass later (the new space's
+// directory cannot be created yet) is retried by the next poll.
+func TestPollRetriesATransientApplyFailure(t *testing.T) {
+	e := startSpacesEvery(t, baseYAML(), 50*time.Millisecond)
+	blocker := filepath.Join(e.root, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	y := strings.Replace(baseYAML(), "users:\n", "  - {name: gamma, dir: "+filepath.Join(blocker, "sub")+"}\nusers:\n", 1)
+	y = strings.Replace(y, keyYAML("onlybeta", "beta"), keyYAML("onlybeta", "beta", "gamma"), 1)
+	if err := os.WriteFile(e.cfgPath, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "the first failed attempt", func() bool {
+		return strings.Contains(e.metrics(t), `obs_config_reload_total{result="error"}`)
+	})
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "the retry to succeed", func() bool {
+		_, err := e.client("onlybeta", "gamma").Status(context.Background())
+		return err == nil
+	})
 }

@@ -65,6 +65,9 @@ type Config struct {
 	ReadOnly      bool          `yaml:"-"`
 	ScanInterval  time.Duration `yaml:"-"`
 	ExternalQuiet time.Duration `yaml:"-"`
+	// MetricsListen is where /metrics is served, apart from the API port
+	// (OBS_METRICS_LISTEN). Empty means not served.
+	MetricsListen string `yaml:"-"`
 
 	// ConfigHash is the SHA-256 (hex) of the config file this value was read from.
 	ConfigHash string `yaml:"-"`
@@ -85,6 +88,7 @@ const (
 	DefaultVaultDir      = "/vault"
 	DefaultListen        = "0.0.0.0:8080"
 	DefaultConfigFile    = "/etc/obs-srv/config.yaml"
+	DefaultMetricsListen = "127.0.0.1:9464"
 	DefaultScanInterval  = 2 * time.Second
 	DefaultExternalQuiet = 60 * time.Second
 	DefaultMaxReadBytes  = 256 << 10
@@ -99,6 +103,10 @@ func Load() (*Config, error) {
 		ConfigFile:    env("OBS_CONFIG", DefaultConfigFile),
 		ScanInterval:  DefaultScanInterval,
 		ExternalQuiet: DefaultExternalQuiet,
+		MetricsListen: env("OBS_METRICS_LISTEN", DefaultMetricsListen),
+	}
+	if strings.EqualFold(c.MetricsListen, "off") {
+		c.MetricsListen = ""
 	}
 	var err error
 	if v := os.Getenv("OBS_READONLY"); v != "" {
@@ -134,7 +142,7 @@ func Reload(base *Config) (*Config, error) {
 func (c *Config) Parse(raw []byte) (*Config, error) {
 	n := &Config{
 		VaultDir: c.VaultDir, Listen: c.Listen, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
-		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet,
+		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet, MetricsListen: c.MetricsListen,
 	}
 	return n.parse(raw)
 }
@@ -204,19 +212,42 @@ func (c *Config) validateSpaces() error {
 		if _, err := zone.NewSet(sp.Zones); err != nil {
 			return fmt.Errorf("config: space %q zones: %w", sp.Name, err)
 		}
-		dir := filepath.Clean(sp.Dir)
 		for other, od := range dirs {
-			if nested(dir, od) {
+			if DirsOverlap(sp.Dir, od) {
 				return fmt.Errorf("config: spaces %q and %q have equal or nested directories", other, sp.Name)
 			}
 		}
-		dirs[sp.Name] = dir
+		dirs[sp.Name] = sp.Dir
 	}
 	return nil
 }
 
-// nested reports whether a and b are the same directory or one contains the other.
-func nested(a, b string) bool {
+// ResolveDir returns dir as an absolute path with symlinks resolved. For a
+// directory that does not exist yet, the deepest existing parent is resolved
+// and the missing rest appended.
+func ResolveDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = filepath.Clean(dir)
+	}
+	rest := ""
+	for p := abs; ; {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(r, rest)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return abs
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
+	}
+}
+
+// DirsOverlap reports whether a and b, as resolved by ResolveDir, are the same
+// directory or one contains the other.
+func DirsOverlap(a, b string) bool {
+	a, b = ResolveDir(a), ResolveDir(b)
 	within := func(parent, child string) bool {
 		rel, err := filepath.Rel(parent, child)
 		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))

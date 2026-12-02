@@ -112,7 +112,9 @@ users:
 
 ### 5.3 不需要 space 的接口
 
-- `/healthz`、`/readyz`、`/metrics`：不变。`/readyz` 在所有 space 都就绪时才返回成功，否则指出是哪个 space。
+- `/healthz`：不变。
+- `/readyz`：所有 space 都就绪时返回成功，否则返回 503，响应体只有通用的 `not_ready`，不带 space 名字；哪个 space、什么原因只写日志。这两个接口不需要认证，不能泄露 space 名字。
+- `/metrics`：不再放在 API 端口上（那里返回 404），改为单独的监听，地址由 `OBS_METRICS_LISTEN` 指定，默认 `127.0.0.1:9464`，设为 `off` 关闭。指标里有 space 和 user 的名字，所以只给本机采集器用；容器内要给外部采集，由部署方显式映射该端口。
 - `GET /v1/whoami`：返回当前 key 的信息。
 
 ```json
@@ -156,6 +158,8 @@ users:
 - 新增 space：创建目录（不存在时），初始化 git，建索引，就绪后开始提供服务。其他 space 不受影响。
 - 移除 space：停止提供服务，停止后台扫描。磁盘上的数据不动。
 - 修改已有 space 的 `dir` 或 `zones` 不热生效，要重启。服务在日志里提示。
+- 新增 space 的目录不能和正在服务的任何 space 的目录相同或互相嵌套（按解析后的绝对路径、跟随符号链接比较，已有 space 以它正在服务的目录为准）。例如旧部署没有 `spaces`、`default` 正在服务 `OBS_VAULT_DIR` 时，热加载新增 `recipes`（默认目录 `<OBS_VAULT_DIR>/recipes`）会被整体拒绝，旧配置继续生效；需要先把数据迁出，再重启。
+- 每个 space 必须是自己 git 仓库的顶层目录。目录在别的仓库里面时，服务在该目录里执行 `git init`，不会把写入提交到外层仓库。
 - 本机 Docker 改为挂载配置文件所在的目录。只挂单个文件时，编辑器保存后容器里可能看不到新内容。
 
 ## 10. 管理接口
@@ -219,7 +223,7 @@ obs-cli admin audit [--limit 50]
 
 ## 12. 可观测
 
-指标：
+指标（在单独的监听上，见 5.3，不在 API 端口上）：
 
 - 请求计数和延迟增加 `space` 标签。取值由配置限定，跨 space 搜索记为 `*`。
 - `obs_auth_failures_total{reason}`：`unknown`、`expired`、`disabled`。

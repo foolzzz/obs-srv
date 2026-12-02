@@ -25,6 +25,7 @@ import (
 	"github.com/foolzzz/obs-srv/internal/service"
 	"github.com/foolzzz/obs-srv/internal/store"
 	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
 const (
@@ -42,6 +43,9 @@ type Options struct {
 	// ReloadInterval is how often the config file is polled for changes
 	// (default DefaultReloadInterval). Polling is off when cfg.ConfigFile is empty.
 	ReloadInterval time.Duration
+	// MetricsListener, if set, serves /metrics instead of listening on
+	// cfg.MetricsListen. The server takes ownership and closes it.
+	MetricsListener net.Listener
 	// Control, if set, is bound to the running server so embedders can act on it.
 	Control *Control
 }
@@ -80,6 +84,15 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 			return fmt.Errorf("listen %s: %w", cfg.Listen, err)
 		}
 	}
+	mln := opts.MetricsListener
+	if mln == nil && cfg.MetricsListen != "" {
+		var err error
+		if mln, err = net.Listen("tcp", cfg.MetricsListen); err != nil {
+			_ = ln.Close()
+			h.stopAll()
+			return fmt.Errorf("listen metrics %s: %w", cfg.MetricsListen, err)
+		}
+	}
 	handler := server.New(h.hub, server.Options{
 		Auth:           h.hub,
 		AllowedHosts:   cfg.AllowedHosts,
@@ -112,6 +125,16 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		}()
 	}
 
+	// /metrics names spaces and users, so it has its own listener, off the
+	// API port (loopback by default).
+	var metricsSrv *http.Server
+	if mln != nil {
+		mux := http.NewServeMux()
+		mux.Handle(api.PathMetrics, m.Handler())
+		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		go func() { _ = metricsSrv.Serve(mln) }()
+		log.Info("metrics listening", "addr", mln.Addr().String())
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 	log.Info("listening", "addr", ln.Addr().String(), "read_only", cfg.ReadOnly, "version", version, "spaces", len(h.hub.State().Spaces))
@@ -131,6 +154,9 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	stopLoop()
 	wg.Wait()
 	h.stopAll()
+	if metricsSrv != nil {
+		_ = metricsSrv.Close()
+	}
 	if errors.Is(runErr, http.ErrServerClosed) {
 		return nil
 	}
@@ -180,6 +206,12 @@ func newSpace(ctx context.Context, cfg *config.Config, spec config.SpaceSpec, ve
 		}
 	}
 
+	if !cfg.ReadOnly {
+		// Writes must land in this space's own repository.
+		if ok, err := g.IsRoot(ctx); err != nil || !ok {
+			return nil, nil, fmt.Errorf("space %s: %s is not the top level of a git repository (err %v)", spec.Name, spec.Dir, err)
+		}
+	}
 	var svcGit service.Git
 	if ok, err := g.IsRepo(ctx); err != nil {
 		m.GitError("is_repo")

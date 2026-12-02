@@ -94,6 +94,33 @@ func (g *Git) IsRepo(ctx context.Context) (bool, error) {
 	return strings.TrimSpace(string(out)) == "true", nil
 }
 
+// IsRoot reports whether Root is itself the top level of a git work tree,
+// as opposed to a directory inside someone else's repository.
+func (g *Git) IsRoot(ctx context.Context) (bool, error) {
+	if ok, err := g.IsRepo(ctx); err != nil || !ok {
+		return false, err
+	}
+	out, err := g.run(ctx, nil, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	top, root := strings.TrimSpace(string(out)), g.Root
+	if r, err := filepath.EvalSymlinks(top); err == nil {
+		top = r
+	}
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	abs, err := filepath.Abs(root)
+	if err == nil {
+		root = abs
+	}
+	return filepath.Clean(top) == filepath.Clean(root), nil
+}
+
 // Head returns the current HEAD commit hash ("" for an unborn branch).
 func (g *Git) Head(ctx context.Context) (string, error) {
 	if h, ok := g.headFromFiles(); ok {
