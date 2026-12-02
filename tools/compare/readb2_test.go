@@ -138,7 +138,7 @@ func TestPickEverySpreadsDeterministically(t *testing.T) {
 	}
 }
 
-// b2Setup builds a comparer with two notes in zone "garden" and a runner that
+// b2Setup builds a comparer with two notes in space "garden" and a runner that
 // plays the Obsidian CLI for the read-only batch-2 commands.
 func b2Setup() (*comparer, *fakeRunner, *fakeSrv) {
 	c := newTestComparer("garden")
@@ -171,7 +171,7 @@ func TestCompareReadB2(t *testing.T) {
 	}
 	c.finish()
 
-	// Word counts: B differs in words only; the note outside the zone is not compared.
+	// Word counts: B differs in words only; the note outside the space is not compared.
 	if st := statOf(t, c.res, CatWordcount, scopeMain); st.Total != 2 || st.Same != 1 || st.ByClass["different-words"] != 1 {
 		t.Errorf("wordcount: %+v", st)
 	}

@@ -43,7 +43,7 @@ type srvExport struct {
 	Notes   map[string]*srvNote // key: lower-case path
 	Tags    api.TagsResponse
 	Lint    api.LintResponse
-	Zones   []string
+	Spaces  []string
 }
 
 func exportSrv(ctx context.Context, s SrvAPI) (*srvExport, error) {
@@ -52,20 +52,20 @@ func exportSrv(ctx context.Context, s SrvAPI) (*srvExport, error) {
 		return nil, fmt.Errorf("obs-srv ls: %w", err)
 	}
 	exp := &srvExport{Entries: ls.Entries, Notes: map[string]*srvNote{}}
-	zoneSet := map[string]bool{}
+	spaceSet := map[string]bool{}
 	var notePaths []string
 	for _, e := range ls.Entries {
-		if e.Zone != "" {
-			zoneSet[e.Zone] = true
+		if e.Space != "" {
+			spaceSet[e.Space] = true
 		}
 		if e.IsNote {
 			notePaths = append(notePaths, e.Path)
 		}
 	}
-	for z := range zoneSet {
-		exp.Zones = append(exp.Zones, z)
+	for z := range spaceSet {
+		exp.Spaces = append(exp.Spaces, z)
 	}
-	sort.Strings(exp.Zones)
+	sort.Strings(exp.Spaces)
 
 	for i := 0; i < len(notePaths); i += readBatch {
 		end := min(i+readBatch, len(notePaths))
@@ -77,10 +77,10 @@ func exportSrv(ctx context.Context, s SrvAPI) (*srvExport, error) {
 			exp.Notes[strings.ToLower(r.Path)] = &srvNote{Meta: r.NoteMeta, Links: r.Outlinks, Frontmatter: r.Frontmatter}
 		}
 	}
-	if exp.Tags, err = s.Tags(ctx, api.TagsRequest{Zones: exp.Zones}); err != nil {
+	if exp.Tags, err = s.Tags(ctx, api.TagsRequest{Spaces: exp.Spaces}); err != nil {
 		return nil, fmt.Errorf("obs-srv tags: %w", err)
 	}
-	if exp.Lint, err = s.Lint(ctx, api.LintRequest{Zones: exp.Zones}); err != nil {
+	if exp.Lint, err = s.Lint(ctx, api.LintRequest{Spaces: exp.Spaces}); err != nil {
 		return nil, fmt.Errorf("obs-srv lint: %w", err)
 	}
 	return exp, nil
@@ -102,7 +102,7 @@ type srvExtra struct {
 	Errors                map[string]string
 }
 
-// collectSrvExtra queries every zone; scoping happens when comparing.
+// collectSrvExtra queries every space; scoping happens when comparing.
 func collectSrvExtra(ctx context.Context, s SrvAPI) *srvExtra {
 	x := &srvExtra{Errors: map[string]string{}}
 	fail := func(cat string, err error) bool {

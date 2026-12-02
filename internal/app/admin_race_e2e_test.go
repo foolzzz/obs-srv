@@ -33,7 +33,7 @@ func TestLocalRevokeRacesAdminAPI(t *testing.T) {
 	ctx := context.Background()
 	local := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, append([]string{"admin-key"}, args...)...)
-		cmd.Env = append(os.Environ(), "OBS_CONFIG="+e.cfgPath, "OBS_VAULT_DIR="+e.root)
+		cmd.Env = append(os.Environ(), "OBS_CONFIG="+e.cfgPath, "OBS_DATA_DIR="+e.root)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -51,7 +51,7 @@ func TestLocalRevokeRacesAdminAPI(t *testing.T) {
 			defer wg.Done()
 			for i := 0; !stop.Load(); i++ {
 				d := fmt.Sprintf("r%d-%d", round, i)
-				if _, err := e.admin.SpaceUpdate(ctx, api.AdminSpaceRequest{Name: "beta", Description: d}); err != nil {
+				if _, err := e.admin.VaultUpdate(ctx, api.AdminVaultRequest{Name: "beta", Description: d}); err != nil {
 					apiFail.Add(1)
 				} else {
 					okDescs.Store(d, true)

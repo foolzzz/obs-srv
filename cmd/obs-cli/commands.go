@@ -16,19 +16,19 @@ import (
 type runFunc = func(ctx context.Context, c *runCtx, args []string) error
 
 var commands = []command{
-	{name: "login", usage: "login [--vault NAME] [--url URL] [--api-key-stdin]", help: "Ask for the server URL and API key, check them with the server and save them to the config file. With --url and --api-key-stdin nothing is asked and the key is read from stdin. The key is never taken from an argument.", setup: setupLogin, local: true},
-	{name: "logout", usage: "logout [--vault NAME]", help: "Remove a config entry and its key file (only a key file inside the obs-cli config directory).", setup: setupLogout, local: true},
+	{name: "login", usage: "login [--profile NAME] [--url URL] [--api-key-stdin]", help: "Ask for the server URL and API key, check them with the server and save them to the config file. With --url and --api-key-stdin nothing is asked and the key is read from stdin. The key is never taken from an argument.", setup: setupLogin, local: true},
+	{name: "logout", usage: "logout [--profile NAME]", help: "Remove a config entry and its key file (only a key file inside the obs-cli config directory).", setup: setupLogout, local: true},
 	{name: "status", usage: "status", help: "Show server version, note counts and the authenticated caller.", setup: setupStatus},
-	{name: "whoami", usage: "whoami", help: "Show the user and key in use, its expiry and the spaces it can use, with what each space is for.", setup: setupWhoami},
-	{name: "search", usage: "search <query...> [--obsidian] [--limit N] [--zone Z]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher. With --obsidian the query uses Obsidian search syntax (operators, \"phrases\", OR, -negation, (groups), /regex/); results are sorted by path.", setup: setupSearch},
-	{name: "grep", usage: "grep <pattern> [-i] [--zone Z]... [--glob G] [--context N] [--limit N]", help: "Regular-expression (RE2) search over lines.", setup: setupGrep},
-	{name: "ls", usage: "ls [glob] [--zone Z]...", help: "List files, optionally filtered by a doublestar glob.", setup: setupLs},
+	{name: "whoami", usage: "whoami", help: "Show the user and key in use, its expiry and the vaults it can use, with what each vault is for.", setup: setupWhoami},
+	{name: "search", usage: "search <query...> [--obsidian] [--limit N] [--space S]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher. With --obsidian the query uses Obsidian search syntax (operators, \"phrases\", OR, -negation, (groups), /regex/); results are sorted by path.", setup: setupSearch},
+	{name: "grep", usage: "grep <pattern> [-i] [--space S]... [--glob G] [--context N] [--limit N]", help: "Regular-expression (RE2) search over lines.", setup: setupGrep},
+	{name: "ls", usage: "ls [glob] [--space S]...", help: "List files, optionally filtered by a doublestar glob.", setup: setupLs},
 	{name: "read", usage: "read <path-or-link>... [--from NOTE] [--lines a-b] [--heading H]", help: "Read notes. The output header carries the sha256 needed for later edits.", setup: setupRead},
 	{name: "backlinks", usage: "backlinks <path>", help: "List links pointing at a note.", setup: setupLinks(false)},
 	{name: "outlinks", usage: "outlinks <path>", help: "List links found in a note, with their resolution.", setup: setupLinks(true)},
 	{name: "resolve", usage: "resolve <link> [--from NOTE]", help: "Resolve link text to a note and list candidates.", setup: setupResolve},
-	{name: "tags", usage: "tags [--zone Z]...", help: "List tags with counts.", setup: setupTags},
-	{name: "lint", usage: "lint [--zone Z]...", help: "Vault health check.", setup: setupLint},
+	{name: "tags", usage: "tags [--space S]...", help: "List tags with counts.", setup: setupTags},
+	{name: "lint", usage: "lint [--space S]...", help: "Vault health check.", setup: setupLint},
 	{name: "write", usage: "write <path> (--file F | stdin) [--sha S | --new] -m reason [--allow-mine]", help: "Write a whole file. Use --new for a file that must not exist yet, --sha for overwriting.", setup: setupWrite},
 	{name: "edit", usage: "edit <path> --sha S (--old T --new T | --old-file F --new-file F) -m reason [--allow-mine]", help: "Replace a text that occurs exactly once.", setup: setupEdit},
 	{name: "append", usage: "append <path> (--text T | --file F | stdin) [--heading H] -m reason [--allow-mine]", help: "Append to the end of the file or of a heading's section.", setup: setupAppend},
@@ -36,14 +36,14 @@ var commands = []command{
 	{name: "rm", usage: "rm <path> --sha S [--force] -m reason [--allow-mine]", help: "Delete a file. Refused when notes link to it, unless --force.", setup: setupRm},
 	{name: "apply", usage: "apply <file.json|-> [-m reason] [--allow-mine]", help: "Apply several operations as one commit. The file holds an ApplyRequest or {\"ops\":[...]}.", setup: setupApply},
 	{name: "outline", usage: "outline <path-or-link> [--from NOTE]", help: "Show a note's headings with levels and line numbers.", setup: setupOutline},
-	{name: "aliases", usage: "aliases [--zone Z]...", help: "List frontmatter aliases and the notes they belong to.", setup: setupAliases},
-	{name: "orphans", usage: "orphans [--zone Z]... [--all]", help: "List files no note links to (--all includes attachments).", setup: setupOrphans},
-	{name: "deadends", usage: "deadends [--zone Z]... [--all]", help: "List notes that link to nothing.", setup: setupDeadends},
-	{name: "folders", usage: "folders [prefix] [--zone Z]...", help: "List folders with file and note counts.", setup: setupFolders},
-	{name: "properties", usage: "properties [--zone Z]... [--name P]", help: "List frontmatter properties with counts and types; --name also lists each note's value.", setup: setupProperties},
+	{name: "aliases", usage: "aliases [--space S]...", help: "List frontmatter aliases and the notes they belong to.", setup: setupAliases},
+	{name: "orphans", usage: "orphans [--space S]... [--all]", help: "List files no note links to (--all includes attachments).", setup: setupOrphans},
+	{name: "deadends", usage: "deadends [--space S]... [--all]", help: "List notes that link to nothing.", setup: setupDeadends},
+	{name: "folders", usage: "folders [prefix] [--space S]...", help: "List folders with file and note counts.", setup: setupFolders},
+	{name: "properties", usage: "properties [--space S]... [--name P]", help: "List frontmatter properties with counts and types; --name also lists each note's value.", setup: setupProperties},
 	{name: "property:set", usage: "property:set <path> <name> <value> --sha S [--type text|number|boolean|list] -m reason [--allow-mine]", help: "Set a frontmatter property (creates the frontmatter if needed).", setup: setupPropertySet},
 	{name: "property:remove", usage: "property:remove <path> <name> --sha S -m reason [--allow-mine]", help: "Remove a frontmatter property.", setup: setupPropertyRemove},
-	{name: "tasks", usage: "tasks [--zone Z]... [--glob G] [--todo | --done] [--limit N]", help: "List checkbox tasks with path, line and status.", setup: setupTasks},
+	{name: "tasks", usage: "tasks [--space S]... [--glob G] [--todo | --done] [--limit N]", help: "List checkbox tasks with path, line and status.", setup: setupTasks},
 	{name: "task", usage: "task <path> --line N (--done | --todo | --status C) --sha S -m reason [--allow-mine]", help: "Change the status of the task on a given line.", setup: setupTask},
 	{name: "history", usage: "history <path> [--limit N]", help: "List the git commits that touched a file, newest first.", setup: setupHistory},
 	{name: "history:read", usage: "history:read <path> <commit>", help: "Print a file's content at a commit.", setup: setupHistoryRead},
@@ -74,15 +74,15 @@ func findCommand(name string) *command {
 
 func topUsage() string {
 	var b strings.Builder
-	b.WriteString("usage: obs-cli [--vault NAME] [--space NAME] [--json] [--url URL] [--api-key KEY] <command> [args]\n\ncommands:\n")
+	b.WriteString("usage: obs-cli [--profile NAME] [--vault NAME] [--json] [--url URL] [--api-key KEY] <command> [args]\n\ncommands:\n")
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %s\n", c.usage)
 	}
-	b.WriteString("\nServer administration (spaces, users, API keys; needs an admin key, see obs-cli admin help):\n")
+	b.WriteString("\nServer administration (vaults, users, API keys; needs an admin key, see obs-cli admin help):\n")
 	b.WriteString(adminUsageLines())
-	b.WriteString("\nConnection: --url/--api-key, else OBS_URL/OBS_API_KEY, else ~/.config/obs-cli/config.yaml (--vault, else OBS_VAULT, picks an entry; it beats OBS_URL/OBS_API_KEY).\n")
-	b.WriteString("Space: --space, else OBS_SPACE, else the config entry's space. Needed when the key is bound to several spaces (see whoami).\n")
-	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage or space_required, 3 conflict (re-read and retry), 4 not found.\n")
+	b.WriteString("\nConnection: --url/--api-key, else OBS_URL/OBS_API_KEY, else ~/.config/obs-cli/config.yaml (--profile, else OBS_PROFILE, picks an entry; it beats OBS_URL/OBS_API_KEY).\n")
+	b.WriteString("Vault: --vault, else OBS_VAULT, else the config entry's vault. Needed when the key is bound to several vaults (see whoami).\n")
+	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage or vault_required, 3 conflict (re-read and retry), 4 not found.\n")
 	return b.String()
 }
 
@@ -139,8 +139,8 @@ func setupWhoami(fs *flag.FlagSet) runFunc {
 
 func setupSearch(fs *flag.FlagSet) runFunc {
 	limit := fs.Int("limit", 0, "max hits (default 10, max 30)")
-	var zones, tags, where stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces, tags, where stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	fs.Var(&tags, "tag", "require a tag (repeatable)")
 	fs.Var(&where, "where", "frontmatter field equals value, k=v (repeatable)")
 	obsidian := fs.Bool("obsidian", false, "interpret the query as Obsidian search syntax")
@@ -148,7 +148,7 @@ func setupSearch(fs *flag.FlagSet) runFunc {
 		if err := needArgs(args, 1, -1, "a query"); err != nil {
 			return err
 		}
-		req := api.SearchRequest{Query: strings.Join(args, " "), Limit: *limit, Zones: zones, Tags: tags}
+		req := api.SearchRequest{Query: strings.Join(args, " "), Limit: *limit, Spaces: spaces, Tags: tags}
 		if *obsidian {
 			req.Mode = api.SearchObsidian
 		}
@@ -179,14 +179,14 @@ func setupGrep(fs *flag.FlagSet) runFunc {
 	glob := fs.String("glob", "", "only files matching this path glob")
 	ctxLines := fs.Int("context", 0, "lines of context (max 10)")
 	limit := fs.Int("limit", 0, "max matches")
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 1, 1, "one pattern"); err != nil {
 			return err
 		}
 		resp, err := c.client.Grep(ctx, api.GrepRequest{
-			Pattern: args[0], IgnoreCase: *ic, Zones: zones, PathGlob: *glob, Context: *ctxLines, Limit: *limit,
+			Pattern: args[0], IgnoreCase: *ic, Spaces: spaces, PathGlob: *glob, Context: *ctxLines, Limit: *limit,
 		})
 		if err != nil {
 			return err
@@ -200,13 +200,13 @@ func setupGrep(fs *flag.FlagSet) runFunc {
 }
 
 func setupLs(fs *flag.FlagSet) runFunc {
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 0, 1, "at most one glob"); err != nil {
 			return err
 		}
-		req := api.LsRequest{Zones: zones}
+		req := api.LsRequest{Spaces: spaces}
 		if len(args) == 1 {
 			req.Glob = args[0]
 		}
@@ -287,13 +287,13 @@ func setupResolve(fs *flag.FlagSet) runFunc {
 }
 
 func setupTags(fs *flag.FlagSet) runFunc {
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 			return err
 		}
-		resp, err := c.client.Tags(ctx, api.TagsRequest{Zones: zones})
+		resp, err := c.client.Tags(ctx, api.TagsRequest{Spaces: spaces})
 		if err != nil {
 			return err
 		}
@@ -306,13 +306,13 @@ func setupTags(fs *flag.FlagSet) runFunc {
 }
 
 func setupLint(fs *flag.FlagSet) runFunc {
-	var zones stringList
-	fs.Var(&zones, "zone", "restrict to a zone (repeatable)")
+	var spaces stringList
+	fs.Var(&spaces, "space", "restrict to a space (repeatable)")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 			return err
 		}
-		resp, err := c.client.Lint(ctx, api.LintRequest{Zones: zones})
+		resp, err := c.client.Lint(ctx, api.LintRequest{Spaces: spaces})
 		if err != nil {
 			return err
 		}
@@ -335,7 +335,7 @@ type writeFlags struct {
 func addWriteFlags(fs *flag.FlagSet) *writeFlags {
 	return &writeFlags{
 		reason:    fs.String("m", "", "reason (commit message), required"),
-		allowMine: fs.Bool("allow-mine", false, "allow writing the personal (mine) zone"),
+		allowMine: fs.Bool("allow-mine", false, "allow writing the personal (mine) space"),
 	}
 }
 
@@ -537,7 +537,7 @@ func setupRm(fs *flag.FlagSet) runFunc {
 
 func setupApply(fs *flag.FlagSet) runFunc {
 	reason := fs.String("m", "", "reason; overrides the file's reason")
-	allowMine := fs.Bool("allow-mine", false, "allow writing the personal (mine) zone")
+	allowMine := fs.Bool("allow-mine", false, "allow writing the personal (mine) space")
 	return func(ctx context.Context, c *runCtx, args []string) error {
 		if err := needArgs(args, 1, 1, "one JSON file (or - for stdin)"); err != nil {
 			return err

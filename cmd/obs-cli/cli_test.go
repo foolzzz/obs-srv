@@ -105,22 +105,22 @@ func TestSubcommandRequests(t *testing.T) {
 		path  string
 		want  map[string]any
 	}{
-		{"search words joined with filters", []string{"search", "tomato", "soup", "--limit", "5", "--zone", "notes", "--zone", "inbox", "--tag", "cooking", "--where", "kind=recipe"},
-			"", api.PathSearch, map[string]any{"query": "tomato soup", "limit": float64(5), "zones": []any{"notes", "inbox"}, "tags": []any{"cooking"}, "where": map[string]any{"kind": "recipe"}}},
+		{"search words joined with filters", []string{"search", "tomato", "soup", "--limit", "5", "--space", "notes", "--space", "inbox", "--tag", "cooking", "--where", "kind=recipe"},
+			"", api.PathSearch, map[string]any{"query": "tomato soup", "limit": float64(5), "spaces": []any{"notes", "inbox"}, "tags": []any{"cooking"}, "where": map[string]any{"kind": "recipe"}}},
 		{"search flags after query", []string{"search", "pesto", "--limit=2"},
 			"", api.PathSearch, map[string]any{"query": "pesto", "limit": float64(2)}},
 		{"search obsidian syntax", []string{"search", "--obsidian", "tag:#fruit -red"},
 			"", api.PathSearch, map[string]any{"query": "tag:#fruit -red", "mode": "obsidian"}},
-		{"grep options", []string{"grep", "-i", "--zone", "notes", "--glob", "trips/*", "--context", "2", "--limit", "9", "plan.*"},
-			"", api.PathGrep, map[string]any{"pattern": "plan.*", "ignore_case": true, "zones": []any{"notes"}, "path_glob": "trips/*", "context": float64(2), "limit": float64(9)}},
-		{"ls glob", []string{"ls", "recipes/*", "--zone", "notes"}, "", api.PathLs, map[string]any{"glob": "recipes/*", "zones": []any{"notes"}}},
+		{"grep options", []string{"grep", "-i", "--space", "notes", "--glob", "trips/*", "--context", "2", "--limit", "9", "plan.*"},
+			"", api.PathGrep, map[string]any{"pattern": "plan.*", "ignore_case": true, "spaces": []any{"notes"}, "path_glob": "trips/*", "context": float64(2), "limit": float64(9)}},
+		{"ls glob", []string{"ls", "recipes/*", "--space", "notes"}, "", api.PathLs, map[string]any{"glob": "recipes/*", "spaces": []any{"notes"}}},
 		{"ls without glob", []string{"ls"}, "", api.PathLs, map[string]any{}},
 		{"read many", []string{"read", "a.md", "b", "--from", "c.md", "--lines", "1-5", "--heading", "Intro"},
 			"", api.PathRead, map[string]any{"paths": []any{"a.md", "b"}, "from": "c.md", "lines": "1-5", "heading": "Intro"}},
 		{"backlinks", []string{"backlinks", "a.md"}, "", api.PathBacklinks, map[string]any{"path": "a.md"}},
 		{"outlinks", []string{"outlinks", "a.md"}, "", api.PathOutlinks, map[string]any{"path": "a.md"}},
 		{"resolve", []string{"resolve", "[[foo|x]]", "--from", "a.md"}, "", api.PathResolve, map[string]any{"link": "[[foo|x]]", "from": "a.md"}},
-		{"tags", []string{"tags", "--zone", "notes"}, "", api.PathTags, map[string]any{"zones": []any{"notes"}}},
+		{"tags", []string{"tags", "--space", "notes"}, "", api.PathTags, map[string]any{"spaces": []any{"notes"}}},
 		{"lint", []string{"lint"}, "", api.PathLint, map[string]any{}},
 		{"write new from stdin", []string{"write", "n/a.md", "--new", "-m", "add note"}, "hello\n", api.PathApply,
 			map[string]any{"reason": "add note", "ops": []any{map[string]any{"op": "write", "path": "n/a.md", "sha256": "", "content": "hello\n"}}}},
@@ -260,7 +260,7 @@ func TestExitCodesFromServerErrors(t *testing.T) {
 	}{
 		{"conflict", 409, `{"error":{"code":"conflict","message":"sha256 mismatch"}}`, exitConflict, "error: conflict: sha256 mismatch"},
 		{"not found", 404, `{"error":{"code":"not_found","message":"no such note"}}`, exitNotFound, "error: not_found: no such note"},
-		{"forbidden", 403, `{"error":{"code":"forbidden","message":"zone is read-only"}}`, exitError, "error: forbidden: zone is read-only"},
+		{"forbidden", 403, `{"error":{"code":"forbidden","message":"space is read-only"}}`, exitError, "error: forbidden: space is read-only"},
 		{"non envelope", 502, `bad gateway`, exitError, "error: internal:"},
 		{"details shown", 409, `{"error":{"code":"conflict","message":"has backlinks","details":{"backlinks":["x.md"]}}}`, exitConflict, `details: {"backlinks":["x.md"]}`},
 	}
@@ -305,7 +305,7 @@ func TestConnectionPrecedence(t *testing.T) {
 	home := t.TempDir()
 	tokenFile := filepath.Join(home, "other.token")
 	os.WriteFile(tokenFile, []byte("file-token\n"), 0o600)
-	writeConfig(t, home, "default: work\nvaults:\n"+
+	writeConfig(t, home, "default: work\nprofiles:\n"+
 		"  work: {url: \""+cfgSrv.URL+"\", token: cfg-token}\n"+
 		"  other: {url: \""+otherSrv.URL+"\", token_file: \"~/other.token\"}\n")
 
@@ -320,10 +320,10 @@ func TestConnectionPrecedence(t *testing.T) {
 		{"env beats config", map[string]string{"OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"lint"}, envSrv, "env-token"},
 		{"flags beat env", map[string]string{"OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"--url", flagSrv.URL, "--token", "flag-token", "lint"}, flagSrv, "flag-token"},
 		{"env url with config token", map[string]string{"OBS_URL": envSrv.URL}, []string{"lint"}, envSrv, "cfg-token"},
-		{"vault flag selects entry and beats env", map[string]string{"OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"--vault", "other", "lint"}, otherSrv, "file-token"},
-		{"vault flag after subcommand", nil, []string{"lint", "--vault", "other"}, otherSrv, "file-token"},
-		{"OBS_VAULT selects entry and beats env", map[string]string{"OBS_VAULT": "other", "OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"lint"}, otherSrv, "file-token"},
-		{"vault flag beats OBS_VAULT", map[string]string{"OBS_VAULT": "other"}, []string{"--vault", "work", "lint"}, cfgSrv, "cfg-token"},
+		{"profile flag selects entry and beats env", map[string]string{"OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"--profile", "other", "lint"}, otherSrv, "file-token"},
+		{"profile flag after subcommand", nil, []string{"lint", "--profile", "other"}, otherSrv, "file-token"},
+		{"OBS_PROFILE selects entry and beats env", map[string]string{"OBS_PROFILE": "other", "OBS_URL": envSrv.URL, "OBS_TOKEN": "env-token"}, []string{"lint"}, otherSrv, "file-token"},
+		{"profile flag beats OBS_PROFILE", map[string]string{"OBS_PROFILE": "other"}, []string{"--profile", "work", "lint"}, cfgSrv, "cfg-token"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -344,10 +344,30 @@ func TestConnectionPrecedence(t *testing.T) {
 	}
 }
 
+// Configs written before profiles had that name keep them under vaults:.
+func TestFormerVaultsKeyIsReadAsProfiles(t *testing.T) {
+	oldSrv := newFakeServer(t)
+	newSrv := newFakeServer(t)
+	home := t.TempDir()
+	writeConfig(t, home, "default: work\nvaults:\n  work: {url: \""+oldSrv.URL+"\", api_key: old-key}\n")
+	if r := runCLI(t, home, nil, "", "lint"); r.code != exitOK || oldSrv.last == nil || oldSrv.last.Header.Get("Authorization") != "Bearer old-key" {
+		t.Fatalf("vaults: only: exit %d %q", r.code, r.stderr)
+	}
+	if r := runCLI(t, home, map[string]string{"OBS_PROFILE": "work"}, "", "lint"); r.code != exitOK {
+		t.Fatalf("OBS_PROFILE with vaults: exit %d %q", r.code, r.stderr)
+	}
+	// profiles: wins when both are present.
+	writeConfig(t, home, "default: work\nprofiles:\n  work: {url: \""+newSrv.URL+"\", api_key: new-key}\nvaults:\n  work: {url: \""+oldSrv.URL+"\", api_key: old-key}\n")
+	oldSrv.last = nil
+	if r := runCLI(t, home, nil, "", "lint"); r.code != exitOK || newSrv.last == nil || oldSrv.last != nil {
+		t.Fatalf("profiles and vaults: exit %d %q", r.code, r.stderr)
+	}
+}
+
 func TestTokenCmd(t *testing.T) {
 	f := newFakeServer(t)
 	home := t.TempDir()
-	writeConfig(t, home, "default: work\nvaults:\n  work:\n    url: \""+f.URL+"\"\n    token_cmd: \"printf '  cmd-token  \\n'\"\n")
+	writeConfig(t, home, "default: work\nprofiles:\n  work:\n    url: \""+f.URL+"\"\n    token_cmd: \"printf '  cmd-token  \\n'\"\n")
 	r := runCLI(t, home, nil, "", "lint")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
@@ -356,7 +376,7 @@ func TestTokenCmd(t *testing.T) {
 		t.Errorf("Authorization = %q", got)
 	}
 
-	writeConfig(t, home, "default: work\nvaults:\n  work: {url: \""+f.URL+"\", token_cmd: \"exit 3\"}\n")
+	writeConfig(t, home, "default: work\nprofiles:\n  work: {url: \""+f.URL+"\", token_cmd: \"exit 3\"}\n")
 	r = runCLI(t, home, nil, "", "lint")
 	if r.code != exitError || !strings.Contains(r.stderr, "api_key_cmd") {
 		t.Fatalf("failing token_cmd: exit %d stderr %q", r.code, r.stderr)
@@ -372,8 +392,8 @@ func TestMissingConfiguration(t *testing.T) {
 		args    []string
 	}{
 		{"nothing configured", "", nil, []string{"lint"}},
-		{"unknown vault", "default: a\nvaults:\n  a: {url: \"http://x\", token: t}\n", nil, []string{"--vault", "zzz", "lint"}},
-		{"entry without token", "default: a\nvaults:\n  a: {url: \"http://x\"}\n", nil, []string{"lint"}},
+		{"unknown profile", "default: a\nprofiles:\n  a: {url: \"http://x\", token: t}\n", nil, []string{"--profile", "zzz", "lint"}},
+		{"entry without token", "default: a\nprofiles:\n  a: {url: \"http://x\"}\n", nil, []string{"lint"}},
 		{"url only from env, no token", "", map[string]string{"OBS_URL": "http://x"}, []string{"lint"}},
 	}
 	for _, tt := range tests {
@@ -392,7 +412,7 @@ func TestMissingConfiguration(t *testing.T) {
 
 func TestJSONOutputIsRawResponse(t *testing.T) {
 	f := newFakeServer(t)
-	f.responses[api.PathSearch] = api.SearchResponse{Total: 1, Hits: []api.SearchHit{{NoteMeta: api.NoteMeta{Path: "a.md", Zone: "notes"}, Score: 3}}}
+	f.responses[api.PathSearch] = api.SearchResponse{Total: 1, Hits: []api.SearchHit{{NoteMeta: api.NoteMeta{Path: "a.md", Space: "notes"}, Score: 3}}}
 	r := runCLI(t, t.TempDir(), connEnv(f), "", "--json", "search", "a")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
@@ -406,10 +426,10 @@ func TestJSONOutputIsRawResponse(t *testing.T) {
 func TestHumanOutput(t *testing.T) {
 	f := newFakeServer(t)
 	f.responses[api.PathSearch] = api.SearchResponse{Total: 3, Hits: []api.SearchHit{
-		{NoteMeta: api.NoteMeta{Path: "recipes/soup.md", Zone: "notes", Summary: "Tomato soup"}, Score: 4.5, Snippet: "slow\nroast the tomatoes"},
+		{NoteMeta: api.NoteMeta{Path: "recipes/soup.md", Space: "notes", Summary: "Tomato soup"}, Score: 4.5, Snippet: "slow\nroast the tomatoes"},
 	}}
 	f.responses[api.PathGrep] = api.GrepResponse{Matches: []api.GrepMatch{
-		{Path: "trips/rome.md", Zone: "notes", Line: 12, Text: "book hotel", Before: []string{"prev"}, After: []string{"next"}},
+		{Path: "trips/rome.md", Space: "notes", Line: 12, Text: "book hotel", Before: []string{"prev"}, After: []string{"next"}},
 	}, Truncated: true}
 	f.responses[api.PathRead] = api.ReadResponse{Results: []api.ReadResult{
 		{NoteMeta: api.NoteMeta{Path: "notes/a.md", SHA256: "abc123"}, Content: "line one\nline two", StartLine: 1, EndLine: 2, TotalLines: 9},

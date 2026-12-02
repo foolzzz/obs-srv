@@ -20,7 +20,7 @@ spec:
         fsGroup: 10001
       initContainers:
         # The Secret is only the seed of the config. The live config is a file
-        # on the volume, outside every space, because the admin interface edits
+        # on the volume, outside every vault, because the admin interface edits
         # it (a Secret mount is read-only) and keeps its history in git. The
         # seed is copied once; an existing config is never overwritten, so a
         # later change of the Secret does not take effect. Change the config
@@ -30,8 +30,8 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             # check-config judges the file where it will live: it must not lie
-            # inside a space, and the spaces' default directories are /vault/<name>.
-            - name: OBS_VAULT_DIR
+            # inside a vault, and the vaults' default directories are /vault/<name>.
+            - name: OBS_DATA_DIR
               value: /vault
           command:
             - sh
@@ -45,14 +45,14 @@ spec:
                 echo "config exists, seed ignored"
                 if ! obs-srv check-config "$dir/config.yaml"; then
                   echo "FATAL: $dir/config.yaml on the volume is not a valid config for this version (see above)." >&2
-                  echo "The pod cannot start, so kubectl cp from it will not work. Scale the StatefulSet to 0, start deploy/k8s/tools/recovery-pod.yaml on the claim, fix /vault/.obs-srv/config.yaml there, delete the helper and scale back to 1 (steps in docs/deploy.md, Upgrading an existing cluster). An upgrade needs a spaces: list with a space named default." >&2
+                  echo "The pod cannot start, so kubectl cp from it will not work. Scale the StatefulSet to 0, start deploy/k8s/tools/recovery-pod.yaml on the claim, fix /vault/.obs-srv/config.yaml there, delete the helper and scale back to 1 (steps in docs/deploy.md, Upgrading an existing cluster). An upgrade needs a vaults: list with a vault named default." >&2
                   exit 1
                 fi
               else
                 cp /etc/obs-srv-seed/config.yaml "$dir/config.yaml.tmp"
                 if ! obs-srv check-config "$dir/config.yaml.tmp"; then
                   rm -f "$dir/config.yaml.tmp"
-                  echo "FATAL: the seed config (Secret obs-srv-config) is not valid (see above). It needs a spaces: list with a space named default; see docs/deploy.md." >&2
+                  echo "FATAL: the seed config (Secret obs-srv-config) is not valid (see above). It needs a vaults: list with a vault named default; see docs/deploy.md." >&2
                   exit 1
                 fi
                 mv "$dir/config.yaml.tmp" "$dir/config.yaml"
@@ -85,10 +85,10 @@ spec:
             - name: metrics
               containerPort: 9464
           env:
-            - name: OBS_VAULT_DIR
+            - name: OBS_DATA_DIR
               value: /vault
-            # Each space lives in /vault/<name>; the config directory is a
-            # sibling of the spaces, never inside one.
+            # Each vault lives in /vault/<name>; the config directory is a
+            # sibling of the vaults, never inside one.
             - name: OBS_CONFIG
               value: /vault/.obs-srv/config.yaml
             - name: OBS_METRICS_LISTEN

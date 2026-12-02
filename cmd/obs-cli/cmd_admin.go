@@ -15,7 +15,7 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// The admin interface: spaces, users and API keys. It talks to the server's
+// The admin interface: vaults, users and API keys. It talks to the server's
 // loopback admin listener with an admin key, not with the key the other
 // commands use. Address and key come from OBS_ADMIN_URL and OBS_ADMIN_KEY or
 // OBS_ADMIN_KEY_FILE, else from the `admin:` entry that `obs-cli admin login`
@@ -30,7 +30,7 @@ type adminCtx struct {
 }
 
 type adminCommand struct {
-	name  string // "space add"
+	name  string // "vault add"
 	usage string
 	help  string
 	setup func(fs *flag.FlagSet) func(ctx context.Context, c *adminCtx, args []string) error
@@ -44,20 +44,20 @@ var adminCommands = []adminCommand{
 	{name: "logout", usage: "admin logout", help: "Forget the saved admin login (session token or key) and address.", setup: setupAdminLogout, local: true},
 	{name: "passwd", usage: "admin passwd", help: "Change the password of the account you are logged in as (old password, then the new one twice; at least 12 characters). Ends the account's other sessions.", setup: setupAdminPasswd},
 	{name: "whoami", usage: "admin whoami", help: "Show how you are authenticated: the account and when its session expires, or the admin key and its expiry.", setup: setupAdminWhoami},
-	{name: "import", usage: "admin import --space S [--force] DIR", help: "Upload a vault directory (hidden entries and .git included) into a space that exists. The space must be empty unless --force, which keeps its old content in a directory next to it on the server and says where.", setup: setupAdminImport},
-	{name: "backup", usage: "admin backup --space S [-o FILE]", help: "Download a git bundle of every ref of a space (consistent: taken under the space's write lock). Default file obs-srv-<space>-YYYY-MM-DD.bundle.", setup: setupAdminBackup(false)},
-	{name: "archive", usage: "admin archive --space S [-o FILE]", help: "Download a tar.gz of the space directory, including the files git does not track (consistent: taken under the space's write lock). Default file obs-srv-<space>-YYYY-MM-DD.tar.gz.", setup: setupAdminBackup(true)},
-	{name: "space add", usage: "admin space add <name> [--description D]", help: "Create a space (a directory, a git repository and an index of its own) and serve it at once.", setup: setupAdminSpaceAdd},
-	{name: "space update", usage: "admin space update <name> --description D", help: "Change a space's description.", setup: setupAdminSpaceUpdate},
-	{name: "space remove", usage: "admin space remove <name> [--force]", help: "Stop serving a space. Its data stays on disk. Refused while keys are bound to it, unless --force, which unbinds them.", setup: setupAdminSpaceRemove},
-	{name: "space list", usage: "admin space list", help: "List the spaces.", setup: setupAdminSpaceList},
+	{name: "import", usage: "admin import --vault V [--force] DIR", help: "Upload a vault directory (hidden entries and .git included) into a vault that exists. The vault must be empty unless --force, which keeps its old content in a directory next to it on the server and says where.", setup: setupAdminImport},
+	{name: "backup", usage: "admin backup --vault V [-o FILE]", help: "Download a git bundle of every ref of a vault (consistent: taken under the vault's write lock). Default file obs-srv-<vault>-YYYY-MM-DD.bundle.", setup: setupAdminBackup(false)},
+	{name: "archive", usage: "admin archive --vault V [-o FILE]", help: "Download a tar.gz of the vault directory, including the files git does not track (consistent: taken under the vault's write lock). Default file obs-srv-<vault>-YYYY-MM-DD.tar.gz.", setup: setupAdminBackup(true)},
+	{name: "vault add", usage: "admin vault add <name> [--description D]", help: "Create a vault (a directory, a git repository and an index of its own) and serve it at once.", setup: setupAdminVaultAdd},
+	{name: "vault update", usage: "admin vault update <name> --description D", help: "Change a vault's description.", setup: setupAdminVaultUpdate},
+	{name: "vault remove", usage: "admin vault remove <name> [--force]", help: "Stop serving a vault. Its data stays on disk. Refused while keys are bound to it, unless --force, which unbinds them.", setup: setupAdminVaultRemove},
+	{name: "vault list", usage: "admin vault list", help: "List the vaults.", setup: setupAdminVaultList},
 	{name: "user add", usage: "admin user add <name>", help: "Create a user (the git author of what its keys write).", setup: setupAdminUserAdd},
 	{name: "user disable", usage: "admin user disable <name>", help: "Disable a user: its keys stop working at once.", setup: setupAdminUserSet(true)},
 	{name: "user enable", usage: "admin user enable <name>", help: "Enable a disabled user.", setup: setupAdminUserSet(false)},
 	{name: "user list", usage: "admin user list", help: "List the users.", setup: setupAdminUserList},
-	{name: "key add", usage: "admin key add --user U --name N --space S [--space S]... [--expires YYYY-MM-DD]", help: "Create an API key for a user. The key is printed once.", setup: setupAdminKeyAdd},
-	{name: "key bind", usage: "admin key bind --user U --name N --space S", help: "Bind a key to one more space.", setup: setupAdminKeyBind(true)},
-	{name: "key unbind", usage: "admin key unbind --user U --name N --space S", help: "Remove a space from a key (it keeps at least one).", setup: setupAdminKeyBind(false)},
+	{name: "key add", usage: "admin key add --user U --name N --vault V [--vault V]... [--expires YYYY-MM-DD]", help: "Create an API key for a user. The key is printed once.", setup: setupAdminKeyAdd},
+	{name: "key bind", usage: "admin key bind --user U --name N --vault V", help: "Bind a key to one more vault.", setup: setupAdminKeyBind(true)},
+	{name: "key unbind", usage: "admin key unbind --user U --name N --vault V", help: "Remove a vault from a key (it keeps at least one).", setup: setupAdminKeyBind(false)},
 	{name: "key revoke", usage: "admin key revoke --user U --name N", help: "Delete a key: it stops working at once.", setup: setupAdminKeyRevoke},
 	{name: "key list", usage: "admin key list", help: "List the keys (never the keys themselves or their hashes).", setup: setupAdminKeyList},
 	{name: "audit", usage: "admin audit [--limit N]", help: "List the changes made through the admin interface, newest first.", setup: setupAdminAudit},
@@ -231,59 +231,59 @@ func flagSet(fs *flag.FlagSet, name string) bool {
 	return set
 }
 
-func setupAdminSpaceAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
-	desc := fs.String("description", "", "what belongs in this space; agents choose where to write by it")
+func setupAdminVaultAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
+	desc := fs.String("description", "", "what belongs in this vault; agents choose where to write by it")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
-		if err := needArgs(args, 1, 1, "a space name"); err != nil {
+		if err := needArgs(args, 1, 1, "a vault name"); err != nil {
 			return err
 		}
-		resp, err := c.client.SpaceAdd(ctx, api.AdminSpaceRequest{Name: args[0], Description: *desc})
+		resp, err := c.client.VaultAdd(ctx, api.AdminVaultRequest{Name: args[0], Description: *desc})
 		if err != nil {
 			return err
 		}
 		if c.json {
 			return printJSON(c.out, resp)
 		}
-		fmt.Fprintf(c.out, "space %s added (%s)\n", resp.Name, resp.Dir)
+		fmt.Fprintf(c.out, "vault %s added (%s)\n", resp.Name, resp.Dir)
 		return nil
 	}
 }
 
-func setupAdminSpaceUpdate(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
+func setupAdminVaultUpdate(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 	desc := fs.String("description", "", "new description")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
-		if err := needArgs(args, 1, 1, "a space name"); err != nil {
+		if err := needArgs(args, 1, 1, "a vault name"); err != nil {
 			return err
 		}
 		if !flagSet(fs, "description") {
 			return usageErrorf("--description is required")
 		}
-		resp, err := c.client.SpaceUpdate(ctx, api.AdminSpaceRequest{Name: args[0], Description: *desc})
+		resp, err := c.client.VaultUpdate(ctx, api.AdminVaultRequest{Name: args[0], Description: *desc})
 		if err != nil {
 			return err
 		}
 		if c.json {
 			return printJSON(c.out, resp)
 		}
-		fmt.Fprintf(c.out, "space %s updated\n", resp.Name)
+		fmt.Fprintf(c.out, "vault %s updated\n", resp.Name)
 		return nil
 	}
 }
 
-func setupAdminSpaceRemove(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
-	force := fs.Bool("force", false, "unbind the keys that are still bound to the space")
+func setupAdminVaultRemove(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
+	force := fs.Bool("force", false, "unbind the keys that are still bound to the vault")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
-		if err := needArgs(args, 1, 1, "a space name"); err != nil {
+		if err := needArgs(args, 1, 1, "a vault name"); err != nil {
 			return err
 		}
-		resp, err := c.client.SpaceRemove(ctx, api.AdminSpaceRemoveRequest{Name: args[0], Force: *force})
+		resp, err := c.client.VaultRemove(ctx, api.AdminVaultRemoveRequest{Name: args[0], Force: *force})
 		if err != nil {
 			return err
 		}
 		if c.json {
 			return printJSON(c.out, resp)
 		}
-		fmt.Fprintf(c.out, "space %s removed; its data stays in %s\n", resp.Name, resp.Dir)
+		fmt.Fprintf(c.out, "vault %s removed; its data stays in %s\n", resp.Name, resp.Dir)
 		if len(resp.Unbound) > 0 {
 			fmt.Fprintf(c.out, "unbound keys: %s\n", strings.Join(resp.Unbound, ", "))
 		}
@@ -291,12 +291,12 @@ func setupAdminSpaceRemove(fs *flag.FlagSet) func(context.Context, *adminCtx, []
 	}
 }
 
-func setupAdminSpaceList(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
+func setupAdminVaultList(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 	return func(ctx context.Context, c *adminCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
 			return err
 		}
-		resp, err := c.client.Spaces(ctx)
+		resp, err := c.client.Vaults(ctx)
 		if err != nil {
 			return err
 		}
@@ -304,8 +304,8 @@ func setupAdminSpaceList(fs *flag.FlagSet) func(context.Context, *adminCtx, []st
 			return printJSON(c.out, resp)
 		}
 		tw := newTab(c.out)
-		fmt.Fprintln(tw, "SPACE\tSTATUS\tNOTES\tSIZE\tHEAD\tDIR\tDESCRIPTION")
-		for _, s := range resp.Spaces {
+		fmt.Fprintln(tw, "VAULT\tSTATUS\tNOTES\tSIZE\tHEAD\tDIR\tDESCRIPTION")
+		for _, s := range resp.Vaults {
 			status, notes, size, head := "-", "-", "-", "-"
 			if st := s.Status; st != nil {
 				status = "ready"
@@ -419,8 +419,8 @@ func (k keyFlags) check() error {
 
 func setupAdminKeyAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 	kf := registerKeyFlags(fs)
-	var spaces stringList
-	fs.Var(&spaces, "space", "space the key is bound to (repeatable, at least one)")
+	var vaults stringList
+	fs.Var(&vaults, "vault", "vault the key is bound to (repeatable, at least one)")
 	expires := fs.String("expires", "", "expiry, YYYY-MM-DD (default: never)")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no positional arguments"); err != nil {
@@ -429,10 +429,10 @@ func setupAdminKeyAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 		if err := kf.check(); err != nil {
 			return err
 		}
-		if len(spaces) == 0 {
-			return usageErrorf("at least one --space is required")
+		if len(vaults) == 0 {
+			return usageErrorf("at least one --vault is required")
 		}
-		resp, err := c.client.KeyAdd(ctx, api.AdminKeyAddRequest{User: *kf.user, Name: *kf.name, Spaces: spaces, Expires: *expires})
+		resp, err := c.client.KeyAdd(ctx, api.AdminKeyAddRequest{User: *kf.user, Name: *kf.name, Vaults: vaults, Expires: *expires})
 		if err != nil {
 			return err
 		}
@@ -441,8 +441,8 @@ func setupAdminKeyAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 				return err
 			}
 		} else {
-			fmt.Fprintf(c.out, "key:     %s\nuser:    %s\nname:    %s\nspaces:  %s\nexpires: %s\n",
-				resp.Token, resp.User, resp.Name, strings.Join(resp.Spaces, ","), fmtTime(resp.Expires))
+			fmt.Fprintf(c.out, "key:     %s\nuser:    %s\nname:    %s\nvaults:  %s\nexpires: %s\n",
+				resp.Token, resp.User, resp.Name, strings.Join(resp.Vaults, ","), fmtTime(resp.Expires))
 		}
 		fmt.Fprintln(c.env.stderr, "warning: this key is shown once. The server keeps only its hash and cannot show it again; store it now.")
 		return nil
@@ -452,7 +452,7 @@ func setupAdminKeyAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 func setupAdminKeyBind(bind bool) func(*flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 	return func(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
 		kf := registerKeyFlags(fs)
-		space := fs.String("space", "", "space to bind or unbind")
+		vault := fs.String("vault", "", "vault to bind or unbind")
 		return func(ctx context.Context, c *adminCtx, args []string) error {
 			if err := needArgs(args, 0, 0, "no positional arguments"); err != nil {
 				return err
@@ -460,10 +460,10 @@ func setupAdminKeyBind(bind bool) func(*flag.FlagSet) func(context.Context, *adm
 			if err := kf.check(); err != nil {
 				return err
 			}
-			if *space == "" {
-				return usageErrorf("--space is required")
+			if *vault == "" {
+				return usageErrorf("--vault is required")
 			}
-			req := api.AdminKeyBindRequest{User: *kf.user, Name: *kf.name, Space: *space}
+			req := api.AdminKeyBindRequest{User: *kf.user, Name: *kf.name, Vault: *vault}
 			var resp api.AdminKey
 			var err error
 			if bind {
@@ -477,7 +477,7 @@ func setupAdminKeyBind(bind bool) func(*flag.FlagSet) func(context.Context, *adm
 			if c.json {
 				return printJSON(c.out, resp)
 			}
-			fmt.Fprintf(c.out, "key %s/%s: spaces %s\n", resp.User, resp.Name, strings.Join(resp.Spaces, ","))
+			fmt.Fprintf(c.out, "key %s/%s: vaults %s\n", resp.User, resp.Name, strings.Join(resp.Vaults, ","))
 			return nil
 		}
 	}
@@ -517,7 +517,7 @@ func setupAdminKeyList(fs *flag.FlagSet) func(context.Context, *adminCtx, []stri
 			return printJSON(c.out, resp)
 		}
 		tw := newTab(c.out)
-		fmt.Fprintln(tw, "USER\tKEY\tSPACES\tEXPIRES\tSTATUS")
+		fmt.Fprintln(tw, "USER\tKEY\tVAULTS\tEXPIRES\tSTATUS")
 		for _, k := range resp.Keys {
 			status := "active"
 			switch {
@@ -528,7 +528,7 @@ func setupAdminKeyList(fs *flag.FlagSet) func(context.Context, *adminCtx, []stri
 			case k.Legacy:
 				status = "active (legacy caller)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", k.User, k.Name, strings.Join(k.Spaces, ","), fmtTime(k.Expires), status)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", k.User, k.Name, strings.Join(k.Vaults, ","), fmtTime(k.Expires), status)
 		}
 		return tw.Flush()
 	}

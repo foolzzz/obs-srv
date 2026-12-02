@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/foolzzz/obs-srv/internal/index"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -26,7 +26,7 @@ func obsidianService(t *testing.T, files map[string]string) *Service {
 			t.Fatal(err)
 		}
 	}
-	zs, err := zone.NewSet(zone.Default())
+	zs, err := space.NewSet(space.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func obsidianService(t *testing.T, files map[string]string) *Service {
 	if err := ix.Rebuild(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return newFixture(t, func(d *Deps) { d.Index, d.Zones, d.Root = ix, zs, root }).svc
+	return newFixture(t, func(d *Deps) { d.Index, d.Spaces, d.Root = ix, zs, root }).svc
 }
 
 var probeVault = map[string]string{
@@ -121,9 +121,9 @@ func TestSearchObsidianLimitFiltersAndSnippet(t *testing.T) {
 	if err != nil || len(resp.Hits) != 1 || resp.Hits[0].Path != "probe4/tagged.md" {
 		t.Errorf("where filter: %+v, %v", resp, err)
 	}
-	resp, err = s.Search(ctx, api.SearchRequest{Mode: api.SearchObsidian, Query: "path:probe4", Zones: []string{"inbox"}})
+	resp, err = s.Search(ctx, api.SearchRequest{Mode: api.SearchObsidian, Query: "path:probe4", Spaces: []string{"inbox"}})
 	if err != nil || len(resp.Hits) != 0 || resp.Hits == nil {
-		t.Errorf("zone filter: %+v, %v", resp, err)
+		t.Errorf("space filter: %+v, %v", resp, err)
 	}
 
 	resp, err = s.Search(ctx, api.SearchRequest{Mode: api.SearchObsidian, Query: "apple"})

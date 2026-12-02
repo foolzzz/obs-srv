@@ -17,10 +17,10 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// startSpacesAt is startSpaces with a caller-chosen OBS_VAULT_DIR.
-func startSpacesAt(t *testing.T, root, yamlText string) *spacesEnv {
+// startVaultsAt is startVaults with a caller-chosen OBS_DATA_DIR.
+func startVaultsAt(t *testing.T, root, yamlText string) *vaultsEnv {
 	t.Helper()
-	e := &spacesEnv{root: root, ctl: &Control{}}
+	e := &vaultsEnv{root: root, ctl: &Control{}}
 	e.cfgPath = filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(e.cfgPath, []byte(yamlText), 0o600); err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func startSpacesAt(t *testing.T, root, yamlText string) *spacesEnv {
 		t.Fatal(err)
 	}
 	base := &config.Config{
-		VaultDir: root, Listen: ln.Addr().String(), ConfigFile: e.cfgPath,
+		DataDir: root, Listen: ln.Addr().String(), ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
 	}
 	raw, _ := os.ReadFile(e.cfgPath)
@@ -61,13 +61,13 @@ func startSpacesAt(t *testing.T, root, yamlText string) *spacesEnv {
 
 const regressNote = "---\nkind: topic\nsummary: s.\n---\n# Secret\n\nonly-for-recipes-key\n"
 
-// A running single-vault deployment (no "spaces": default serves
-// OBS_VAULT_DIR) hot-adds a spaces section. default keeps serving the volume
+// A running single-vault deployment (no "vaults": default serves
+// OBS_DATA_DIR) hot-adds a vaults section. default keeps serving the volume
 // root (a dir change needs a restart), so recipes at <root>/recipes would sit
 // inside it. Either the reload is refused, or nothing of recipes may reach a
 // key bound only to default.
-func TestHotReloadNeverNestsANewSpaceInARunningOne(t *testing.T) {
-	e := startSpaces(t, `
+func TestHotReloadNeverNestsANewVaultInARunningOne(t *testing.T) {
+	e := startVaults(t, `
 users:
   - name: alice
     keys:
@@ -75,7 +75,7 @@ users:
 `)
 	ctx := context.Background()
 	reloadErr := e.setConfig(t, `
-spaces:
+vaults:
   - {name: default, description: general}
   - {name: recipes, description: recipes}
 users:
@@ -113,7 +113,7 @@ users:
 		if r, err := dkey.Read(ctx, api.ReadRequest{Paths: []string{"recipes/codex-mem/topic/secret.md"}}); err == nil && len(r.Results) > 0 {
 			t.Fatalf("a key bound only to default read a note of recipes:\n%s", r.Results[0].Content)
 		}
-		if g, err := dkey.Grep(ctx, api.GrepRequest{Pattern: "only-for-recipes-key", Zones: []string{"codex-mem", "root"}}); err == nil && len(g.Matches) > 0 {
+		if g, err := dkey.Grep(ctx, api.GrepRequest{Pattern: "only-for-recipes-key", Spaces: []string{"codex-mem", "root"}}); err == nil && len(g.Matches) > 0 {
 			t.Fatalf("a key bound only to default grepped recipes: %+v", g.Matches)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -123,16 +123,16 @@ users:
 	}
 }
 
-// Restart-based migration of a deployment whose OBS_VAULT_DIR is still the
-// legacy single-vault repo: spaces default to <OBS_VAULT_DIR>/<name>, inside
-// that work tree. Each space needs its own repo, or the server must refuse to
+// Restart-based migration of a deployment whose OBS_DATA_DIR is still the
+// legacy single-vault repo: vaults default to <OBS_DATA_DIR>/<name>, inside
+// that work tree. Each vault needs its own repo, or the server must refuse to
 // start; it must not report ready and then fail every write.
-func TestSpaceInsideAnotherGitWorkTreeGetsItsOwnRepo(t *testing.T) {
+func TestVaultInsideAnotherGitWorkTreeGetsItsOwnRepo(t *testing.T) {
 	root := t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q", "-b", "main").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}
-	e := startSpacesAt(t, root, baseYAML())
+	e := startVaultsAt(t, root, baseYAML())
 	empty := ""
 	if _, err := e.client("both", "alpha").Apply(context.Background(), api.ApplyRequest{Reason: "x", Ops: []api.Op{{
 		Op: api.OpWrite, Path: "codex-mem/topic/w.md", SHA256: &empty, Content: regressNote,
@@ -141,16 +141,16 @@ func TestSpaceInsideAnotherGitWorkTreeGetsItsOwnRepo(t *testing.T) {
 	}
 	for _, sp := range []string{"alpha", "beta"} {
 		if _, err := os.Stat(filepath.Join(root, sp, ".git")); err != nil {
-			t.Errorf("space %s has no repository of its own: %v", sp, err)
+			t.Errorf("vault %s has no repository of its own: %v", sp, err)
 		}
 	}
 }
 
-// Space names must not be learnable without a key bound to them; the
+// Vault names must not be learnable without a key bound to them; the
 // unauthenticated endpoints are the easiest place to learn them. (Spec §12
 // and §5.3 currently ask for these labels and reasons: decide first.)
-func TestUnauthenticatedEndpointsDoNotNameSpaces(t *testing.T) {
-	e := startSpaces(t, baseYAML())
+func TestUnauthenticatedEndpointsDoNotNameVaults(t *testing.T) {
+	e := startVaults(t, baseYAML())
 	for _, path := range []string{api.PathMetrics, api.PathReadyz, api.PathHealthz} {
 		resp, err := http.Get(e.base + path) // no Authorization header
 		if err != nil {
@@ -159,8 +159,8 @@ func TestUnauthenticatedEndpointsDoNotNameSpaces(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		for _, name := range []string{"alpha", "beta"} {
-			if strings.Contains(string(b), `"`+name+`"`) || strings.Contains(string(b), "space "+name) {
-				t.Errorf("unauthenticated %s (status %d) names space %q", path, resp.StatusCode, name)
+			if strings.Contains(string(b), `"`+name+`"`) || strings.Contains(string(b), "vault "+name) {
+				t.Errorf("unauthenticated %s (status %d) names vault %q", path, resp.StatusCode, name)
 			}
 		}
 	}

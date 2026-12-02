@@ -5,7 +5,7 @@
 | Path | Responsibility |
 |---|---|
 | `pkg/api` | Wire contract: request/response types, error codes, route paths, HTTP client |
-| `internal/zone` | Zone classification and write policies (same rules for every caller) |
+| `internal/space` | Space classification and write policies (same rules for every caller) |
 | `internal/vault` | Path validation (`CleanPath`, `CheckInside`) and file helpers |
 | `internal/auth` | Bearer token verification, caller in context |
 | `internal/config` | Env + YAML configuration |
@@ -13,7 +13,7 @@
 | `internal/index` | In-memory snapshot: files, notes, link resolution, queries (search, grep, ls, tags, lint) |
 | `internal/gitx` | git CLI wrapper |
 | `internal/store` | The only writer: batch apply, hashes, atomic writes, commits, external-change commits |
-| `internal/service` | Business layer behind REST and MCP: validation, zone rules, untrusted labels |
+| `internal/service` | Business layer behind REST and MCP: validation, space rules, untrusted labels |
 | `internal/server` | HTTP routing and middleware (auth, Host/Origin, rate limit, logging, metrics, health) |
 | `internal/mcpsrv` | MCP tools over streamable HTTP |
 | `internal/app` | Wiring and background loops |

@@ -308,7 +308,7 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 	// disk since) can hold out-of-band edits; ask git about those alone.
 	var unsure []string
 	for _, p := range b.order {
-		if s.zones.Of(p).Git && !s.knownClean(p) {
+		if s.spaces.Of(p).Git && !s.knownClean(p) {
 			unsure = append(unsure, p)
 		}
 	}
@@ -335,14 +335,14 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 
 	var tracked []string
 	for _, st := range changed {
-		if s.zones.Of(st.path).Git {
+		if s.spaces.Of(st.path).Git {
 			tracked = append(tracked, st.path)
 		}
 	}
 	sort.Strings(tracked)
 	resp := api.ApplyResponse{}
 	if len(tracked) > 0 {
-		z := s.zones.Of(ops[0].Path)
+		z := s.spaces.Of(ops[0].Path)
 		msg := req.Reason
 		if z.CommitPrefix != "" {
 			msg = z.CommitPrefix + " " + req.Reason
@@ -351,7 +351,7 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 		t0 = time.Now()
 		commit := s.git.CommitIndexed
 		for _, st := range changed {
-			if !st.origExists && s.zones.Of(st.path).Git {
+			if !st.origExists && s.spaces.Of(st.path).Git {
 				commit = s.git.Commit // new files need staging first
 				break
 			}
@@ -372,8 +372,8 @@ func (s *Store) Apply(ctx context.Context, caller string, req api.ApplyRequest) 
 	}
 	for _, op := range ops {
 		for _, p := range []string{op.Path, op.To} {
-			if p != "" && !s.zones.Of(p).Git {
-				slog.Info("vault write in untracked zone", "caller", caller, "op", op.Op, "path", p)
+			if p != "" && !s.spaces.Of(p).Git {
+				slog.Info("vault write in untracked space", "caller", caller, "op", op.Op, "path", p)
 			}
 		}
 	}

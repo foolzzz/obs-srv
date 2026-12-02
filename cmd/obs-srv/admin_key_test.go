@@ -25,7 +25,7 @@ func adminKeyEnv(t *testing.T) (cfgPath string) {
 		t.Fatal(err)
 	}
 	t.Setenv("OBS_CONFIG", cfgPath)
-	t.Setenv("OBS_VAULT_DIR", t.TempDir())
+	t.Setenv("OBS_DATA_DIR", t.TempDir())
 	return cfgPath
 }
 
@@ -167,7 +167,7 @@ func TestAdminExpires(t *testing.T) {
 
 func TestCheckConfig(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("OBS_VAULT_DIR", root)
+	t.Setenv("OBS_DATA_DIR", root)
 	hash := strings.Repeat("a", 64)
 	write := func(dir, body string) string {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -182,9 +182,9 @@ func TestCheckConfig(t *testing.T) {
 	tests := []struct {
 		name, dir, body, wantErr string
 	}{
-		{"valid", filepath.Join(root, ".obs-srv"), "spaces:\n  - {name: default}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", ""},
-		{"callers without a default space", filepath.Join(root, ".obs-srv"), "spaces:\n  - {name: notes}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", `"default"`},
-		{"an old seed without spaces holds the config inside the vault", filepath.Join(root, ".obs-srv"), "callers:\n  - {name: c, token_sha256: " + hash + "}\n", "lies inside space"},
+		{"valid", filepath.Join(root, ".obs-srv"), "vaults:\n  - {name: default}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", ""},
+		{"callers without a default vault", filepath.Join(root, ".obs-srv"), "vaults:\n  - {name: notes}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", `"default"`},
+		{"an old seed without vaults holds the config inside the vault", filepath.Join(root, ".obs-srv"), "callers:\n  - {name: c, token_sha256: " + hash + "}\n", "lies inside vault"},
 		{"bad yaml", filepath.Join(root, ".obs-srv"), "callers: [\n", "parse config"},
 	}
 	for _, tc := range tests {

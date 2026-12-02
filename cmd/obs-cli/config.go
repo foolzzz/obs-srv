@@ -18,9 +18,11 @@ import (
 
 // fileConfig is ~/.config/obs-cli/config.yaml.
 type fileConfig struct {
-	Default string                `yaml:"default"`
-	Vaults  map[string]vaultEntry `yaml:"vaults"`
-	Admin   adminEntry            `yaml:"admin"`
+	Default  string                  `yaml:"default"`
+	Profiles map[string]profileEntry `yaml:"profiles"`
+	Admin    adminEntry              `yaml:"admin"`
+	// Vaults is the former name of profiles, read when profiles is absent.
+	Vaults map[string]profileEntry `yaml:"vaults"`
 }
 
 // adminEntry is the admin interface's address and admin key file, written by
@@ -30,9 +32,9 @@ type adminEntry struct {
 	APIKeyFile string `yaml:"api_key_file"`
 }
 
-// vaultEntry is one config entry. token, token_file and token_cmd are the
+// profileEntry is one config entry. token, token_file and token_cmd are the
 // former names of api_key, api_key_file and api_key_cmd and still work.
-type vaultEntry struct {
+type profileEntry struct {
 	URL        string `yaml:"url"`
 	APIKey     string `yaml:"api_key"`
 	APIKeyFile string `yaml:"api_key_file"`
@@ -40,12 +42,12 @@ type vaultEntry struct {
 	Token      string `yaml:"token"`
 	TokenFile  string `yaml:"token_file"`
 	TokenCmd   string `yaml:"token_cmd"`
-	Space      string `yaml:"space"`
+	Vault      string `yaml:"vault"`
 }
 
 // normalize folds the old key names into the new ones. An entry that uses
 // both forms is rejected.
-func (v vaultEntry) normalize() (vaultEntry, error) {
+func (v profileEntry) normalize() (profileEntry, error) {
 	pairs := []struct {
 		newName, oldName string
 		newVal, oldVal   *string
@@ -111,6 +113,9 @@ func (e *env) loadConfig() (fileConfig, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", e.configPath(), err)
 	}
+	if cfg.Profiles == nil {
+		cfg.Profiles = cfg.Vaults
+	}
 	return cfg, nil
 }
 
@@ -118,32 +123,32 @@ func (e *env) loadConfig() (fileConfig, error) {
 type connection struct {
 	URL    string
 	APIKey string
-	Space  string
+	Vault  string
 }
 
 // errNotConfigured means neither a URL/API key pair nor a config entry exists.
 var errNotConfigured = errors.New("no API key configured")
 
 // resolveConnection applies precedence flags > environment > config file.
-// A vault named by --vault, or else by OBS_VAULT, selects a config entry and
-// takes precedence over OBS_URL/OBS_API_KEY. OBS_VAULT lets each agent use
+// A profile named by --profile, or else by OBS_PROFILE, selects a config entry and
+// takes precedence over OBS_URL/OBS_API_KEY. OBS_PROFILE lets each agent use
 // its own entry (and so its own API key) without the key in its environment.
 func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection, error) {
 	var conn connection
-	conn.URL, conn.APIKey, conn.Space = g.url, g.apiKey, g.space
-	if conn.Space == "" {
-		conn.Space = e.getenv("OBS_SPACE")
+	conn.URL, conn.APIKey, conn.Vault = g.url, g.apiKey, g.vault
+	if conn.Vault == "" {
+		conn.Vault = e.getenv("OBS_VAULT")
 	}
-	if err := checkSpace(conn.Space, "--space/OBS_SPACE"); err != nil {
+	if err := checkVault(conn.Vault, "--vault/OBS_VAULT"); err != nil {
 		return conn, err
 	}
 
-	vault := g.vault
-	if vault == "" {
-		vault = strings.TrimSpace(e.getenv("OBS_VAULT"))
+	profile := g.profile
+	if profile == "" {
+		profile = strings.TrimSpace(e.getenv("OBS_PROFILE"))
 	}
-	explicitVault := vault != ""
-	if !explicitVault {
+	explicitProfile := profile != ""
+	if !explicitProfile {
 		if conn.URL == "" {
 			conn.URL = e.getenv("OBS_URL")
 		}
@@ -162,20 +167,20 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 	if err != nil {
 		return conn, err
 	}
-	name := vault
+	name := profile
 	if name == "" {
 		name = cfg.Default
 	}
 	if name == "" {
 		return conn, errNotConfigured
 	}
-	entry, ok := cfg.Vaults[name]
+	entry, ok := cfg.Profiles[name]
 	if !ok {
-		return conn, usageErrorf("vault %q not found in %s", name, e.configPath())
+		return conn, usageErrorf("profile %q not found in %s", name, e.configPath())
 	}
-	if conn.Space == "" {
-		conn.Space = entry.Space
-		if err := checkSpace(conn.Space, fmt.Sprintf("space of vault %q", name)); err != nil {
+	if conn.Vault == "" {
+		conn.Vault = entry.Vault
+		if err := checkVault(conn.Vault, fmt.Sprintf("vault of profile %q", name)); err != nil {
 			return conn, err
 		}
 	}
@@ -184,25 +189,25 @@ func (e *env) resolveConnection(ctx context.Context, g *globalFlags) (connection
 	}
 	entry, err = entry.normalize()
 	if err != nil {
-		return conn, usageErrorf("vault %q %v", name, err)
+		return conn, usageErrorf("profile %q %v", name, err)
 	}
 	if conn.APIKey == "" {
 		conn.APIKey, err = e.apiKeyFromEntry(ctx, entry)
 		if err != nil {
-			return conn, fmt.Errorf("vault %q: %w", name, err)
+			return conn, fmt.Errorf("profile %q: %w", name, err)
 		}
 	}
 	if conn.URL == "" {
-		return conn, usageErrorf("vault %q has no url", name)
+		return conn, usageErrorf("profile %q has no url", name)
 	}
 	if conn.APIKey == "" {
-		return conn, usageErrorf("vault %q has no api_key, api_key_file or api_key_cmd", name)
+		return conn, usageErrorf("profile %q has no api_key, api_key_file or api_key_cmd", name)
 	}
 	return conn, nil
 }
 
 // apiKeyFromEntry reads the key of a normalized entry.
-func (e *env) apiKeyFromEntry(ctx context.Context, v vaultEntry) (string, error) {
+func (e *env) apiKeyFromEntry(ctx context.Context, v profileEntry) (string, error) {
 	switch {
 	case v.APIKey != "":
 		return v.APIKey, nil
@@ -233,10 +238,10 @@ func (e *env) expandHome(p string) string {
 	return p
 }
 
-// checkSpace rejects a malformed space name before any request is made.
-func checkSpace(space, what string) error {
-	if space != "" && !api.ValidSpaceName(space) {
-		return usageErrorf("%s: invalid space name %q (lowercase letters, digits and '-', 1 to 32 characters)", what, space)
+// checkVault rejects a malformed vault name before any request is made.
+func checkVault(vault, what string) error {
+	if vault != "" && !api.ValidVaultName(vault) {
+		return usageErrorf("%s: invalid vault name %q (lowercase letters, digits and '-', 1 to 32 characters)", what, vault)
 	}
 	return nil
 }

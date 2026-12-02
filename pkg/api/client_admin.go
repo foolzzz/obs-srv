@@ -13,31 +13,31 @@ import (
 
 func (c *AdminClient) c() *Client { return &Client{BaseURL: c.BaseURL, Token: c.Token, HTTP: c.HTTP} }
 
-// Spaces calls PathAdminSpaces.
-func (c *AdminClient) Spaces(ctx context.Context) (AdminSpacesResponse, error) {
-	var out AdminSpacesResponse
-	err := c.c().do(ctx, http.MethodGet, PathAdminSpaces, nil, &out)
+// Vaults calls PathAdminVaults.
+func (c *AdminClient) Vaults(ctx context.Context) (AdminVaultsResponse, error) {
+	var out AdminVaultsResponse
+	err := c.c().do(ctx, http.MethodGet, PathAdminVaults, nil, &out)
 	return out, err
 }
 
-// SpaceAdd calls PathAdminSpaceAdd.
-func (c *AdminClient) SpaceAdd(ctx context.Context, req AdminSpaceRequest) (AdminSpace, error) {
-	var out AdminSpace
-	err := c.c().do(ctx, http.MethodPost, PathAdminSpaceAdd, req, &out)
+// VaultAdd calls PathAdminVaultAdd.
+func (c *AdminClient) VaultAdd(ctx context.Context, req AdminVaultRequest) (AdminVault, error) {
+	var out AdminVault
+	err := c.c().do(ctx, http.MethodPost, PathAdminVaultAdd, req, &out)
 	return out, err
 }
 
-// SpaceUpdate calls PathAdminSpaceUpdate.
-func (c *AdminClient) SpaceUpdate(ctx context.Context, req AdminSpaceRequest) (AdminSpace, error) {
-	var out AdminSpace
-	err := c.c().do(ctx, http.MethodPost, PathAdminSpaceUpdate, req, &out)
+// VaultUpdate calls PathAdminVaultUpdate.
+func (c *AdminClient) VaultUpdate(ctx context.Context, req AdminVaultRequest) (AdminVault, error) {
+	var out AdminVault
+	err := c.c().do(ctx, http.MethodPost, PathAdminVaultUpdate, req, &out)
 	return out, err
 }
 
-// SpaceRemove calls PathAdminSpaceRemove.
-func (c *AdminClient) SpaceRemove(ctx context.Context, req AdminSpaceRemoveRequest) (AdminSpaceRemoveResponse, error) {
-	var out AdminSpaceRemoveResponse
-	err := c.c().do(ctx, http.MethodPost, PathAdminSpaceRemove, req, &out)
+// VaultRemove calls PathAdminVaultRemove.
+func (c *AdminClient) VaultRemove(ctx context.Context, req AdminVaultRemoveRequest) (AdminVaultRemoveResponse, error) {
+	var out AdminVaultRemoveResponse
+	err := c.c().do(ctx, http.MethodPost, PathAdminVaultRemove, req, &out)
 	return out, err
 }
 
@@ -142,25 +142,25 @@ func (c *AdminClient) Passwd(ctx context.Context, req AdminPasswdRequest) (Admin
 	return out, err
 }
 
-// Backup streams the git bundle of a space (PathAdminBackup) to w and returns
+// Backup streams the git bundle of a vault (PathAdminBackup) to w and returns
 // the number of bytes written.
-func (c *AdminClient) Backup(ctx context.Context, space string, w io.Writer) (int64, error) {
-	return c.download(ctx, PathAdminBackup, space, w)
+func (c *AdminClient) Backup(ctx context.Context, vault string, w io.Writer) (int64, error) {
+	return c.download(ctx, PathAdminBackup, vault, w)
 }
 
-// Archive streams the tar.gz of a space (PathAdminArchive) to w.
-func (c *AdminClient) Archive(ctx context.Context, space string, w io.Writer) (int64, error) {
-	return c.download(ctx, PathAdminArchive, space, w)
+// Archive streams the tar.gz of a vault (PathAdminArchive) to w.
+func (c *AdminClient) Archive(ctx context.Context, vault string, w io.Writer) (int64, error) {
+	return c.download(ctx, PathAdminArchive, vault, w)
 }
 
 // download is a GET whose body is a file. It has no overall timeout (a vault
 // can be large); ctx bounds it.
-func (c *AdminClient) download(ctx context.Context, path, space string, w io.Writer) (int64, error) {
+func (c *AdminClient) download(ctx context.Context, path, vault string, w io.Writer) (int64, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path+"?space="+url.QueryEscape(space), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path+"?vault="+url.QueryEscape(vault), nil)
 	if err != nil {
 		return 0, fmt.Errorf("build request: %w", err)
 	}
@@ -186,14 +186,14 @@ func (c *AdminClient) download(ctx context.Context, path, space string, w io.Wri
 	return n, nil
 }
 
-// Import uploads a tar.gz of a vault directory (body) into space. Without
-// force the space must be empty. The upload has no overall timeout; ctx bounds it.
-func (c *AdminClient) Import(ctx context.Context, space string, force bool, body io.Reader) (AdminImportResponse, error) {
+// Import uploads a tar.gz of a vault directory (body) into vault. Without
+// force the vault must be empty. The upload has no overall timeout; ctx bounds it.
+func (c *AdminClient) Import(ctx context.Context, vault string, force bool, body io.Reader) (AdminImportResponse, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	q := "?space=" + url.QueryEscape(space)
+	q := "?vault=" + url.QueryEscape(vault)
 	if force {
 		q += "&force=1"
 	}

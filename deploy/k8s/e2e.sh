@@ -11,7 +11,7 @@
 # a freshly generated token, then checks: Ready, write/read/search through the
 # API, a git commit in the pod, persistence across a pod restart, the admin
 # interface through a port-forward and a local obs-cli (first admin key made in
-# the pod, admin login, import into a space, backup bundle and archive, key add
+# the pod, admin login, import into a vault, backup bundle and archive, key add
 # and revoke taking effect, the config surviving a pod restart), and in-cluster
 # access by any Service name. Only released binaries are involved: no make target.
 # The namespace is deleted on exit. Nothing under deploy/k8s is modified.
@@ -102,7 +102,7 @@ mkdir -p "$overlay"
 # kustomize rejects an absolute base path, so point at it relatively.
 base=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$root/deploy/k8s/base" "$overlay")
 cat >"$overlay/config.yaml" <<EOF
-spaces:
+vaults:
   - name: default
 callers:
   - name: e2e
@@ -229,37 +229,37 @@ git -C "$src" -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m "e
 # The server skips notes under hidden directories (.obsidian, .git), so does the count.
 want=$(find "$src" -name '.?*' -prune -o -name '*.md' -type f -print | wc -l | tr -d ' ')
 
-# The space already has the notes written in step 2, so without --force the
+# The vault already has the notes written in step 2, so without --force the
 # import is refused and changes nothing.
-if adm import --space default "$src" >"$work/refuse.log" 2>&1; then fail "import into a non-empty space should refuse without --force"; fi
+if adm import --vault default "$src" >"$work/refuse.log" 2>&1; then fail "import into a non-empty vault should refuse without --force"; fi
 grep -q 'force' "$work/refuse.log" || fail "the refusal does not mention --force"
-git_log_has "e2e write" "a refused import changed the space"
-adm import --space default --force "$src" >"$work/import.log" || { cat "$work/import.log" >&2; fail "admin import failed"; }
+git_log_has "e2e write" "a refused import changed the vault"
+adm import --vault default --force "$src" >"$work/import.log" || { cat "$work/import.log" >&2; fail "admin import failed"; }
 grep -q 'kept on the server' "$work/import.log" || fail "the import did not report where the replaced content is"
 kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail ".git did not arrive"
 kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the import removed the config directory"
 kept=$(kubectl -n "$NS" exec obs-srv-0 -- sh -c 'ls -d /vault/.default.replaced-*' | head -n 1)
-[ -n "$kept" ] || fail "the replaced content was not kept next to the space"
+[ -n "$kept" ] || fail "the replaced content was not kept next to the vault"
 kubectl -n "$NS" exec obs-srv-0 -- test -f "$kept/codex-mem/e2e-note.md" || fail "the kept directory lacks the old note"
 git_log_has "e2e imported tree" "imported commit not in pod history"
 got=$("$cli" --json status | python3 -c 'import json,sys; print(json.load(sys.stdin)["notes"])')
 [ "$got" = "$want" ] || fail "note count: API says $got, local tree has $want"
 echo "imported notes: $got"
-status_out=$(adm space list)
-grep -q 'default' <<<"$status_out" && grep -q 'ready' <<<"$status_out" || fail "space list shows no status"
+status_out=$(adm vault list)
+grep -q 'default' <<<"$status_out" && grep -q 'ready' <<<"$status_out" || fail "vault list shows no status"
 
 # --- 5b. backup ----------------------------------------------------------
 log "5b. backup bundle and archive over the admin API"
-adm backup --space default -o "$work/vault.bundle" >/dev/null || fail "admin backup failed"
+adm backup --vault default -o "$work/vault.bundle" >/dev/null || fail "admin backup failed"
 git clone -q "$work/vault.bundle" "$work/restored"
 git -C "$work/restored" log --oneline | grep -q 'e2e imported tree' || fail "bundle clone lacks the imported commit"
-adm archive --space default -o "$work/vault.tar.gz" >/dev/null || fail "admin archive failed"
+adm archive --vault default -o "$work/vault.tar.gz" >/dev/null || fail "admin archive failed"
 mkdir "$work/unpacked"
 tar -C "$work/unpacked" -xzf "$work/vault.tar.gz"
 [ -d "$work/unpacked/.git" ] || fail "archive has no .git"
 unpacked=$(find "$work/unpacked" -name '.?*' -prune -o -name '*.md' -type f -print | wc -l | tr -d ' ')
 [ "$unpacked" = "$want" ] || fail "archive has $unpacked notes, want $want"
-if adm backup --space nosuchspace -o "$work/none.bundle" >/dev/null 2>&1; then fail "backup of an unknown space succeeded"; fi
+if adm backup --vault nosuchspace -o "$work/none.bundle" >/dev/null 2>&1; then fail "backup of an unknown vault succeeded"; fi
 [ ! -e "$work/none.bundle" ] || fail "a failed backup left a file"
 
 # --- 6. in-cluster access by any Host ------------------------------------------
@@ -290,7 +290,7 @@ code() { # code <service-dns-name>
 # The admin port is the pod's loopback: the Service does not carry it.
 adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
 	--image="$curl_img" --command -- \
-	curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://obs-srv:6066/admin/v1/spaces" 2>/dev/null || true)
+	curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://obs-srv:6066/admin/v1/vaults" 2>/dev/null || true)
 [ "$adm" != 200 ] && [ "$adm" != 401 ] || fail "the admin port answered through the Service (HTTP $adm)"
 
 # --- 7. admin interface ---------------------------------------------------
@@ -298,12 +298,12 @@ log "7. admin interface"
 whoami_out=$(adm whoami)
 grep -q 'e2e-admin' <<<"$whoami_out" || fail "admin whoami does not name the key"
 adm user add e2e-bot >/dev/null
-newkey=$(adm key add --user e2e-bot --name k1 --space default | awk '/^key:/ {print $2}')
+newkey=$(adm key add --user e2e-bot --name k1 --vault default | awk '/^key:/ {print $2}')
 [ -n "$newkey" ] || fail "key add printed no key"
 # Used over the main port at once, with no restart.
 st=$(OBS_API_KEY="$newkey" "$cli" status)
 grep -q 'e2e-bot' <<<"$st" || fail "the new key does not work"
-# The tree imported into the space "default" is readable through a key bound to it.
+# The tree imported into the vault "default" is readable through a key bound to it.
 note=$(OBS_API_KEY="$newkey" "$cli" read codex-mem/cooking/sourdough.md)
 grep -q 'sourdough' <<<"$note" || fail "the imported note is not readable through the new key"
 list=$(adm key list)
@@ -321,9 +321,9 @@ done
 [ -n "$revoked" ] || fail "the revoked key still works after 10s"
 audit=$(adm audit)
 grep -q 'key.revoke' <<<"$audit" || fail "audit lacks the revoke"
-grep -q 'space.backup' <<<"$audit" || fail "audit lacks the backup"
-grep -q 'space.archive' <<<"$audit" || fail "audit lacks the archive"
-adm key add --user e2e-bot --name k2 --space default >/dev/null
+grep -q 'vault.backup' <<<"$audit" || fail "audit lacks the backup"
+grep -q 'vault.archive' <<<"$audit" || fail "audit lacks the archive"
+adm key add --user e2e-bot --name k2 --vault default >/dev/null
 # The config lives on the volume: a restart keeps it and the seed does not overwrite it.
 kill "$apf_pid" 2>/dev/null || true
 wait "$apf_pid" 2>/dev/null || true

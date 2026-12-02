@@ -86,9 +86,9 @@ func firstN(s []string, n int) []string {
 }
 
 // searchSyntaxMain runs every query on the main vault in Obsidian and in
-// obs-srv (mode obsidian, all zones) and compares the sets of markdown paths.
+// obs-srv (mode obsidian, all spaces) and compares the sets of markdown paths.
 // Only queries with at most recallMax Obsidian paths are scored.
-func (c *comparer) searchSyntaxMain(ctx context.Context, r Runner, srv SrvAPI, cfg config, zones []string, queries []string) {
+func (c *comparer) searchSyntaxMain(ctx context.Context, r Runner, srv SrvAPI, cfg config, spaces []string, queries []string) {
 	for _, q := range queries {
 		if ctx.Err() != nil {
 			return
@@ -97,7 +97,7 @@ func (c *comparer) searchSyntaxMain(ctx context.Context, r Runner, srv SrvAPI, c
 		out, err := r.Run(ctx, cfg.Bin, "vault="+cfg.Vault, "search", "query="+q, "limit="+strconv.Itoa(obsSearchLimit), "format=json")
 		var resp api.SearchResponse
 		if err == nil {
-			resp, err = srv.Search(ctx, api.SearchRequest{Mode: api.SearchObsidian, Query: q, Limit: recallMax, Zones: zones})
+			resp, err = srv.Search(ctx, api.SearchRequest{Mode: api.SearchObsidian, Query: q, Limit: recallMax, Spaces: spaces})
 		}
 		if err != nil {
 			res.Error = err.Error()
@@ -192,17 +192,17 @@ func (e *copyEnv) searchSyntax(ctx context.Context) error {
 			return nil
 		}
 	}
-	// Restrict obs-srv to the zone(s) holding the fixtures.
-	var zones []string
+	// Restrict obs-srv to the space(s) holding the fixtures.
+	var spaces []string
 	if ls, err := e.cp.Ls(ctx, api.LsRequest{Glob: dir + "/**"}); err == nil {
 		seen := map[string]bool{}
 		for _, m := range ls.Entries {
-			if m.Zone != "" && !seen[m.Zone] {
-				seen[m.Zone] = true
-				zones = append(zones, m.Zone)
+			if m.Space != "" && !seen[m.Space] {
+				seen[m.Space] = true
+				spaces = append(spaces, m.Space)
 			}
 		}
-		sort.Strings(zones)
+		sort.Strings(spaces)
 	}
 	if err := sleepCtx(ctx, searchSettle); err != nil {
 		return err
@@ -211,16 +211,16 @@ func (e *copyEnv) searchSyntax(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		e.compareSyntaxQuery(ctx, check, dir, q, zones)
+		e.compareSyntaxQuery(ctx, check, dir, q, spaces)
 	}
 	return nil
 }
 
-func (e *copyEnv) compareSyntaxQuery(ctx context.Context, check, dir, q string, zones []string) {
+func (e *copyEnv) compareSyntaxQuery(ctx context.Context, check, dir, q string, spaces []string) {
 	out, oerr := e.obs(ctx, "search", "query="+q, "limit="+strconv.Itoa(obsSearchLimit), "format=json")
 	var resp api.SearchResponse
 	var serr error
-	resp, serr = e.cp.Search(ctx, api.SearchRequest{Mode: api.SearchObsidian, Query: q, Limit: recallMax, Zones: zones})
+	resp, serr = e.cp.Search(ctx, api.SearchRequest{Mode: api.SearchObsidian, Query: q, Limit: recallMax, Spaces: spaces})
 	if oerr != nil || serr != nil {
 		e.c.record(Item{Category: copyCategory(check), Scope: scopeMain, Path: dir, Raw: q, Class: ClassCopyError, Detail: fmt.Sprintf("obsidian: %v; obs-srv: %v", oerr, serr)})
 		return

@@ -73,37 +73,37 @@ func TestOutline(t *testing.T) {
 	}
 }
 
-func TestGraphZoneFilters(t *testing.T) {
+func TestGraphSpaceFilters(t *testing.T) {
 	s := sampleService(t, 0)
 	ctx := asCaller("alice")
 
-	t.Run("empty zones means every zone", func(t *testing.T) {
+	t.Run("empty spaces means every space", func(t *testing.T) {
 		resp, err := s.Orphans(ctx, api.GraphRequest{})
 		if err != nil || !contains(resp.Paths, "generated/stray/orphan.md") {
 			t.Fatalf("got %+v, %v", resp, err)
 		}
 	})
-	t.Run("zone restricts results", func(t *testing.T) {
-		resp, err := s.Orphans(ctx, api.GraphRequest{Zones: []string{"mine"}})
+	t.Run("space restricts results", func(t *testing.T) {
+		resp, err := s.Orphans(ctx, api.GraphRequest{Spaces: []string{"mine"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, p := range resp.Paths {
 			if len(p) < 5 || p[:5] != "mine/" {
-				t.Errorf("path %q outside zone", p)
+				t.Errorf("path %q outside space", p)
 			}
 		}
 	})
-	t.Run("unknown zone", func(t *testing.T) {
-		_, err := s.Deadends(ctx, api.GraphRequest{Zones: []string{"nope"}})
+	t.Run("unknown space", func(t *testing.T) {
+		_, err := s.Deadends(ctx, api.GraphRequest{Spaces: []string{"nope"}})
 		wantCode(t, err, api.CodeBadRequest)
-		_, err = s.Aliases(ctx, api.AliasesRequest{Zones: []string{"nope"}})
+		_, err = s.Aliases(ctx, api.AliasesRequest{Spaces: []string{"nope"}})
 		wantCode(t, err, api.CodeBadRequest)
-		_, err = s.Properties(ctx, api.PropertiesRequest{Zones: []string{"nope"}})
+		_, err = s.Properties(ctx, api.PropertiesRequest{Spaces: []string{"nope"}})
 		wantCode(t, err, api.CodeBadRequest)
-		_, err = s.Folders(ctx, api.FoldersRequest{Zones: []string{"nope"}})
+		_, err = s.Folders(ctx, api.FoldersRequest{Spaces: []string{"nope"}})
 		wantCode(t, err, api.CodeBadRequest)
-		_, err = s.Tasks(ctx, api.TasksRequest{Zones: []string{"nope"}})
+		_, err = s.Tasks(ctx, api.TasksRequest{Spaces: []string{"nope"}})
 		wantCode(t, err, api.CodeBadRequest)
 	})
 	t.Run("deadends with all lists attachments", func(t *testing.T) {
@@ -114,9 +114,9 @@ func TestGraphZoneFilters(t *testing.T) {
 	})
 }
 
-func TestFoldersUseZonePrefixes(t *testing.T) {
+func TestFoldersUseSpacePrefixes(t *testing.T) {
 	s := sampleService(t, 0)
-	resp, err := s.Folders(asCaller("alice"), api.FoldersRequest{Zones: []string{"mine"}})
+	resp, err := s.Folders(asCaller("alice"), api.FoldersRequest{Spaces: []string{"mine"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestPropertiesAndAliases(t *testing.T) {
 			t.Fatalf("values not sorted: %+v", props.Values)
 		}
 	}
-	al, err := s.Aliases(ctx, api.AliasesRequest{Zones: []string{"codex-mem"}})
+	al, err := s.Aliases(ctx, api.AliasesRequest{Spaces: []string{"codex-mem"}})
 	if err != nil || len(al.Aliases) == 0 {
 		t.Fatalf("got %+v, %v", al, err)
 	}

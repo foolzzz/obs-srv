@@ -7,7 +7,7 @@ import (
 
 // IsDotGitName reports whether one path component names a git directory, or
 // would be taken for one by git on a file system that folds case, ignores
-// trailing dots and spaces, shortens names (NTFS) or ignores some Unicode
+// trailing dots and vaults, shortens names (NTFS) or ignores some Unicode
 // formatting characters (HFS+): ".git", ".GIT", ".git ", ".git.", "git~1",
 // ".g‌it". An import must not carry such a component below the first
 // one: git treats a nested directory with a .git inside as another

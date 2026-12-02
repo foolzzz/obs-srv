@@ -69,9 +69,9 @@ func (h *handler) current() (*config.Config, error) {
 	return cfg, nil
 }
 
-func checkSpaceName(s string) error {
-	if !api.ValidSpaceName(s) {
-		return badf("invalid space name %q (want lowercase letters, digits and '-', 1 to 32 characters, not starting with '-')", s)
+func checkVaultName(s string) error {
+	if !api.ValidVaultName(s) {
+		return badf("invalid vault name %q (want lowercase letters, digits and '-', 1 to 32 characters, not starting with '-')", s)
 	}
 	return nil
 }
@@ -84,7 +84,7 @@ func checkName(what, s string) error {
 }
 
 func specDir(cfg *config.Config, name string) string {
-	for _, sp := range cfg.SpaceSpecs() {
+	for _, sp := range cfg.VaultSpecs() {
 		if sp.Name == name {
 			return sp.Dir
 		}
@@ -92,26 +92,26 @@ func specDir(cfg *config.Config, name string) string {
 	return ""
 }
 
-// ---- spaces ----
+// ---- vaults ----
 
-func (h *handler) spaces(ctx context.Context) (any, error) {
+func (h *handler) vaults(ctx context.Context) (any, error) {
 	cfg, err := h.current()
 	if err != nil {
 		return nil, err
 	}
-	out := api.AdminSpacesResponse{Spaces: []api.AdminSpace{}}
-	for _, sp := range cfg.SpaceSpecs() {
-		s := api.AdminSpace{Name: sp.Name, Description: sp.Description, Dir: sp.Dir}
-		s.Status = h.spaceStatus(ctx, sp.Name, sp.Dir)
-		out.Spaces = append(out.Spaces, s)
+	out := api.AdminVaultsResponse{Vaults: []api.AdminVault{}}
+	for _, sp := range cfg.VaultSpecs() {
+		s := api.AdminVault{Name: sp.Name, Description: sp.Description, Dir: sp.Dir}
+		s.Status = h.vaultStatus(ctx, sp.Name, sp.Dir)
+		out.Vaults = append(out.Vaults, s)
 	}
 	return out, nil
 }
 
-const noSpacesSection = "this config has no \"spaces\" section: it serves one vault at the vault directory, and a space cannot be added next to it. List the spaces in the config file first"
+const noVaultsSection = "this config has no \"vaults\" section: it serves one vault at the data directory, and a vault cannot be added next to it. List the vaults in the config file first"
 
-func findSpace(doc *config.Doc, name string) int {
-	for i, s := range doc.Spaces {
+func findVault(doc *config.Doc, name string) int {
+	for i, s := range doc.Vaults {
 		if s.Name == name {
 			return i
 		}
@@ -119,67 +119,67 @@ func findSpace(doc *config.Doc, name string) int {
 	return -1
 }
 
-func (h *handler) spaceAdd(ctx context.Context, c call, req api.AdminSpaceRequest) (any, error) {
-	if err := checkSpaceName(req.Name); err != nil {
+func (h *handler) vaultAdd(ctx context.Context, c call, req api.AdminVaultRequest) (any, error) {
+	if err := checkVaultName(req.Name); err != nil {
 		return nil, err
 	}
-	cfg, err := h.apply(ctx, c, "space.add", req.Name, func(d *config.Doc) error {
-		if len(d.Spaces) == 0 {
-			return badf(noSpacesSection)
+	cfg, err := h.apply(ctx, c, "vault.add", req.Name, func(d *config.Doc) error {
+		if len(d.Vaults) == 0 {
+			return badf(noVaultsSection)
 		}
-		if findSpace(d, req.Name) >= 0 {
-			return api.Errorf(api.CodeConflict, "space %q already exists", req.Name)
+		if findVault(d, req.Name) >= 0 {
+			return api.Errorf(api.CodeConflict, "vault %q already exists", req.Name)
 		}
-		d.Spaces = append(d.Spaces, config.Space{Name: req.Name, Description: req.Description})
+		d.Vaults = append(d.Vaults, config.Vault{Name: req.Name, Description: req.Description})
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return api.AdminSpace{Name: req.Name, Description: req.Description, Dir: specDir(cfg, req.Name)}, nil
+	return api.AdminVault{Name: req.Name, Description: req.Description, Dir: specDir(cfg, req.Name)}, nil
 }
 
-func (h *handler) spaceUpdate(ctx context.Context, c call, req api.AdminSpaceRequest) (any, error) {
-	if err := checkSpaceName(req.Name); err != nil {
+func (h *handler) vaultUpdate(ctx context.Context, c call, req api.AdminVaultRequest) (any, error) {
+	if err := checkVaultName(req.Name); err != nil {
 		return nil, err
 	}
-	cfg, err := h.apply(ctx, c, "space.update", req.Name, func(d *config.Doc) error {
-		i := findSpace(d, req.Name)
+	cfg, err := h.apply(ctx, c, "vault.update", req.Name, func(d *config.Doc) error {
+		i := findVault(d, req.Name)
 		if i < 0 {
-			return api.Errorf(api.CodeNotFound, "no space %q", req.Name)
+			return api.Errorf(api.CodeNotFound, "no vault %q", req.Name)
 		}
-		d.Spaces[i].Description = req.Description
+		d.Vaults[i].Description = req.Description
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return api.AdminSpace{Name: req.Name, Description: req.Description, Dir: specDir(cfg, req.Name)}, nil
+	return api.AdminVault{Name: req.Name, Description: req.Description, Dir: specDir(cfg, req.Name)}, nil
 }
 
-func (h *handler) spaceRemove(ctx context.Context, c call, req api.AdminSpaceRemoveRequest) (any, error) {
-	if err := checkSpaceName(req.Name); err != nil {
+func (h *handler) vaultRemove(ctx context.Context, c call, req api.AdminVaultRemoveRequest) (any, error) {
+	if err := checkVaultName(req.Name); err != nil {
 		return nil, err
 	}
-	resp := api.AdminSpaceRemoveResponse{Name: req.Name}
-	_, err := h.apply(ctx, c, "space.remove", req.Name, func(d *config.Doc) error {
-		i := findSpace(d, req.Name)
+	resp := api.AdminVaultRemoveResponse{Name: req.Name}
+	_, err := h.apply(ctx, c, "vault.remove", req.Name, func(d *config.Doc) error {
+		i := findVault(d, req.Name)
 		if i < 0 {
-			return api.Errorf(api.CodeNotFound, "no space %q", req.Name)
+			return api.Errorf(api.CodeNotFound, "no vault %q", req.Name)
 		}
-		if len(d.Spaces) == 1 {
-			return badf("space %q is the last one; the server needs at least one", req.Name)
+		if len(d.Vaults) == 1 {
+			return badf("vault %q is the last one; the server needs at least one", req.Name)
 		}
-		resp.Dir = d.Spaces[i].Dir
+		resp.Dir = d.Vaults[i].Dir
 		if resp.Dir == "" {
-			resp.Dir = filepath.Join(h.d.Config.VaultDir, req.Name)
+			resp.Dir = filepath.Join(h.d.Config.DataDir, req.Name)
 		}
 		resp.Unbound = nil
 		var stranded []string
 		for ui := range d.Users {
 			for ki := range d.Users[ui].Keys {
 				k := &d.Users[ui].Keys[ki]
-				at := indexOf(k.Spaces, req.Name)
+				at := indexOf(k.Vaults, req.Name)
 				if at < 0 {
 					continue
 				}
@@ -188,19 +188,19 @@ func (h *handler) spaceRemove(ctx context.Context, c call, req api.AdminSpaceRem
 				if !req.Force {
 					continue
 				}
-				k.Spaces = append(append([]string(nil), k.Spaces[:at]...), k.Spaces[at+1:]...)
-				if len(k.Spaces) == 0 {
+				k.Vaults = append(append([]string(nil), k.Vaults[:at]...), k.Vaults[at+1:]...)
+				if len(k.Vaults) == 0 {
 					stranded = append(stranded, id)
 				}
 			}
 		}
 		if len(resp.Unbound) > 0 && !req.Force {
-			return api.Errorf(api.CodeConflict, "keys are still bound to space %q: %s (retry with force to unbind them)", req.Name, strings.Join(resp.Unbound, ", "))
+			return api.Errorf(api.CodeConflict, "keys are still bound to vault %q: %s (retry with force to unbind them)", req.Name, strings.Join(resp.Unbound, ", "))
 		}
 		if len(stranded) > 0 {
-			return badf("removing space %q would leave keys with no space: %s; revoke them or bind another space first", req.Name, strings.Join(stranded, ", "))
+			return badf("removing vault %q would leave keys with no vault: %s; revoke them or bind another vault first", req.Name, strings.Join(stranded, ", "))
 		}
-		d.Spaces = append(d.Spaces[:i:i], d.Spaces[i+1:]...)
+		d.Vaults = append(d.Vaults[:i:i], d.Vaults[i+1:]...)
 		return nil
 	})
 	if err != nil {
@@ -309,7 +309,7 @@ func (h *handler) userSetDisabled(disabled bool) func(context.Context, call, api
 
 func adminKey(k config.KeySpec, legacy bool, now time.Time) api.AdminKey {
 	return api.AdminKey{
-		User: k.User, Name: k.Key, Spaces: k.Spaces, Expires: k.Expires,
+		User: k.User, Name: k.Key, Vaults: k.Vaults, Expires: k.Expires,
 		Expired:      k.Expires != nil && !now.Before(*k.Expires),
 		UserDisabled: k.Disabled, Legacy: legacy,
 	}
@@ -363,11 +363,11 @@ func (h *handler) keyAdd(ctx context.Context, c call, req api.AdminKeyAddRequest
 	if err := checkName("key", req.Name); err != nil {
 		return nil, err
 	}
-	if len(req.Spaces) == 0 {
-		return nil, badf("a key needs at least one space")
+	if len(req.Vaults) == 0 {
+		return nil, badf("a key needs at least one vault")
 	}
-	for _, s := range req.Spaces {
-		if err := checkSpaceName(s); err != nil {
+	for _, s := range req.Vaults {
+		if err := checkVaultName(s); err != nil {
 			return nil, err
 		}
 	}
@@ -390,7 +390,7 @@ func (h *handler) keyAdd(ctx context.Context, c call, req api.AdminKeyAddRequest
 		if findKey(u, req.Name) >= 0 {
 			return api.Errorf(api.CodeConflict, "user %q already has a key %q", req.User, req.Name)
 		}
-		u.Keys = append(u.Keys, config.Key{Name: req.Name, SHA256: hash, Spaces: append([]string(nil), req.Spaces...), Expires: req.Expires})
+		u.Keys = append(u.Keys, config.Key{Name: req.Name, SHA256: hash, Vaults: append([]string(nil), req.Vaults...), Expires: req.Expires})
 		return nil
 	})
 	if err != nil {
@@ -411,10 +411,10 @@ func (h *handler) keyBind(bind bool) func(context.Context, call, api.AdminKeyBin
 		if err := checkName("key", req.Name); err != nil {
 			return nil, err
 		}
-		if err := checkSpaceName(req.Space); err != nil {
+		if err := checkVaultName(req.Vault); err != nil {
 			return nil, err
 		}
-		cfg, err := h.apply(ctx, c, op, req.User+"/"+req.Name+":"+req.Space, func(d *config.Doc) error {
+		cfg, err := h.apply(ctx, c, op, req.User+"/"+req.Name+":"+req.Vault, func(d *config.Doc) error {
 			u, err := findUser(d, req.User)
 			if err != nil {
 				return err
@@ -424,18 +424,18 @@ func (h *handler) keyBind(bind bool) func(context.Context, call, api.AdminKeyBin
 				return api.Errorf(api.CodeNotFound, "user %q has no key %q", req.User, req.Name)
 			}
 			k := &u.Keys[ki]
-			at := indexOf(k.Spaces, req.Space)
+			at := indexOf(k.Vaults, req.Vault)
 			switch {
 			case bind && at >= 0:
-				return api.Errorf(api.CodeConflict, "key %s/%s is already bound to %q", req.User, req.Name, req.Space)
+				return api.Errorf(api.CodeConflict, "key %s/%s is already bound to %q", req.User, req.Name, req.Vault)
 			case bind:
-				k.Spaces = append(append([]string(nil), k.Spaces...), req.Space)
+				k.Vaults = append(append([]string(nil), k.Vaults...), req.Vault)
 			case at < 0:
-				return api.Errorf(api.CodeNotFound, "key %s/%s is not bound to %q", req.User, req.Name, req.Space)
-			case len(k.Spaces) == 1:
-				return badf("key %s/%s is bound to %q only; a key keeps at least one space (revoke it instead)", req.User, req.Name, req.Space)
+				return api.Errorf(api.CodeNotFound, "key %s/%s is not bound to %q", req.User, req.Name, req.Vault)
+			case len(k.Vaults) == 1:
+				return badf("key %s/%s is bound to %q only; a key keeps at least one vault (revoke it instead)", req.User, req.Name, req.Vault)
 			default:
-				k.Spaces = append(append([]string(nil), k.Spaces[:at]...), k.Spaces[at+1:]...)
+				k.Vaults = append(append([]string(nil), k.Vaults[:at]...), k.Vaults[at+1:]...)
 			}
 			return nil
 		})
@@ -463,7 +463,7 @@ func (h *handler) keyRevoke(ctx context.Context, c call, req api.AdminKeyRevokeR
 		if ki < 0 {
 			return api.Errorf(api.CodeNotFound, "user %q has no key %q", req.User, req.Name)
 		}
-		out = api.AdminKey{User: u.Name, Name: u.Keys[ki].Name, Spaces: append([]string(nil), u.Keys[ki].Spaces...)}
+		out = api.AdminKey{User: u.Name, Name: u.Keys[ki].Name, Vaults: append([]string(nil), u.Keys[ki].Vaults...)}
 		u.Keys = append(u.Keys[:ki:ki], u.Keys[ki+1:]...)
 		return nil
 	})
@@ -510,14 +510,14 @@ func (h *handler) audit(ctx context.Context, r *http.Request) (any, error) {
 	return api.AdminAuditResponse{Entries: entries}, nil
 }
 
-// spaceStatus is what the space listing shows next to each space: whether it
+// vaultStatus is what the vault listing shows next to each vault: whether it
 // is serving, its size on disk, its notes and its newest commit.
-func (h *handler) spaceStatus(ctx context.Context, name, dir string) *api.AdminSpaceStatus {
-	st := &api.AdminSpaceStatus{}
-	var sd SpaceData
+func (h *handler) vaultStatus(ctx context.Context, name, dir string) *api.AdminVaultStatus {
+	st := &api.AdminVaultStatus{}
+	var sd VaultData
 	var running bool
-	if h.d.Space != nil {
-		sd, running = h.d.Space(name)
+	if h.d.Vault != nil {
+		sd, running = h.d.Vault(name)
 	}
 	switch {
 	case !running:

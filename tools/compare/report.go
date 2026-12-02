@@ -37,12 +37,12 @@ func mdEscape(s string) string {
 }
 
 func writeReport(w io.Writer, res *Result) {
-	fmt.Fprintf(w, "# obs-srv vs Obsidian comparison\n\nZones in scope (`main`): %s. Everything else is reported as `other`.\n\n", strings.Join(res.Zones, ", "))
+	fmt.Fprintf(w, "# obs-srv vs Obsidian comparison\n\nSpaces in scope (`main`): %s. Everything else is reported as `other`.\n\n", strings.Join(res.Spaces, ", "))
 	fmt.Fprintln(w, "## Summary\n\n| category | scope | total | same | different | rate |\n|---|---|---|---|---|---|")
 	for _, s := range res.Summary {
 		fmt.Fprintf(w, "| %s | %s | %d | %d | %d | %s |\n", s.Category, s.Scope, s.Total, s.Same, s.Different(), rateText(s))
 	}
-	fmt.Fprintln(w, "\nFor search, total is the number of Obsidian hits over queries where Obsidian returned fewer than 30, and rate is the coverage by obs-srv's top 30 (ordering information). For search-recall, total is the number of Obsidian hits in the compared zones over queries with at most 200 of them, and rate is the recall by obs-srv's top 200; larger queries are listed separately. property-names compares the whole vault and is reported under `main`. A category with total 0 and an entry under Errors could not be compared. The copy-* categories compare the notes that Obsidian and obs-srv produced from the same operation on separate vault copies.")
+	fmt.Fprintln(w, "\nFor search, total is the number of Obsidian hits over queries where Obsidian returned fewer than 30, and rate is the coverage by obs-srv's top 30 (ordering information). For search-recall, total is the number of Obsidian hits in the compared spaces over queries with at most 200 of them, and rate is the recall by obs-srv's top 200; larger queries are listed separately. property-names compares the whole vault and is reported under `main`. A category with total 0 and an entry under Errors could not be compared. The copy-* categories compare the notes that Obsidian and obs-srv produced from the same operation on separate vault copies.")
 
 	if len(res.Errors) > 0 || len(res.Notices) > 0 {
 		fmt.Fprint(w, "\n## Errors and notices\n\n")
@@ -111,7 +111,7 @@ func writeReport(w io.Writer, res *Result) {
 		}
 	}
 	if len(scored) > 0 {
-		fmt.Fprintln(w, "\n## Search recall\n\nObsidian hits in the compared zones (up to 200 per query) against obs-srv's top 200.\n\n| query | obsidian | both | recall | obs-srv total |\n|---|---|---|---|---|")
+		fmt.Fprintln(w, "\n## Search recall\n\nObsidian hits in the compared spaces (up to 200 per query) against obs-srv's top 200.\n\n| query | obsidian | both | recall | obs-srv total |\n|---|---|---|---|---|")
 		for _, q := range scored {
 			rec := "n/a"
 			if q.Recall >= 0 {
@@ -121,7 +121,7 @@ func writeReport(w io.Writer, res *Result) {
 		}
 	}
 	if len(over) > 0 {
-		fmt.Fprintln(w, "\n## Search recall: queries with more than 200 Obsidian hits\n\nNot scored: obs-srv returns at most 200 hits.\n\n| query | obsidian hits in zones | obs-srv total |\n|---|---|---|")
+		fmt.Fprintln(w, "\n## Search recall: queries with more than 200 Obsidian hits\n\nNot scored: obs-srv returns at most 200 hits.\n\n| query | obsidian hits in spaces | obs-srv total |\n|---|---|---|")
 		for _, q := range over {
 			fmt.Fprintf(w, "| %s | %d | %d |\n", mdEscape(q.Query), q.RecallObsidian, q.SrvTotal)
 		}
@@ -266,7 +266,7 @@ func writeSearchSyntax(w io.Writer, qs []SyntaxResult) {
 		}
 	}
 	if len(scored) > 0 {
-		fmt.Fprintln(w, "\n## Search syntax\n\nSets of markdown paths for Obsidian search syntax queries: Obsidian against obs-srv mode `obsidian` (limit 200, all zones). Queries where the sets differ are listed under the search-syntax differences with the first 20 paths of each side.\n\n| query | obsidian | obs-srv | both | result |\n|---|---|---|---|---|")
+		fmt.Fprintln(w, "\n## Search syntax\n\nSets of markdown paths for Obsidian search syntax queries: Obsidian against obs-srv mode `obsidian` (limit 200, all spaces). Queries where the sets differ are listed under the search-syntax differences with the first 20 paths of each side.\n\n| query | obsidian | obs-srv | both | result |\n|---|---|---|---|---|")
 		for _, q := range scored {
 			res := "same"
 			switch {

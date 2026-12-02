@@ -150,7 +150,7 @@ func TestSearchSyntaxMainComparesPathSets(t *testing.T) {
 
 	// Request shape.
 	for _, req := range srv.searchReqs {
-		if req.Mode != api.SearchObsidian || req.Limit != 200 || !reflect.DeepEqual(req.Zones, []string{"notes", "mine"}) {
+		if req.Mode != api.SearchObsidian || req.Limit != 200 || !reflect.DeepEqual(req.Spaces, []string{"notes", "mine"}) {
 			t.Errorf("request %+v", req)
 		}
 	}
@@ -200,7 +200,7 @@ func TestRunComparesSyntaxQueriesFromFile(t *testing.T) {
 	r := &fakeRunner{evalOut: "=> " + string(raw), searches: map[string]string{"zebra": jsonPaths("codex-mem/Tomato Care.md")}}
 	f := fixtureSrv()
 	f.hits["zebra"] = []string{"codex-mem/Tomato Care.md"}
-	cfg := config{Bin: "obsidian", Vault: "main", Zones: []string{"codex-mem", "mine"}, SyntaxQueries: qf, Out: filepath.Join(dir, "out")}
+	cfg := config{Bin: "obsidian", Vault: "main", Spaces: []string{"codex-mem", "mine"}, SyntaxQueries: qf, Out: filepath.Join(dir, "out")}
 	var out strings.Builder
 	if err := run(context.Background(), cfg, r, f, nil, &out); err != nil {
 		t.Fatal(err)
@@ -211,9 +211,9 @@ func TestRunComparesSyntaxQueriesFromFile(t *testing.T) {
 	if len(f.searchReqs) != 1 || f.searchReqs[0].Mode != api.SearchObsidian {
 		t.Fatalf("requests %+v", f.searchReqs)
 	}
-	zones := f.searchReqs[0].Zones
-	if !sort.StringsAreSorted(zones) || len(zones) == 0 {
-		t.Errorf("zones %v", zones)
+	spaces := f.searchReqs[0].Spaces
+	if !sort.StringsAreSorted(spaces) || len(spaces) == 0 {
+		t.Errorf("spaces %v", spaces)
 	}
 	cfg.SyntaxQueries = filepath.Join(dir, "missing.txt")
 	if err := run(context.Background(), cfg, r, f, nil, &out); err == nil {
@@ -278,7 +278,7 @@ func TestSearchSyntaxCopyCheckComparesFileNameSets(t *testing.T) {
 	// The path: query uses the real fixture folder and returns all five notes on both sides.
 	var sawPath bool
 	for _, req := range w.srvSearchReqs {
-		if req.Mode != api.SearchObsidian || req.Limit != 200 || !reflect.DeepEqual(req.Zones, []string{"scratch-zone"}) {
+		if req.Mode != api.SearchObsidian || req.Limit != 200 || !reflect.DeepEqual(req.Spaces, []string{"scratch-space"}) {
 			t.Errorf("request %+v", req)
 		}
 		sawPath = sawPath || req.Query == "path:compare-fixtures/search-syntax"

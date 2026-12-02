@@ -11,38 +11,38 @@ import (
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/index"
 	"github.com/foolzzz/obs-srv/internal/ofm"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
 type env struct {
-	t     *testing.T
-	root  string
-	st    *Store
-	git   *gitx.Git
-	snap  *index.Snapshot
-	zones *zone.Set
+	t      *testing.T
+	root   string
+	st     *Store
+	git    *gitx.Git
+	snap   *index.Snapshot
+	spaces *space.Set
 }
 
 // newEnv creates a vault with the given files, initialises the store and
-// returns the environment. Files are written before Init, so tracked-zone
+// returns the environment. Files are written before Init, so tracked-space
 // files land in the initial import commit.
 func newEnv(t *testing.T, files map[string]string, opts ...Options) *env {
 	t.Helper()
-	return newEnvZones(t, files, zone.Default(), opts...)
+	return newEnvSpaces(t, files, space.Default(), opts...)
 }
 
-func newEnvZones(t *testing.T, files map[string]string, zones []zone.Zone, opts ...Options) *env {
+func newEnvSpaces(t *testing.T, files map[string]string, spaces []space.Space, opts ...Options) *env {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "vault")
 	for p, c := range files {
 		writeFile(t, root, p, c)
 	}
-	zs, err := zone.NewSet(zones)
+	zs, err := space.NewSet(spaces)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, root: root, zones: zs, git: gitx.New(root)}
+	e := &env{t: t, root: root, spaces: zs, git: gitx.New(root)}
 	var o Options
 	if len(opts) > 0 {
 		o = opts[0]
@@ -134,7 +134,7 @@ func (e *env) buildSnap() *index.Snapshot {
 		rel, _ := filepath.Rel(e.root, p)
 		rel = filepath.ToSlash(rel)
 		data, _ := os.ReadFile(p)
-		f := index.File{Path: rel, Zone: e.zones.Of(rel).Name, Size: int64(len(data)), SHA256: shaHex(data)}
+		f := index.File{Path: rel, Space: e.spaces.Of(rel).Name, Size: int64(len(data)), SHA256: shaHex(data)}
 		s.Files[rel] = &f
 		s.Lower[strings.ToLower(rel)] = rel
 		if strings.HasSuffix(rel, ".md") {

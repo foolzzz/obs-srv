@@ -36,12 +36,12 @@ func TestLocalRevokeProcessWaitsForServerTransaction(t *testing.T) {
 	dir, vault := t.TempDir(), t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	raw := fmt.Sprintf(`spaces:
+	raw := fmt.Sprintf(`vaults:
   - {name: alpha}
 users:
   - name: alice
     keys:
-      - {name: k1, sha256: %s, spaces: [alpha]}
+      - {name: k1, sha256: %s, vaults: [alpha]}
 admins:
   - {name: root, sha256: %s, expires: %s}
   - {name: stolen, sha256: %s, expires: %s}
@@ -49,7 +49,7 @@ admins:
 	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	base := &config.Config{VaultDir: vault, ConfigFile: cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
+	base := &config.Config{DataDir: vault, ConfigFile: cfgPath, ScanInterval: time.Second, ExternalQuiet: time.Second}
 	cfg, err := base.Parse([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ admins:
 	finishedInWindow := false
 	window := func() {
 		cmd := exec.Command(bin, "admin-key", "revoke", "--name", "stolen")
-		cmd.Env = append(os.Environ(), "OBS_CONFIG="+cfgPath, "OBS_VAULT_DIR="+vault)
+		cmd.Env = append(os.Environ(), "OBS_CONFIG="+cfgPath, "OBS_DATA_DIR="+vault)
 		cmd.Stdout, cmd.Stderr = &out, &out
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)

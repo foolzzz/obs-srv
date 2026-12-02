@@ -112,7 +112,7 @@ func newHarness(t *testing.T, mutate func(*Options)) *harness {
 	svc := &fakeSvc{}
 	clk := &clock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	opts := Options{
-		Auth:   testAuth{auth.NewRegistry([]auth.Entry{{User: "alice", Key: "alice", SHA256: auth.HashToken(testToken), Spaces: []string{"default"}}})},
+		Auth:   testAuth{auth.NewRegistry([]auth.Entry{{User: "alice", Key: "alice", SHA256: auth.HashToken(testToken), Vaults: []string{"default"}}})},
 		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		Now:    clk.Now,
 		MCP: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -192,9 +192,9 @@ func TestRoutesReachServiceWithCaller(t *testing.T) {
 
 func TestRequestBodyIsDecodedIntoTypedRequest(t *testing.T) {
 	h := newHarness(t, nil)
-	h.do("POST", api.PathSearch, `{"query":"tomato","limit":3,"zones":["mine"]}`, withToken(testToken))
+	h.do("POST", api.PathSearch, `{"query":"tomato","limit":3,"spaces":["mine"]}`, withToken(testToken))
 	got, ok := h.svc.last.(api.SearchRequest)
-	if !ok || got.Query != "tomato" || got.Limit != 3 || len(got.Zones) != 1 {
+	if !ok || got.Query != "tomato" || got.Limit != 3 || len(got.Spaces) != 1 {
 		t.Fatalf("decoded request = %#v", h.svc.last)
 	}
 }
@@ -495,8 +495,8 @@ func TestMetricsExposeRequestCounters(t *testing.T) {
 	m.Handler().ServeHTTP(w, httptest.NewRequest("GET", api.PathMetrics, nil))
 	body := w.Body.String()
 	for _, want := range []string{
-		`obs_srv_requests_total{caller="alice",code="200",op="search",space="-"} 1`,
-		`obs_srv_requests_total{caller="-",code="401",op="search",space="-"} 1`,
+		`obs_srv_requests_total{caller="alice",code="200",op="search",vault="-"} 1`,
+		`obs_srv_requests_total{caller="-",code="401",op="search",vault="-"} 1`,
 		`obs_srv_request_duration_seconds_bucket{op="search"`,
 	} {
 		if !strings.Contains(body, want) {

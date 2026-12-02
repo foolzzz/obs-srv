@@ -27,7 +27,7 @@ type config struct {
 	Bin           string
 	Queries       string
 	SyntaxQueries string // Obsidian search syntax queries, see searchsyntax.go
-	Zones         []string
+	Spaces        []string
 	Out           string
 
 	// Rename check (optional): both sides must be separate copies of the vault.
@@ -44,14 +44,14 @@ type config struct {
 
 func main() {
 	var cfg config
-	var zones, checks string
+	var spaces, checks string
 	flag.StringVar(&cfg.ObsURL, "obs-url", "", "obs-srv base URL, e.g. http://127.0.0.1:8080")
 	flag.StringVar(&cfg.TokenFile, "obs-token-file", "", "file holding the obs-srv bearer token")
 	flag.StringVar(&cfg.Vault, "obsidian-vault", "", "Obsidian vault name (as given to vault=)")
 	flag.StringVar(&cfg.Bin, "obsidian-bin", "obsidian", "Obsidian CLI binary")
 	flag.StringVar(&cfg.Queries, "queries", "", "file with one search query per line (optional)")
 	flag.StringVar(&cfg.SyntaxQueries, "obsidian-queries", "", "file with one Obsidian search syntax query per line, # starts a comment (optional); compares the note sets of Obsidian and obs-srv mode obsidian")
-	flag.StringVar(&zones, "zones", "codex-mem,mine", "comma-separated zones (top-level folders) to compare")
+	flag.StringVar(&spaces, "spaces", "codex-mem,mine", "comma-separated spaces (top-level folders) to compare")
 	flag.StringVar(&cfg.Out, "out", "", "output directory (default local/compare/<timestamp>)")
 	flag.IntVar(&cfg.RenameCheck, "rename-check", 0, "rename N notes with at least two backlinks on separate vault copies and compare the rewritten links (0 = off)")
 	flag.StringVar(&cfg.CopyVault, "obsidian-copy-vault", "", "copy checks: Obsidian vault name of the copy (must differ from --obsidian-vault)")
@@ -61,7 +61,7 @@ func main() {
 	flag.BoolVar(&cfg.KeepFixtures, "keep-fixtures", false, "copy checks: keep the compare-fixtures folder on both copies")
 	flag.IntVar(&cfg.WordcountSamp, "wordcount-sample", 120, "notes to compare word counts for, spread evenly over the sorted notes (0 = all)")
 	flag.Parse()
-	cfg.Zones = splitList(zones)
+	cfg.Spaces = splitList(spaces)
 	cfg.CopyChecks = splitList(checks)
 
 	if err := validate(cfg); err != nil {
@@ -102,8 +102,8 @@ func validate(cfg config) error {
 		return errors.New("--obs-token-file is required")
 	case cfg.Vault == "":
 		return errors.New("--obsidian-vault is required")
-	case len(cfg.Zones) == 0:
-		return errors.New("--zones must name at least one zone")
+	case len(cfg.Spaces) == 0:
+		return errors.New("--spaces must name at least one space")
 	case cfg.RenameCheck < 0:
 		return errors.New("--rename-check must not be negative")
 	case cfg.WordcountSamp < 0:
@@ -181,17 +181,17 @@ func run(ctx context.Context, cfg config, r Runner, srv SrvAPI, cp CopyAPI, stdo
 	if err != nil {
 		return err
 	}
-	c := newComparer(obs, exp, cfg.Zones)
+	c := newComparer(obs, exp, cfg.Spaces)
 	c.compareExtras(ctx, collectObsExtra(ctx, r, cfg.Bin, cfg.Vault), collectSrvExtra(ctx, srv), srv)
 	for _, q := range queries {
 		c.res.Search = append(c.res.Search, searchQuery(ctx, c, r, srv, cfg, q))
 	}
 	if len(syntaxQueries) > 0 {
-		zones := exp.Zones
-		if len(zones) == 0 {
-			zones = cfg.Zones
+		spaces := exp.Spaces
+		if len(spaces) == 0 {
+			spaces = cfg.Spaces
 		}
-		c.searchSyntaxMain(ctx, r, srv, cfg, zones, syntaxQueries)
+		c.searchSyntaxMain(ctx, r, srv, cfg, spaces, syntaxQueries)
 	}
 	if err := c.compareReadB2(ctx, cfg, r, srv); err != nil {
 		return err
@@ -224,7 +224,7 @@ func searchQuery(ctx context.Context, c *comparer, r Runner, srv SrvAPI, cfg con
 			obsPaths = append(obsPaths, p)
 		}
 	}
-	resp, err := srv.Search(ctx, api.SearchRequest{Query: q, Limit: recallMax, Zones: cfg.Zones})
+	resp, err := srv.Search(ctx, api.SearchRequest{Query: q, Limit: recallMax, Spaces: cfg.Spaces})
 	if err != nil {
 		return QueryResult{Query: q, Coverage: -1, Recall: -1, Error: err.Error()}
 	}

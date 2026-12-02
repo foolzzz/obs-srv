@@ -44,12 +44,12 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
-// SpaceIsEmpty reports whether a space directory is a space nobody has put
+// VaultIsEmpty reports whether a vault directory is a vault nobody has put
 // anything in: no entry besides the .git directory and the .gitignore the
 // server writes into a new repository, and a history of at most the server's
 // own initial commit (which holds no file but that .gitignore). A missing
 // directory is empty.
-func SpaceIsEmpty(ctx context.Context, dir string) (bool, error) {
+func VaultIsEmpty(ctx context.Context, dir string) (bool, error) {
 	ents, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
@@ -71,7 +71,7 @@ func SpaceIsEmpty(ctx context.Context, dir string) (bool, error) {
 		return true, nil
 	}
 	// Empty means: no commit at all, or only the server's own initial one. A
-	// space whose notes were deleted still has them in its history, so more
+	// vault whose notes were deleted still has them in its history, so more
 	// than one commit is content. Any git error counts as not empty: what
 	// cannot be inspected is not assumed to be empty.
 	g := gitx.New(dir)
@@ -315,7 +315,7 @@ func fileMode(m int64) os.FileMode { return os.FileMode(m)&0o755 | 0o600 }
 func dirMode(m int64) os.FileMode  { return os.FileMode(m)&0o755 | 0o700 }
 
 // sanitizeGit makes an imported top-level .git directory harmless. Git runs in
-// the space directory all the time, and a repository can name programs to run:
+// the vault directory all the time, and a repository can name programs to run:
 // config keys such as core.fsmonitor or filter.*.clean, hooks, and a .git that
 // is a file pointing at some other directory. So .git must be a directory, and
 // its config, hooks and alternates are dropped: the history and objects are
@@ -335,7 +335,7 @@ func sanitizeGit(dst string) error {
 		return err
 	}
 	if !st.IsDir() {
-		return badf(".git must be a directory (a gitdir file would point outside the space)")
+		return badf(".git must be a directory (a gitdir file would point outside the vault)")
 	}
 	format, err := repoFormat(filepath.Join(g, "config"))
 	if err != nil {
@@ -346,7 +346,7 @@ func sanitizeGit(dst string) error {
 			return err
 		}
 	}
-	// Stale locks would make every later write to the space fail.
+	// Stale locks would make every later write to the vault fail.
 	_ = filepath.WalkDir(g, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".lock") {
 			_ = os.Remove(p)
@@ -414,41 +414,41 @@ func minimalConfig(version, object, refs string) string {
 	return b.String()
 }
 
-// importSpace is POST /admin/v1/import?space=S[&force=1].
-func (h *handler) importSpace(ctx context.Context, r *http.Request, c call) (any, error) {
+// importVault is POST /admin/v1/import?vault=V[&force=1].
+func (h *handler) importVault(ctx context.Context, r *http.Request, c call) (any, error) {
 	q := r.URL.Query()
-	space := q.Get("space")
+	vault := q.Get("vault")
 	force := q.Get("force") == "1" || q.Get("force") == "true"
-	if !api.ValidSpaceName(space) {
-		return nil, badf("invalid space name %q", space)
+	if !api.ValidVaultName(vault) {
+		return nil, badf("invalid vault name %q", vault)
 	}
 	// One extraction at a time per server: each one writes a whole vault into
-	// staging next to the spaces.
+	// staging next to the vaults.
 	if !h.importMu.TryLock() {
 		return nil, api.Errorf(api.CodeConflict, "another import is running; try again when it has finished")
 	}
 	defer h.importMu.Unlock()
-	var sd SpaceData
+	var sd VaultData
 	var ok bool
-	if h.d.Space != nil {
-		sd, ok = h.d.Space(space)
+	if h.d.Vault != nil {
+		sd, ok = h.d.Vault(vault)
 	}
 	if !ok {
-		return nil, api.Errorf(api.CodeNotFound, "no space %q", space)
+		return nil, api.Errorf(api.CodeNotFound, "no vault %q", vault)
 	}
 	if h.d.Import == nil {
 		return nil, api.Errorf(api.CodeInternal, "import is not available")
 	}
-	if filepath.Clean(sd.Dir) == filepath.Clean(h.d.Config.VaultDir) {
-		return nil, badf("space %q is the vault directory itself (this config has no spaces: list), so it cannot be swapped; list the spaces in the config, whose directories are then <vault dir>/<name>, to import", space)
+	if filepath.Clean(sd.Dir) == filepath.Clean(h.d.Config.DataDir) {
+		return nil, badf("vault %q is the data directory itself (this config has no vaults: list), so it cannot be swapped; list the vaults in the config, whose directories are then <data dir>/<name>, to import", vault)
 	}
 	if !force {
-		empty, err := SpaceIsEmpty(ctx, sd.Dir)
+		empty, err := VaultIsEmpty(ctx, sd.Dir)
 		if err != nil {
-			return nil, api.Errorf(api.CodeInternal, "inspect space %s: %v", space, err)
+			return nil, api.Errorf(api.CodeInternal, "inspect vault %s: %v", vault, err)
 		}
 		if !empty {
-			return nil, api.Errorf(api.CodeConflict, "space %q is not empty; import with force to replace it (its current content is then kept next to it)", space)
+			return nil, api.Errorf(api.CodeConflict, "vault %q is not empty; import with force to replace it (its current content is then kept next to it)", vault)
 		}
 	}
 	lim := h.d.ImportLimits.withDefaults()
@@ -458,8 +458,8 @@ func (h *handler) importSpace(ctx context.Context, r *http.Request, c call) (any
 	if info := infoFrom(ctx); info != nil && info.w != nil {
 		body = &deadlineReader{r: body, rc: http.NewResponseController(info.w)}
 	}
-	// Extract next to the space so that the swap is a rename on one volume.
-	tmp, err := os.MkdirTemp(filepath.Dir(sd.Dir), "."+space+".import-")
+	// Extract next to the vault so that the swap is a rename on one volume.
+	tmp, err := os.MkdirTemp(filepath.Dir(sd.Dir), "."+vault+".import-")
 	if err != nil {
 		return nil, api.Errorf(api.CodeInternal, "create the staging directory: %v", err)
 	}
@@ -468,16 +468,16 @@ func (h *handler) importSpace(ctx context.Context, r *http.Request, c call) (any
 	if err != nil {
 		return nil, err
 	}
-	replaced, err := h.d.Import(context.WithoutCancel(ctx), space, tmp, force)
+	replaced, err := h.d.Import(context.WithoutCancel(ctx), vault, tmp, force)
 	if err != nil {
 		var ae *api.Error
 		if errors.As(err, &ae) {
 			return nil, ae
 		}
-		return nil, api.Errorf(api.CodeInternal, "import into space %s failed, the space is unchanged: %v", space, err)
+		return nil, api.Errorf(api.CodeInternal, "import into vault %s failed, the vault is unchanged: %v", vault, err)
 	}
-	h.log.Info("admin import", "space", space, "files", stats.Files, "bytes", stats.Bytes, "force", force, "replaced", replaced, "admin", c.admin, "remote", c.source)
-	return api.AdminImportResponse{Space: space, Files: stats.Files, Bytes: stats.Bytes, Replaced: replaced}, nil
+	h.log.Info("admin import", "vault", vault, "files", stats.Files, "bytes", stats.Bytes, "force", force, "replaced", replaced, "admin", c.admin, "remote", c.source)
+	return api.AdminImportResponse{Vault: vault, Files: stats.Files, Bytes: stats.Bytes, Replaced: replaced}, nil
 }
 
 // uploadStall is how long a read of the upload may take before the upload is

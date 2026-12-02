@@ -1,6 +1,6 @@
 ---
 kind: index
-summary: Entry page of the fictional knowledge zone.
+summary: Entry page of the fictional knowledge space.
 ---
 # Index
 

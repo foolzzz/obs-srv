@@ -16,7 +16,7 @@ import (
 	"github.com/foolzzz/obs-srv/internal/index"
 	"github.com/foolzzz/obs-srv/internal/metrics"
 	"github.com/foolzzz/obs-srv/internal/ofm"
-	"github.com/foolzzz/obs-srv/internal/zone"
+	"github.com/foolzzz/obs-srv/internal/space"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -70,16 +70,16 @@ func (f fakeGit) Log(context.Context, time.Time, string) ([]gitx.LogEntry, error
 	return nil, nil
 }
 
-func testZones(t *testing.T) *zone.Set {
+func testSpaces(t *testing.T) *space.Set {
 	t.Helper()
-	zs := zone.Default()
+	zs := space.Default()
 	for i := range zs {
 		if zs[i].Name == "generated" {
 			zs[i].Registered = []string{"generated/report/"}
 		}
 	}
-	zs = append(zs, zone.Zone{Name: "archive", Prefix: "archive/", Git: true, Write: zone.WriteDeny, SearchDefault: true})
-	set, err := zone.NewSet(zs)
+	zs = append(zs, space.Space{Name: "archive", Prefix: "archive/", Git: true, Write: space.WriteDeny, SearchDefault: true})
+	set, err := space.NewSet(zs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func newFixture(t *testing.T, mutate func(*Deps)) *fixture {
 		m:     metrics.New(),
 	}
 	d := Deps{
-		Index: f.ix, Store: f.store, Zones: testZones(t), Metrics: f.m,
+		Index: f.ix, Store: f.store, Spaces: testSpaces(t), Metrics: f.m,
 		Version: "v-test", Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	}
 	if mutate != nil {
@@ -393,33 +393,33 @@ func TestLinkInner(t *testing.T) {
 	}
 }
 
-func TestLintInputFollowsZoneRules(t *testing.T) {
-	in := lintInput(testZones(t).All())
+func TestLintInputFollowsSpaceRules(t *testing.T) {
+	in := lintInput(testSpaces(t).All())
 	if got := in.RequiredFields["codex-mem"]; !reflect.DeepEqual(got, []string{"kind", "summary"}) {
 		t.Errorf("required fields = %v", in.RequiredFields)
 	}
 	if in.StaleDays["inbox"] != 30 || len(in.StaleDays) != 1 {
 		t.Errorf("stale days = %v", in.StaleDays)
 	}
-	if in.GeneratedZone != "generated" || !reflect.DeepEqual(in.Registered, []string{"generated/report/"}) {
-		t.Errorf("generated zone = %q %v", in.GeneratedZone, in.Registered)
+	if in.GeneratedSpace != "generated" || !reflect.DeepEqual(in.Registered, []string{"generated/report/"}) {
+		t.Errorf("generated space = %q %v", in.GeneratedSpace, in.Registered)
 	}
 }
 
-func TestZoneFilterDefaultsAndExplicitSelection(t *testing.T) {
+func TestSpaceFilterDefaultsAndExplicitSelection(t *testing.T) {
 	f := newFixture(t, nil)
-	if got, err := f.svc.zoneFilter(nil, true); got != nil || err != nil {
+	if got, err := f.svc.spaceFilter(nil, true); got != nil || err != nil {
 		t.Errorf("empty with allIfEmpty = %v, %v; want nil set", got, err)
 	}
-	got, err := f.svc.zoneFilter(nil, false)
+	got, err := f.svc.spaceFilter(nil, false)
 	if err != nil || got["inbox"] || got["generated"] || !got["codex-mem"] || !got["mine"] {
-		t.Errorf("default search zones = %v, %v (untrusted zones must be opt-in)", got, err)
+		t.Errorf("default search spaces = %v, %v (untrusted spaces must be opt-in)", got, err)
 	}
-	got, err = f.svc.zoneFilter([]string{"inbox"}, false)
+	got, err = f.svc.spaceFilter([]string{"inbox"}, false)
 	if err != nil || !got["inbox"] || len(got) != 1 {
-		t.Errorf("explicit zones = %v, %v", got, err)
+		t.Errorf("explicit spaces = %v, %v", got, err)
 	}
-	_, err = f.svc.zoneFilter([]string{"nope"}, false)
+	_, err = f.svc.spaceFilter([]string{"nope"}, false)
 	wantCode(t, err, api.CodeBadRequest)
 }
 
@@ -428,15 +428,15 @@ func TestSearchAndGrepRejectBadInputBeforeTouchingTheIndex(t *testing.T) {
 	ctx := asCaller("alice")
 	_, err := f.svc.Search(ctx, api.SearchRequest{Query: " "})
 	wantCode(t, err, api.CodeBadRequest)
-	_, err = f.svc.Search(ctx, api.SearchRequest{Query: "x", Zones: []string{"nope"}})
+	_, err = f.svc.Search(ctx, api.SearchRequest{Query: "x", Spaces: []string{"nope"}})
 	wantCode(t, err, api.CodeBadRequest)
 	_, err = f.svc.Grep(ctx, api.GrepRequest{Pattern: "("})
 	wantCode(t, err, api.CodeBadRequest)
-	_, err = f.svc.Ls(ctx, api.LsRequest{Zones: []string{"nope"}})
+	_, err = f.svc.Ls(ctx, api.LsRequest{Spaces: []string{"nope"}})
 	wantCode(t, err, api.CodeBadRequest)
-	_, err = f.svc.Tags(ctx, api.TagsRequest{Zones: []string{"nope"}})
+	_, err = f.svc.Tags(ctx, api.TagsRequest{Spaces: []string{"nope"}})
 	wantCode(t, err, api.CodeBadRequest)
-	_, err = f.svc.Lint(ctx, api.LintRequest{Zones: []string{"nope"}})
+	_, err = f.svc.Lint(ctx, api.LintRequest{Spaces: []string{"nope"}})
 	wantCode(t, err, api.CodeBadRequest)
 	_, err = f.svc.Resolve(ctx, api.ResolveRequest{Link: " "})
 	wantCode(t, err, api.CodeBadRequest)
@@ -466,7 +466,7 @@ func TestReadRejectsBadRequestShapes(t *testing.T) {
 	}
 }
 
-func TestApplyEnforcesZonePolicyBeforeTheStore(t *testing.T) {
+func TestApplyEnforcesSpacePolicyBeforeTheStore(t *testing.T) {
 	flag := map[string]bool{"allow_mine": true}
 	tests := []struct {
 		name  string
@@ -474,19 +474,19 @@ func TestApplyEnforcesZonePolicyBeforeTheStore(t *testing.T) {
 		flags map[string]bool
 		code  api.ErrorCode // "" = accepted
 	}{
-		{"authoritative zone", []api.Op{{Op: api.OpAppend, Path: "codex-mem/a.md", Text: "x"}}, nil, ""},
-		{"root zone", []api.Op{{Op: api.OpAppend, Path: "scratch.md", Text: "x"}}, nil, ""},
-		{"personal zone without flag", []api.Op{{Op: api.OpAppend, Path: "mine/a.md", Text: "x"}}, nil, api.CodeForbidden},
-		{"personal zone with false flag", []api.Op{{Op: api.OpAppend, Path: "mine/a.md", Text: "x"}}, map[string]bool{"allow_mine": false}, api.CodeForbidden},
-		{"personal zone with flag", []api.Op{{Op: api.OpAppend, Path: "mine/a.md", Text: "x"}}, flag, ""},
-		{"personal zone, case-insensitive prefix", []api.Op{{Op: api.OpAppend, Path: "Mine/a.md", Text: "x"}}, nil, api.CodeForbidden},
-		{"deny zone", []api.Op{{Op: api.OpWrite, Path: "archive/a.md", Content: "x"}}, flag, api.CodeForbidden},
-		{"deny zone remove", []api.Op{{Op: api.OpRemove, Path: "archive/a.md"}}, flag, api.CodeForbidden},
+		{"authoritative space", []api.Op{{Op: api.OpAppend, Path: "codex-mem/a.md", Text: "x"}}, nil, ""},
+		{"root space", []api.Op{{Op: api.OpAppend, Path: "scratch.md", Text: "x"}}, nil, ""},
+		{"personal space without flag", []api.Op{{Op: api.OpAppend, Path: "mine/a.md", Text: "x"}}, nil, api.CodeForbidden},
+		{"personal space with false flag", []api.Op{{Op: api.OpAppend, Path: "mine/a.md", Text: "x"}}, map[string]bool{"allow_mine": false}, api.CodeForbidden},
+		{"personal space with flag", []api.Op{{Op: api.OpAppend, Path: "mine/a.md", Text: "x"}}, flag, ""},
+		{"personal space, case-insensitive prefix", []api.Op{{Op: api.OpAppend, Path: "Mine/a.md", Text: "x"}}, nil, api.CodeForbidden},
+		{"deny space", []api.Op{{Op: api.OpWrite, Path: "archive/a.md", Content: "x"}}, flag, api.CodeForbidden},
+		{"deny space remove", []api.Op{{Op: api.OpRemove, Path: "archive/a.md"}}, flag, api.CodeForbidden},
 		{"registered generated dir", []api.Op{{Op: api.OpWrite, Path: "generated/report/r.md", Content: "x"}}, nil, ""},
 		{"unregistered generated dir", []api.Op{{Op: api.OpWrite, Path: "generated/other/r.md", Content: "x"}}, nil, api.CodeForbidden},
-		{"move into protected zone", []api.Op{{Op: api.OpMove, Path: "codex-mem/a.md", To: "mine/a.md"}}, nil, api.CodeForbidden},
-		{"move out of protected zone", []api.Op{{Op: api.OpMove, Path: "mine/a.md", To: "codex-mem/a.md"}}, nil, api.CodeForbidden},
-		{"move within allowed zone", []api.Op{{Op: api.OpMove, Path: "codex-mem/a.md", To: "codex-mem/b.md"}}, nil, ""},
+		{"move into protected space", []api.Op{{Op: api.OpMove, Path: "codex-mem/a.md", To: "mine/a.md"}}, nil, api.CodeForbidden},
+		{"move out of protected space", []api.Op{{Op: api.OpMove, Path: "mine/a.md", To: "codex-mem/a.md"}}, nil, api.CodeForbidden},
+		{"move within allowed space", []api.Op{{Op: api.OpMove, Path: "codex-mem/a.md", To: "codex-mem/b.md"}}, nil, ""},
 		{"move without destination", []api.Op{{Op: api.OpMove, Path: "codex-mem/a.md"}}, nil, api.CodeBadRequest},
 		{"one bad op rejects the whole batch", []api.Op{
 			{Op: api.OpAppend, Path: "codex-mem/a.md", Text: "x"},
@@ -498,12 +498,12 @@ func TestApplyEnforcesZonePolicyBeforeTheStore(t *testing.T) {
 		{"git directory", []api.Op{{Op: api.OpWrite, Path: "codex-mem/.git/config", Content: "x"}}, nil, api.CodeForbidden},
 		{"move destination traversal", []api.Op{{Op: api.OpMove, Path: "codex-mem/a.md", To: "../a.md"}}, nil, api.CodeBadRequest},
 		{"empty path", []api.Op{{Op: api.OpWrite, Content: "x"}}, nil, api.CodeBadRequest},
-		{"property set in authoritative zone", []api.Op{{Op: api.OpPropSet, Path: "codex-mem/a.md", Name: "k", Value: "v"}}, nil, ""},
-		{"property set in personal zone without flag", []api.Op{{Op: api.OpPropSet, Path: "mine/a.md", Name: "k", Value: "v"}}, nil, api.CodeForbidden},
-		{"property set in personal zone with flag", []api.Op{{Op: api.OpPropSet, Path: "mine/a.md", Name: "k", Value: "v"}}, flag, ""},
-		{"property remove in deny zone", []api.Op{{Op: api.OpPropRemove, Path: "archive/a.md", Name: "k"}}, flag, api.CodeForbidden},
-		{"task in authoritative zone", []api.Op{{Op: api.OpTask, Path: "codex-mem/a.md", Line: 1, Status: "x"}}, nil, ""},
-		{"task in personal zone without flag", []api.Op{{Op: api.OpTask, Path: "mine/a.md", Line: 1, Status: "x"}}, nil, api.CodeForbidden},
+		{"property set in authoritative space", []api.Op{{Op: api.OpPropSet, Path: "codex-mem/a.md", Name: "k", Value: "v"}}, nil, ""},
+		{"property set in personal space without flag", []api.Op{{Op: api.OpPropSet, Path: "mine/a.md", Name: "k", Value: "v"}}, nil, api.CodeForbidden},
+		{"property set in personal space with flag", []api.Op{{Op: api.OpPropSet, Path: "mine/a.md", Name: "k", Value: "v"}}, flag, ""},
+		{"property remove in deny space", []api.Op{{Op: api.OpPropRemove, Path: "archive/a.md", Name: "k"}}, flag, api.CodeForbidden},
+		{"task in authoritative space", []api.Op{{Op: api.OpTask, Path: "codex-mem/a.md", Line: 1, Status: "x"}}, nil, ""},
+		{"task in personal space without flag", []api.Op{{Op: api.OpTask, Path: "mine/a.md", Line: 1, Status: "x"}}, nil, api.CodeForbidden},
 		{"unknown op", []api.Op{{Op: "chmod", Path: "codex-mem/a.md"}}, nil, api.CodeBadRequest},
 		{"no ops", nil, nil, api.CodeBadRequest},
 	}
@@ -639,8 +639,8 @@ func TestApplyRecordsDenialAndWriteMetrics(t *testing.T) {
 	f.m.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	body := w.Body.String()
 	for _, want := range []string{
-		`obs_srv_denied_total{caller="alice",op="append",reason="zone_policy",zone="mine"} 1`,
-		`obs_srv_denied_total{caller="alice",op="append",reason="path",zone=""} 1`,
+		`obs_srv_denied_total{caller="alice",op="append",reason="space_policy",space="mine"} 1`,
+		`obs_srv_denied_total{caller="alice",op="append",reason="path",space=""} 1`,
 		`obs_srv_write_total{caller="alice",op="append",result="ok"} 1`,
 		`obs_srv_write_total{caller="alice",op="append",result="conflict"} 1`,
 	} {
