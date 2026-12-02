@@ -25,7 +25,7 @@ git clone https://github.com/foolzzz/obs-srv.git && cd obs-srv
 
 A caller is one client of the service: each agent CLI or service gets its own caller and token, and the caller name becomes the git commit author of that client's writes. The config file stores only the token's SHA-256; the client keeps the token itself.
 
-`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. Then generate a token and write the config with its hash:
+`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. To use the published image instead, skip `make docker` and run `docker pull ghcr.io/foolzzz/obs-srv:vX.Y.Z` (a release tag, see the [Releases page](https://github.com/foolzzz/obs-srv/releases)), then `export OBS_IMAGE=ghcr.io/foolzzz/obs-srv:vX.Y.Z` in every shell that runs the commands below, and start the service with `docker compose -f deploy/compose/docker-compose.yaml up -d --no-build` instead of `make compose-up` (which passes `--build` and would rebuild the image from source). Then generate a token and write the config with its hash:
 
 ```bash
 make docker
@@ -72,7 +72,7 @@ Stop the service with `make compose-down`; the volume stays. Export, backup and 
 
 ### 3. Install obs-cli
 
-**Download a release.** Pick the archive for your OS and CPU on the [Releases page](https://github.com/foolzzz/obs-srv/releases): `obs-srv_<version>_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arch` `amd64` or `arm64`. Each archive holds `obs-srv`, `obs-cli`, this README and `skills/`. Example for macOS on Apple silicon (replace `TAG` with a release tag such as `v0.1.0`, and the platform to match your machine):
+**Download a release.** Pick the archive for your OS and CPU on the [Releases page](https://github.com/foolzzz/obs-srv/releases): `obs-srv_<version>_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arch` `amd64` or `arm64`. Each archive holds `obs-srv`, `obs-cli`, this README, `LICENSE` and `skills/`. Example for macOS on Apple silicon (replace `TAG` with a release tag such as `v0.1.0`, and the platform to match your machine):
 
 ```bash
 TAG=vX.Y.Z; VER=${TAG#v}; PLATFORM=darwin_arm64
@@ -278,7 +278,7 @@ kubectl apply -k deploy/k8s/base
 
 The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file and mounted at `/etc/obs-srv`. Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
 
-The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or push it to a registry and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
+The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or use the published image `ghcr.io/foolzzz/obs-srv:<version>` or push your own to a registry, and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
 
 The claim uses the cluster's default StorageClass. With no default, apply `deploy/k8s/overlays/storage-class` after naming a class in it ([details](docs/deploy.md#storage-class)).
 
@@ -344,3 +344,7 @@ From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticche
 - [Development guide](docs/dev.md): layout, contracts, tests, and the PR checklist.
 - [Design document](docs/2026-11-30-obs-srv-erd.md): full design.
 - [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian): where obs-srv deliberately behaves differently.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

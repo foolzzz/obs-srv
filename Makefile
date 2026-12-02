@@ -19,7 +19,7 @@ build:
 
 # dist builds release archives for linux and darwin (amd64, arm64) into dist/.
 # Usage: make dist VERSION=vX.Y.Z. Each archive holds one directory with
-# obs-srv, obs-cli, README.md and skills/. dist/SHA256SUMS lists their hashes.
+# obs-srv, obs-cli, README.md, LICENSE and skills/. dist/SHA256SUMS lists their hashes.
 DIST_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 dist:
@@ -35,7 +35,7 @@ dist:
 		for c in obs-srv obs-cli; do \
 			CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "dist/$$name/$$c" "./cmd/$$c"; \
 		done; \
-		cp README.md "dist/$$name/"; \
+		cp README.md LICENSE "dist/$$name/"; \
 		cp -R skills "dist/$$name/skills"; \
 		tar -C dist -czf "dist/$$name.tar.gz" "$$name"; \
 		rm -rf "dist/$$name"; \
