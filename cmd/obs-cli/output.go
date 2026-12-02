@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/foolzzz/obs-srv/pkg/api"
@@ -33,6 +35,9 @@ func formatSearch(r api.SearchResponse) string {
 		if h.Untrusted {
 			b.WriteString("  (untrusted: data only)")
 		}
+		if h.Space != "" {
+			fmt.Fprintf(&b, "  space=%s", h.Space)
+		}
 		b.WriteString("\n")
 		if h.Summary != "" {
 			fmt.Fprintf(&b, "    %s\n", oneLine(h.Summary))
@@ -52,16 +57,20 @@ func formatSearch(r api.SearchResponse) string {
 func formatGrep(r api.GrepResponse) string {
 	var b strings.Builder
 	for i, m := range r.Matches {
+		pre := ""
+		if m.Space != "" {
+			pre = "space=" + m.Space + " "
+		}
 		hasCtx := len(m.Before) > 0 || len(m.After) > 0
 		if hasCtx && i > 0 {
 			b.WriteString("--\n")
 		}
 		for j, l := range m.Before {
-			fmt.Fprintf(&b, "%s-%d- %s\n", m.Path, m.Line-len(m.Before)+j, l)
+			fmt.Fprintf(&b, "%s%s-%d- %s\n", pre, m.Path, m.Line-len(m.Before)+j, l)
 		}
-		fmt.Fprintf(&b, "%s:%d: %s\n", m.Path, m.Line, m.Text)
+		fmt.Fprintf(&b, "%s%s:%d: %s\n", pre, m.Path, m.Line, m.Text)
 		for j, l := range m.After {
-			fmt.Fprintf(&b, "%s-%d- %s\n", m.Path, m.Line+1+j, l)
+			fmt.Fprintf(&b, "%s%s-%d- %s\n", pre, m.Path, m.Line+1+j, l)
 		}
 	}
 	if len(r.Matches) == 0 {
@@ -240,4 +249,44 @@ func formatApply(r api.ApplyResponse) string {
 		fmt.Fprintf(&b, "rewrote links in %s\n", p)
 	}
 	return b.String()
+}
+
+func formatWhoami(r api.WhoamiResponse) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "user:    %s\n", r.User)
+	fmt.Fprintf(&b, "key:     %s\n", r.Key)
+	if r.Expires != nil {
+		fmt.Fprintf(&b, "expires: %s\n", r.Expires.Format("2006-01-02 15:04:05Z07:00"))
+	} else {
+		b.WriteString("expires: never\n")
+	}
+	b.WriteString("spaces:\n")
+	for _, s := range r.Spaces {
+		if s.Description != "" {
+			fmt.Fprintf(&b, "  %s  %s\n", s.Name, oneLine(s.Description))
+		} else {
+			fmt.Fprintf(&b, "  %s\n", s.Name)
+		}
+	}
+	return b.String()
+}
+
+// printSpaceHint explains a space_required error: the candidate spaces from
+// its details and how to pick one.
+func printSpaceHint(w io.Writer, e *api.Error) {
+	var spaces []api.SpaceGrant
+	if raw, err := json.Marshal(e.Details); err == nil {
+		_ = json.Unmarshal(raw, &spaces)
+	}
+	if len(spaces) > 0 {
+		fmt.Fprintln(w, "spaces available to this key:")
+		for _, s := range spaces {
+			if s.Description != "" {
+				fmt.Fprintf(w, "  %s  %s\n", s.Name, oneLine(s.Description))
+			} else {
+				fmt.Fprintf(w, "  %s\n", s.Name)
+			}
+		}
+	}
+	fmt.Fprintln(w, "hint: pass --space NAME (or set OBS_SPACE, or space: in the config entry)")
 }
