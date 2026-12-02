@@ -227,6 +227,7 @@ obs-cli admin passwd                                 # 旧密码一次、新密�
 obs-cli admin whoami                                 # 显示用的是 key 还是账号，以及过期时间
 obs-cli admin backup  --space S [-o FILE]           # git bundle
 obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的区
+obs-cli admin import  --space S [--force] DIR       # 上传一个 vault 目录，换进这个 space
 ```
 
 `login` 默认交互：问地址、账号名（默认 `admin`）和密码（`golang.org/x/term`，不回显），调 `login`，如果返回 `must_change_password` 就提示输入两次新密码并调 `passwd`，再用新密码登录一次；成功后把 session token 存到 `~/.config/obs-cli/admin.key`（权限 0600，原子写，和以前存 admin key 的位置相同），把 `admin: {url, api_key_file}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`），默认地址 `http://127.0.0.1:6066`；任何一步失败都什么都不写。`--password-stdin` 给脚本用（账号名用 `--name`，默认 `admin`；账号要强制改密时无法在没有终端时回答，报错退出码 2，什么都不存）；`--api-key-stdin` 保留原来的 admin key 路径。session 过期或失效时：终端里问是否重新登录并接着执行原命令，非终端报错加提示（退出码 2）。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没登录时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
@@ -236,6 +237,10 @@ obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的
 admin key 仍可用于自动化，第一个 admin key 在放配置文件的机器上用 `obs-srv admin-key gen --name N [--config PATH]` 创建（`--config` 默认取 `OBS_CONFIG`）：在容器里 `docker compose exec obs-srv obs-srv admin-key gen --name me`（Linux 上配置目录属于 uid 10001，只能这样），或 macOS Docker Desktop 上直接在宿主机对挂载的配置目录运行。
 
 备份走管理接口：`GET /admin/v1/backup?space=S` 流式返回该 space 全部 ref 的 git bundle，`GET /admin/v1/archive?space=S` 返回该 space 目录的 tar.gz（含 `.git` 和不进 git 的区）。一致性：服务先持有该 space 的写锁，把快照写到临时文件，释放锁，再把文件发给客户端，所以慢客户端不会阻塞写入，发出去的内容就是快照那一刻的状态。space 不存在返回 404。每次调用记日志和指标（`op` 为 backup、archive），不进配置的 git 历史。
+
+导入走 `POST /admin/v1/import?space=S[&force=1]`，请求体是 vault 目录的 tar.gz（含隐藏目录和 `.git`）；`obs-cli admin import` 边打包边上传。服务端的处理：space 必须已在配置里；没有 `force` 时，space 必须是空的（只有 `.git` 和新仓库自带的 `.gitignore`），否则 409；解压到 space 目录旁边同一个卷上的临时目录，检查很严：只允许普通文件和目录，不允许绝对路径和 `..`，不允许任何链接（符号链接、硬链接），不允许重复路径，总字节数和条目数有上限（`OBS_IMPORT_MAX_BYTES` 默认 2 GiB、`OBS_IMPORT_MAX_FILES` 默认 20 万）。上传里的 `.git` 要是目录，保留历史和对象，但丢弃它的 config、hooks、`objects/info/alternates` 等（这些能指定要执行的程序），改写成最小的 config。然后只让这个 space 停止服务（其他 space 继续服务）：停后台循环、拿写锁、把旧目录改名、把解压好的目录换进来，没有 `.git` 就 `git init` 并提交，重建索引，恢复服务。任何一步失败都把旧目录换回来，旧 space 照常服务。带 `force` 且旧目录有内容时，旧目录留在原处旁边，名为 `.<space>.replaced-<时间>`，响应里写明路径，不自动清理。没有 `spaces` 段的配置里唯一的 space 就是 vault 目录本身，不能被换掉，导入会拒绝并说明原因。导入记日志和指标（`op` 为 import），不进配置的 git 历史。
+
+`space list` 对每个 space 还给出状态：是否就绪、笔记数、磁盘占用、最新提交及其时间。
 
 `key add` 返回 key 明文，只返回这一次。key 的格式是 `obs_` 加 32 字节随机数的 base64url 编码。服务端只存 SHA-256；key 是高熵随机数，不需要慢哈希。
 
@@ -250,7 +255,7 @@ admin key 仍可用于自动化，第一个 admin key 在放配置文件的机�
 | 审计 | 每次成功的管理操作是配置目录这个 git 仓库里的一个提交：作者是 admin key 的名字，信息是 `<操作> <对象>` 加来源地址，`obs-cli admin audit` 列出（时间、admin、操作、对象、来源）。本机命令 `obs-srv admin-key gen/revoke`、`obs-srv admin-password reset` 和启动时创建默认账号同样提交，作者是 `local`；改密（`admin.passwd`）的作者是账号名。失败的尝试（认证失败、校验失败）只进服务日志和指标。key 明文、哈希、token 不进提交信息和日志 |
 | 配置有历史 | 配置目录是一个独立的 git 仓库（第一次管理写入时初始化，只按路径暂存配置文件），可以查看和回滚。仓库里已有的手工改动在下一次写入前先记一条 `snapshot`，作者是 `local` |
 | 不能删数据 | 管理接口只能停用 space。删除数据要在本机手工操作 |
-| 限流 | 先验证凭证：合法的 admin key 或 session 即使来自被封禁的地址也一律放行；只有失败的尝试（错误的 bearer、错误的登录）计数，也只有它们在封禁期间得到 429。1 分钟内 3 次失败封禁 5 分钟。封禁期间登录请求不验证密码直接 429（密码可以被猜，封禁必须挡住猜测）。没带任何凭证的请求不计数 |
+| 限流 | 先验证凭证：合法的 admin key 或 session 即使来自被封禁的地址也一律放行；只有失败的尝试（错误的 bearer、错误的登录）计数，也只有它们在封禁期间得到 429。1 分钟内 3 次失败封禁 5 分钟。完全没带凭证的请求是普通的 401，不计数、不返回 429。封禁期间登录请求不验证密码直接 429（密码可以被猜，封禁必须挡住猜测）。没带任何凭证的请求不计数 |
 | 不检查 Host 和 Origin | 管理口不再检查 `Host` 和 `Origin`：保护它的是网络位置和凭证 |
 | 初始账号 | `admin` 只在全新配置（没有任何管理凭证，也没有 `admins`、`admin_accounts` 键）上创建，随机初始密码只写进 `initial-admin-password`（0600，不进历史和日志），第一次登录强制改密，改密后文件删除 |
 | 防猜测 | 密码尝试（登录、`passwd` 的旧密码）在检查之前先计数，成功后退还；bcrypt 同时最多跑 2 个，等待时跟随请求的 context；`127.0.0.0/8` 和 `::1` 共用一个桶；限流表满时新地址的登录按封禁处理；超过 72 字节的密码一律算错 |

@@ -28,7 +28,7 @@ func lowCost(t *testing.T) {
 func startNoAdmin(t *testing.T) *adminEnv {
 	t.Helper()
 	lowCost(t)
-	return startAdminYAML(t, "127.0.0.1:0", false, baseYAML())
+	return startAdminConfig(t, "127.0.0.1:0", false, baseYAML())
 }
 
 func (e *adminEnv) anon() *api.AdminClient { return &api.AdminClient{BaseURL: e.adminBase} }
@@ -145,7 +145,7 @@ func TestDefaultAdminAccountIsNotRecreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	yaml := baseYAML() + "\nadmin_accounts:\n  - {name: admin, password_bcrypt: " + hash + ", must_change_password: false}\n"
-	e := startAdminYAML(t, "127.0.0.1:0", false, yaml)
+	e := startAdminConfig(t, "127.0.0.1:0", false, yaml)
 	if _, err := os.Stat(filepath.Join(e.cfgDir, ".git")); err == nil {
 		t.Error("the startup wrote to the config history although an account exists")
 	}
@@ -200,7 +200,7 @@ func TestAdminLoginUnknownNameCostsABcryptCheck(t *testing.T) {
 	if testing.Short() {
 		t.Skip("uses the production bcrypt cost")
 	}
-	e := startAdminYAML(t, "127.0.0.1:0", false, baseYAML()) // default cost
+	e := startAdminConfig(t, "127.0.0.1:0", false, baseYAML()) // default cost
 	time1 := func(name string) time.Duration {
 		start := time.Now()
 		_, err := e.anon().Login(context.Background(), api.AdminLoginRequest{Name: name, Password: "wrong password here"})
@@ -424,7 +424,7 @@ func TestAdminLocalResetEndsSessionsAndSetsThePassword(t *testing.T) {
 // reloadNowFile makes the running server re-read its config file.
 func reloadNowFile(t *testing.T, e *adminEnv) error {
 	t.Helper()
-	return e.control.Reload()
+	return e.ctl.Reload()
 }
 
 func TestAdminSessionTokenWorksOnlyOnTheAdminListener(t *testing.T) {

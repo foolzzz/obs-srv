@@ -50,6 +50,12 @@ type Deps struct {
 	// Space returns what a backup needs of the running space name; nil or
 	// ok=false means no such space.
 	Space func(name string) (SpaceData, bool)
+	// Import swaps an extracted directory in as the content of a space (see
+	// app.host.importSpace); it returns the directory that kept the previous
+	// content, if any. nil disables import.
+	Import func(ctx context.Context, space, dir string, force bool) (replaced string, err error)
+	// ImportLimits caps one import; zero values mean the defaults.
+	ImportLimits Limits
 	// History records one commit per change; nil = NewHistory(Config.ConfigFile).
 	History *History
 	Metrics *metrics.Metrics
@@ -99,6 +105,7 @@ func New(d Deps) http.Handler {
 // reqInfo is filled in by the handlers for the access log and metrics.
 type reqInfo struct {
 	op, admin, result string
+	w                 http.ResponseWriter // for handlers that tune the connection (uploads)
 }
 
 type infoKey struct{}
@@ -120,6 +127,8 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
@@ -129,8 +138,8 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := h.now()
-	info := &reqInfo{op: "unknown", admin: "-", result: "ok"}
 	sw := &statusWriter{ResponseWriter: w}
+	info := &reqInfo{op: "unknown", admin: "-", result: "ok", w: sw}
 	r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
 	w.Header().Set("Cache-Control", "no-store")
 	h.mux.ServeHTTP(sw, r)
@@ -152,7 +161,7 @@ func clientIP(r *http.Request) string {
 }
 
 func (h *handler) routes() {
-	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces() })
+	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces(ctx) })
 	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users() })
 	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys() })
 	h.mux.Handle("POST "+api.PathAdminLogin, http.HandlerFunc(h.login))
@@ -172,6 +181,9 @@ func (h *handler) routes() {
 	})
 	h.route(http.MethodGet, api.PathAdminAudit, "audit", func(ctx context.Context, r *http.Request, _ call) (any, error) {
 		return h.audit(ctx, r)
+	})
+	h.route(http.MethodPost, api.PathAdminImport, "import", func(ctx context.Context, r *http.Request, c call) (any, error) {
+		return h.importSpace(ctx, r, c)
 	})
 	post(h, api.PathAdminSpaceAdd, "space.add", h.spaceAdd)
 	post(h, api.PathAdminSpaceUpdate, "space.update", h.spaceUpdate)
@@ -262,13 +274,15 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 			// carries none at all (any local process, or a web page reaching
 			// the loopback port through a port-forward) must not be able to
 			// lock the real admin out.
-			if wait, blocked := h.limiter.blocked(ip); blocked {
-				h.rateLimited(w, info, wait)
-				return
-			}
-			if hasToken && h.limiter.fail(ip) {
-				h.rateLimited(w, info, blockFor)
-				return
+			if hasToken {
+				wait, blocked := h.limiter.blocked(ip)
+				if !blocked && h.limiter.fail(ip) {
+					wait, blocked = blockFor, true
+				}
+				if blocked {
+					h.rateLimited(w, info, wait)
+					return
+				}
 			}
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			h.writeErr(w, api.Errorf(api.CodeUnauthorized, "missing or invalid bearer token"), 0)

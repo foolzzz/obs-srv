@@ -1,9 +1,19 @@
 # Example obs-srv configuration.
-# Copy to deploy/compose/config.yaml and replace the token_sha256 value.
-# Generate a token with `obs-srv gen-token` (or `docker run --rm obs-srv:local gen-token`).
+# Copy to deploy/compose/config/config.yaml and replace the token_sha256 value.
+# Generate a token with `obs-srv gen-token` (the release binary, or
+# `docker run --rm ghcr.io/foolzzz/obs-srv:<version> gen-token`).
 # The command prints the bearer token and its SHA-256. Store only the hash here;
 # the client (obs-cli, an MCP client) sends the token itself.
 # The hash below is a placeholder. It is not the hash of any real token.
+
+# Spaces: independent vaults, each a directory <vault dir>/<name> (override
+# with dir:) with its own git repository and index. List them explicitly: an
+# import (`obs-cli admin import`) needs a space directory under the vault
+# directory. Without this list the server would serve the vault directory itself
+# as one space named default. More spaces are added with `obs-cli admin space add`.
+spaces:
+  - name: default
+    description: General knowledge and memory
 
 # One caller per client: give each agent CLI or service its own token, so a
 # leaked token can be removed on its own. The caller name is recorded as the
@@ -15,14 +25,14 @@ callers:
   - name: agent
     token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 
-# Host header allow-list. Each entry is a host or host:port.
-allowed_hosts:
-  - localhost
-  - 127.0.0.1
-
-# Origin header allow-list. A browser request whose Origin is not listed is
-# rejected. An empty list rejects every request that sends an Origin.
-allowed_origins: []
+# Optional hardening, off by default: any Host and any Origin is accepted,
+# because every data endpoint needs an API key. Set allowed_hosts (host or
+# host:port) and allowed_origins to reject other names, for example to stop
+# DNS rebinding against a server that listens on a laptop.
+# allowed_hosts:
+#   - notes.example.com
+# allowed_origins:
+#   - https://notes.example.com
 
 # Optional zone rules. Omit the key to use the built-in zones.
 # Each zone: name, prefix, git (commit writes), write (allow, flag,

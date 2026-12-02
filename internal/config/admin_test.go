@@ -376,3 +376,22 @@ func TestEditInvalidIsTypedAndLeavesFileIdentical(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestImportLimitsFromEnv(t *testing.T) {
+	t.Setenv("OBS_CONFIG", write(t, "callers:\n  - {name: a, token_sha256: "+hash+"}\n"))
+	c, err := Load()
+	if err != nil || c.ImportMaxBytes != DefaultImportMaxBytes || c.ImportMaxFiles != DefaultImportMaxFiles {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	t.Setenv("OBS_IMPORT_MAX_BYTES", "12345")
+	t.Setenv("OBS_IMPORT_MAX_FILES", "77")
+	if c, err = Load(); err != nil || c.ImportMaxBytes != 12345 || c.ImportMaxFiles != 77 {
+		t.Fatalf("from env: %+v %v", c, err)
+	}
+	for _, bad := range []string{"0", "-5", "lots", "1.5"} {
+		t.Setenv("OBS_IMPORT_MAX_BYTES", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "OBS_IMPORT_MAX_BYTES") {
+			t.Errorf("%q accepted: %v", bad, err)
+		}
+	}
+}

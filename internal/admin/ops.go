@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/config"
+	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -92,14 +94,16 @@ func specDir(cfg *config.Config, name string) string {
 
 // ---- spaces ----
 
-func (h *handler) spaces() (any, error) {
+func (h *handler) spaces(ctx context.Context) (any, error) {
 	cfg, err := h.current()
 	if err != nil {
 		return nil, err
 	}
 	out := api.AdminSpacesResponse{Spaces: []api.AdminSpace{}}
 	for _, sp := range cfg.SpaceSpecs() {
-		out.Spaces = append(out.Spaces, api.AdminSpace{Name: sp.Name, Description: sp.Description, Dir: sp.Dir})
+		s := api.AdminSpace{Name: sp.Name, Description: sp.Description, Dir: sp.Dir}
+		s.Status = h.spaceStatus(ctx, sp.Name, sp.Dir)
+		out.Spaces = append(out.Spaces, s)
 	}
 	return out, nil
 }
@@ -504,4 +508,44 @@ func (h *handler) audit(ctx context.Context, r *http.Request) (any, error) {
 		entries = []api.AdminAuditEntry{}
 	}
 	return api.AdminAuditResponse{Entries: entries}, nil
+}
+
+// spaceStatus is what the space listing shows next to each space: whether it
+// is serving, its size on disk, its notes and its newest commit.
+func (h *handler) spaceStatus(ctx context.Context, name, dir string) *api.AdminSpaceStatus {
+	st := &api.AdminSpaceStatus{}
+	var sd SpaceData
+	var running bool
+	if h.d.Space != nil {
+		sd, running = h.d.Space(name)
+	}
+	switch {
+	case !running:
+		st.NotReady = "not running"
+	case sd.Status != nil:
+		ready, why, notes := sd.Status()
+		st.Ready, st.NotReady, st.Notes = ready, why, notes
+	default:
+		st.Ready = true
+	}
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				st.SizeBytes += info.Size()
+			}
+		}
+		return nil
+	})
+	g := gitx.New(dir)
+	if out, err := g.Run(ctx, "log", "-1", "--format=%H%x1f%cI"); err == nil && out != "" {
+		hash, when, _ := strings.Cut(out, "\x1f")
+		st.HeadCommit = hash
+		if t, err := time.Parse(time.RFC3339, when); err == nil {
+			st.HeadTime = &t
+		}
+	}
+	return st
 }

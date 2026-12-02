@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -183,4 +184,40 @@ func (c *AdminClient) download(ctx context.Context, path, space string, w io.Wri
 		return n, fmt.Errorf("download %s: got %d bytes, expected %d", path, n, resp.ContentLength)
 	}
 	return n, nil
+}
+
+// Import uploads a tar.gz of a vault directory (body) into space. Without
+// force the space must be empty. The upload has no overall timeout; ctx bounds it.
+func (c *AdminClient) Import(ctx context.Context, space string, force bool, body io.Reader) (AdminImportResponse, error) {
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	q := "?space=" + url.QueryEscape(space)
+	if force {
+		q += "&force=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+PathAdminImport+q, body)
+	if err != nil {
+		return AdminImportResponse{}, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/gzip")
+	req.Header.Set("Accept", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return AdminImportResponse{}, fmt.Errorf("POST %s: %w", PathAdminImport, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return AdminImportResponse{}, decodeError(resp.StatusCode, raw)
+	}
+	var out AdminImportResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBody)).Decode(&out); err != nil {
+		return out, fmt.Errorf("decode import response: %w", err)
+	}
+	return out, nil
 }

@@ -23,6 +23,9 @@ import (
 type SpaceData struct {
 	Dir      string
 	WithLock func(ctx context.Context, fn func() error) error
+	// Status reports whether the space is ready (and why not) and how many
+	// notes its index holds. nil = unknown.
+	Status func() (ready bool, why string, notes int)
 }
 
 // download is an endpoint result that is a file instead of JSON. The file is a

@@ -1,0 +1,38 @@
+# Recovery pod: it mounts the vault claim while the StatefulSet is scaled to 0,
+# for the one case where the server pod cannot start and `kubectl cp` from it
+# is impossible, such as a bad /vault/.obs-srv/config.yaml (docs/deploy.md,
+# "Fixing a config the pod cannot start with"). Replace __IMAGE__ with the
+# image the StatefulSet runs and apply the file:
+#   image=$(kubectl get statefulset obs-srv -o jsonpath='{.spec.template.spec.containers[0].image}')
+#   sed "s|__IMAGE__|$image|" deploy/k8s/tools/recovery-pod.yaml | kubectl apply -f -
+# The claim is the one volumeClaimTemplates creates for pod obs-srv-0. Imports
+# and backups do not need this pod: use `obs-cli admin import|backup|archive`.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: obs-srv-recovery
+  labels:
+    app.kubernetes.io/name: obs-srv-recovery
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+  containers:
+    - name: import
+      image: __IMAGE__
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - name: vault
+          mountPath: /vault
+  volumes:
+    - name: vault
+      persistentVolumeClaim:
+        claimName: vault-obs-srv-0

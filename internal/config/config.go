@@ -95,6 +95,10 @@ type Config struct {
 	// AdminListen is the address of the admin listener (OBS_ADMIN_LISTEN):
 	// loopback only; "off" or empty disables it.
 	AdminListen string `yaml:"-"`
+	// ImportMaxBytes and ImportMaxFiles cap what one admin import may extract
+	// (OBS_IMPORT_MAX_BYTES, OBS_IMPORT_MAX_FILES).
+	ImportMaxBytes int64 `yaml:"-"`
+	ImportMaxFiles int   `yaml:"-"`
 	// AdminAllowPublished (OBS_ADMIN_ALLOW_PUBLISHED) lets AdminListen be a
 	// non-loopback address, for a container whose admin port is published on
 	// a host loopback address only. Without it only loopback is accepted.
@@ -108,8 +112,8 @@ type Config struct {
 	Spaces         []Space        `yaml:"spaces,omitempty"`         // empty = one space "default" at OBS_VAULT_DIR
 	Admins         []Admin        `yaml:"admins,omitempty"`         // admin keys; only the local `obs-srv admin-key` command changes them
 	AdminAccounts  []AdminAccount `yaml:"admin_accounts,omitempty"` // admin logins; changed by `obs-cli admin passwd` and `obs-srv admin-password`
-	AllowedHosts   []string       `yaml:"allowed_hosts"`            // Host header allow-list (host[:port] or host); empty = localhost names only
-	AllowedOrigins []string       `yaml:"allowed_origins"`          // Origin header allow-list; requests with other Origins are rejected
+	AllowedHosts   []string       `yaml:"allowed_hosts"`            // optional Host allow-list (host[:port] or host); empty = any Host
+	AllowedOrigins []string       `yaml:"allowed_origins"`          // optional Origin allow-list; empty = any Origin
 	Zones          []zone.Zone    `yaml:"zones"`                    // empty = zone.Default()
 	MaxReadBytes   int            `yaml:"max_read_bytes"`           // per read result; default 256 KiB
 	ExternalAuthor string         `yaml:"external_author"`          // author for commits of out-of-band edits; default "external"
@@ -118,14 +122,16 @@ type Config struct {
 
 // Defaults.
 const (
-	DefaultVaultDir      = "/vault"
-	DefaultListen        = "0.0.0.0:8080"
-	DefaultAdminListen   = "off" // listeners are opt in: a second instance or a busy port must not stop the server
-	DefaultConfigFile    = "/etc/obs-srv/config.yaml"
-	DefaultMetricsListen = "off"
-	DefaultScanInterval  = 2 * time.Second
-	DefaultExternalQuiet = 60 * time.Second
-	DefaultMaxReadBytes  = 256 << 10
+	DefaultVaultDir       = "/vault"
+	DefaultListen         = "0.0.0.0:8080"
+	DefaultImportMaxBytes = 2 << 30 // 2 GiB extracted
+	DefaultImportMaxFiles = 200_000
+	DefaultAdminListen    = "off" // listeners are opt in: a second instance or a busy port must not stop the server
+	DefaultConfigFile     = "/etc/obs-srv/config.yaml"
+	DefaultMetricsListen  = "off"
+	DefaultScanInterval   = 2 * time.Second
+	DefaultExternalQuiet  = 60 * time.Second
+	DefaultMaxReadBytes   = 256 << 10
 )
 
 // Load reads env vars (OBS_VAULT_DIR, OBS_LISTEN, OBS_CONFIG, OBS_READONLY,
@@ -162,6 +168,14 @@ func LoadFile(path string) (*Config, error) {
 	if c.ExternalQuiet, err = envDuration("OBS_EXTERNAL_QUIET", DefaultExternalQuiet); err != nil {
 		return nil, err
 	}
+	if c.ImportMaxBytes, err = envInt64("OBS_IMPORT_MAX_BYTES", DefaultImportMaxBytes); err != nil {
+		return nil, err
+	}
+	var maxFiles int64
+	if maxFiles, err = envInt64("OBS_IMPORT_MAX_FILES", DefaultImportMaxFiles); err != nil {
+		return nil, err
+	}
+	c.ImportMaxFiles = int(maxFiles)
 	if v := os.Getenv("OBS_ADMIN_ALLOW_PUBLISHED"); v != "" {
 		if c.AdminAllowPublished, err = strconv.ParseBool(v); err != nil {
 			return nil, fmt.Errorf("OBS_ADMIN_ALLOW_PUBLISHED: %w", err)
@@ -217,7 +231,7 @@ func Reload(base *Config) (*Config, error) {
 // returns the result. c is not modified.
 func (c *Config) Parse(raw []byte) (*Config, error) {
 	n := &Config{
-		VaultDir: c.VaultDir, Listen: c.Listen, AdminListen: c.AdminListen, AdminAllowPublished: c.AdminAllowPublished, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
+		VaultDir: c.VaultDir, Listen: c.Listen, AdminListen: c.AdminListen, AdminAllowPublished: c.AdminAllowPublished, ImportMaxBytes: c.ImportMaxBytes, ImportMaxFiles: c.ImportMaxFiles, ConfigFile: c.ConfigFile, ReadOnly: c.ReadOnly,
 		ScanInterval: c.ScanInterval, ExternalQuiet: c.ExternalQuiet, MetricsListen: c.MetricsListen,
 	}
 	return n.parse(raw)
@@ -556,6 +570,18 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func envInt64(k string, def int64) (int64, error) {
+	v := os.Getenv(k)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%s: want a positive integer, got %q", k, v)
+	}
+	return n, nil
 }
 
 func envDuration(k string, def time.Duration) (time.Duration, error) {

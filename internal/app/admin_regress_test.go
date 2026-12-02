@@ -54,16 +54,16 @@ func TestRequestsWithoutCredentialDoNotLockOutAdmin(t *testing.T) {
 	if _, err := e.admin.Spaces(context.Background()); err != nil {
 		t.Fatalf("the admin was locked out by credential-less requests: %v", err)
 	}
-	// A wrong key still counts.
+	// A wrong key still counts, and is the only thing that gets 429; the real
+	// admin key keeps working while the address is blocked.
 	bad := &api.AdminClient{BaseURL: e.adminBase, Token: "obs_wrong"}
 	for i := 0; i < 3; i++ {
 		_, _ = bad.Spaces(context.Background())
 	}
 	_, err := bad.Spaces(context.Background())
 	wantCode(t, err, api.CodeRateLimited)
-	// A valid key passes from the blocked address.
 	if _, err := e.admin.Spaces(context.Background()); err != nil {
-		t.Fatalf("a valid key from a blocked address: %v", err)
+		t.Fatalf("the admin key was refused from a blocked address: %v", err)
 	}
 }
 

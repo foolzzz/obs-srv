@@ -44,6 +44,7 @@ var adminCommands = []adminCommand{
 	{name: "logout", usage: "admin logout", help: "Forget the saved admin login (session token or key) and address.", setup: setupAdminLogout, local: true},
 	{name: "passwd", usage: "admin passwd", help: "Change the password of the account you are logged in as (old password, then the new one twice; at least 12 characters). Ends the account's other sessions.", setup: setupAdminPasswd},
 	{name: "whoami", usage: "admin whoami", help: "Show how you are authenticated: the account and when its session expires, or the admin key and its expiry.", setup: setupAdminWhoami},
+	{name: "import", usage: "admin import --space S [--force] DIR", help: "Upload a vault directory (hidden entries and .git included) into a space that exists. The space must be empty unless --force, which keeps its old content in a directory next to it on the server and says where.", setup: setupAdminImport},
 	{name: "backup", usage: "admin backup --space S [-o FILE]", help: "Download a git bundle of every ref of a space (consistent: taken under the space's write lock). Default file obs-srv-<space>-YYYY-MM-DD.bundle.", setup: setupAdminBackup(false)},
 	{name: "archive", usage: "admin archive --space S [-o FILE]", help: "Download a tar.gz of the space directory, including the files git does not track (consistent: taken under the space's write lock). Default file obs-srv-<space>-YYYY-MM-DD.tar.gz.", setup: setupAdminBackup(true)},
 	{name: "space add", usage: "admin space add <name> [--description D]", help: "Create a space (a directory, a git repository and an index of its own) and serve it at once.", setup: setupAdminSpaceAdd},
@@ -303,9 +304,26 @@ func setupAdminSpaceList(fs *flag.FlagSet) func(context.Context, *adminCtx, []st
 			return printJSON(c.out, resp)
 		}
 		tw := newTab(c.out)
-		fmt.Fprintln(tw, "SPACE\tDIR\tDESCRIPTION")
+		fmt.Fprintln(tw, "SPACE\tSTATUS\tNOTES\tSIZE\tHEAD\tDIR\tDESCRIPTION")
 		for _, s := range resp.Spaces {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.Dir, oneLine(s.Description))
+			status, notes, size, head := "-", "-", "-", "-"
+			if st := s.Status; st != nil {
+				status = "ready"
+				if !st.Ready {
+					status = "not ready"
+					if st.NotReady != "" {
+						status += " (" + st.NotReady + ")"
+					}
+				}
+				notes, size = fmt.Sprint(st.Notes), humanBytes(st.SizeBytes)
+				if st.HeadCommit != "" {
+					head = st.HeadCommit[:min(8, len(st.HeadCommit))]
+					if st.HeadTime != nil {
+						head += " " + st.HeadTime.UTC().Format("2006-01-02 15:04Z")
+					}
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, status, notes, size, head, s.Dir, oneLine(s.Description))
 		}
 		return tw.Flush()
 	}
