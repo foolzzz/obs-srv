@@ -210,6 +210,25 @@ func TestHooks(t *testing.T) {
 	}
 }
 
+// Changes made before the applier is set (the seed, the initial admin) are
+// applied by the first Refresh after SetApplier.
+func TestSetApplierThenRefreshAppliesEverything(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newCatalog(t)
+	fixture(t, c)
+	a := &fakeApplier{c: c}
+	c.SetApplier(a)
+	if c.Snapshot() != nil {
+		t.Fatal("a new applier starts with an applied snapshot")
+	}
+	if changed, err := c.Refresh(ctx); err != nil || !changed {
+		t.Fatalf("refresh: %v %v", changed, err)
+	}
+	if s := a.last(); s == nil || len(s.Vaults) != 2 {
+		t.Fatalf("applied = %+v", s)
+	}
+}
+
 func TestRefresh(t *testing.T) {
 	ctx := context.Background()
 	c, _ := newCatalog(t)
