@@ -40,7 +40,7 @@ type adminCommand struct {
 }
 
 var adminCommands = []adminCommand{
-	{name: "login", usage: "admin login [--url URL] [--password-stdin [--name NAME]] [--api-key-stdin]", help: "Log in with an account name (default admin) and password, both typed (the password without echo). A new server has admin / admin123 and asks for a new password at the first login. The session token (12 hours) is saved to the obs-cli config directory (admin.key, mode 0600) with the address, only after the server accepted it. --password-stdin takes the password from stdin for scripts; --api-key-stdin saves an admin key from stdin instead.", setup: setupAdminLogin, local: true},
+	{name: "login", usage: "admin login [--url URL] [--password-stdin [--name NAME]] [--api-key-stdin]", help: "Log in with an account name (default admin) and password, both typed (the password without echo). A new server has the account admin with a random initial password in the file initial-admin-password next to its config file; the first login asks for a new password. The session token (12 hours) is saved to the obs-cli config directory (admin.key, mode 0600) with the address, only after the server accepted it. --password-stdin takes the password from stdin for scripts; --api-key-stdin saves an admin key from stdin instead.", setup: setupAdminLogin, local: true},
 	{name: "logout", usage: "admin logout", help: "Forget the saved admin login (session token or key) and address.", setup: setupAdminLogout, local: true},
 	{name: "passwd", usage: "admin passwd", help: "Change the password of the account you are logged in as (old password, then the new one twice; at least 12 characters). Ends the account's other sessions.", setup: setupAdminPasswd},
 	{name: "whoami", usage: "admin whoami", help: "Show how you are authenticated: the account and when its session expires, or the admin key and its expiry.", setup: setupAdminWhoami},
@@ -138,7 +138,7 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 		c.client = &api.AdminClient{BaseURL: adminURL, Token: key}
 	}
 	err = do(ctx, c, pos)
-	if err != nil && !cmd.local && sessionRejected(err, c.client.Token) {
+	if err != nil && !cmd.local && sessionRejected(err, c.client.Token) && !e.credentialFromEnv() {
 		// The session ran out or was ended (12 hours, a restart, a password
 		// change). The call was refused before it did anything, so after a new
 		// login it can simply run again.
@@ -150,6 +150,9 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 			}
 		}
 	}
+	if err != nil && !cmd.local && sessionRejected(err, c.client.Token) && e.credentialFromEnv() {
+		return e.fail(&exitErr{exitUsage, `the admin session in OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE has expired or was ended; run "obs-cli admin login", then unset the variable or put the new token there`})
+	}
 	if err != nil {
 		var ue *usageError
 		if errors.As(err, &ue) {
@@ -158,6 +161,13 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 		return e.fail(err)
 	}
 	return exitOK
+}
+
+// credentialFromEnv reports whether the admin credential in use comes from
+// OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE, which a new login (saved to the config
+// file) would not replace.
+func (e *env) credentialFromEnv() bool {
+	return strings.TrimSpace(e.getenv("OBS_ADMIN_KEY")) != "" || e.getenv("OBS_ADMIN_KEY_FILE") != ""
 }
 
 // sessionRejected reports whether err is the server refusing a session token.

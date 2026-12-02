@@ -79,15 +79,15 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		return err
 	}
 	if cfg.ConfigFile != "" && (opts.AdminListener != nil || (cfg.AdminListen != "" && cfg.AdminListen != "off")) {
-		// No admin credential at all: start with the default account, which
-		// must change its password at its first login.
-		next, created, err := admin.EnsureDefaultAccount(ctx, cfg, nil)
+		// A fresh config: start with the account admin and a random initial
+		// password (in a file next to the config), changed at the first login.
+		next, pwFile, err := admin.EnsureDefaultAccount(ctx, cfg, nil)
 		switch {
 		case err != nil:
-			log.Error("could not create the default admin account; the admin interface has no login until you create an admin key or account", "err", err.Error())
-		case created:
+			log.Error("could not create the initial admin account; the admin interface has no login until you create an admin key or account", "err", err.Error())
+		case pwFile != "":
 			cfg = next
-			log.Warn("the default admin account admin is active with the default password; log in with obs-cli admin login, it asks for a new password at once. Until then any local program that can reach the admin port can log in as admin")
+			log.Info("created the admin account admin with a random initial password; read it from the file, log in with obs-cli admin login (it asks for a new password at once) and the file is deleted", "path", pwFile)
 		}
 	}
 	m := metrics.New()

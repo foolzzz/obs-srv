@@ -191,11 +191,11 @@ users:
 
 管理口有两种凭证：admin 账号（名字加密码，给在终端前的人用）和 admin key（给自动化用）。
 
-**admin 账号**存在配置文件的 `admin_accounts` 里：`[{name, password_bcrypt, must_change_password}]`，密码用 bcrypt（cost 12）存哈希，名字的规则和 user 名一样，校验时哈希必须能解析。启动时如果配置里既没有 admin 账号也没有 admin key，服务创建默认账号 `admin`（密码 `admin123`，`must_change_password: true`），走配置事务，历史提交的作者是 `local`、信息是 `admin.account.default admin`，不含密码和哈希，并打一条 WARN：默认密码在改掉之前一直有效。用户改过密码、或者删掉账号而 admin key 还在时不会再创建（条件是“一个管理凭证都没有”）。
+**admin 账号**存在配置文件的 `admin_accounts` 里：`[{name, password_bcrypt, must_change_password}]`，密码用 bcrypt（cost 12）存哈希，名字的规则和 user 名一样，校验时哈希必须能解析。**没有默认密码。** 全新的配置（管理口已启用，没有 admin key、没有 admin 账号，且文件里既没有 `admins` 也没有 `admin_accounts` 这两个键）启动时，服务创建账号 `admin`，初始密码是 `crypto/rand` 生成的 32 个 URL 安全字符，`must_change_password: true`。配置里只存 bcrypt 哈希，走配置事务，历史提交作者 `local`、信息 `admin.account.default admin`。明文只写一次，到配置文件旁边的 `initial-admin-password`（0600，原子写，不进历史仓库——历史只按路径暂存配置文件，并且列入 `.git/info/exclude`——也不进日志，只打一条 INFO 写出文件路径）。读取：`docker compose exec obs-srv cat /etc/obs-srv/initial-admin-password`（以后 SQLite 的改动会把它挪到 `/data` 下）。用 `passwd` 或 `admin-password reset` 改了密码，这个文件就删除。用户改过密码、删掉账号而 admin key 还在、或者本机命令吊销了最后一个凭证，都不会再创建：本机命令清空列表时保留 `admins: []`，手工删最后一个凭证时也要留下空的 `admin_accounts: []` 或 `admins: []`，否则下次启动被当作全新配置。
 
 登录：`POST /admin/v1/login {name, password}` 返回 `{token, expires_at, must_change_password}`。token 是 `obsadm_` 加 32 字节随机数的 base64url，服务端内存里只留它的哈希，12 小时过期，重启即失效（重新登录就行）。session token 在管理口和 admin key 一样认证，在 `/v1` 和 `/mcp` 上和任何未知 key 一样是 401。密码一律用 bcrypt 比较，名字不存在时也比较一个假哈希，响应时间不暴露账号是否存在。session 还和登录时的密码哈希绑定：账号被删、密码在别处（本机命令）改了，session 立即失效。
 
-强制改密：`must_change_password` 为 true 时，该账号的 session 只能调 `POST /admin/v1/passwd` 和 `GET /admin/v1/whoami`，其余一律 403 `password_change_required`。`POST /admin/v1/passwd {old, new}`：新密码至少 12 个字符（最多 72 字节，bcrypt 的上限），不能等于旧密码或 `admin123`；成功后清除标志，作为配置事务写历史 `admin.passwd <name>`（作者是账号名），并让该账号的其他 session 失效（当前 session 保留）。只有 session 能调，admin key 没有密码（403）。管理口的编辑 API 同样不能读也不能改 `admin_accounts`，只有这两个端点和本机命令能动凭证。
+强制改密：`must_change_password` 为 true 时，该账号的 session 只能调 `POST /admin/v1/passwd` 和 `GET /admin/v1/whoami`，其余一律 403 `password_change_required`。`POST /admin/v1/passwd {old, new}`：新密码至少 12 个字符（最多 72 字节，bcrypt 的上限），不能等于旧密码（强制改密时旧密码就是初始密码）；成功后清除标志，作为配置事务写历史 `admin.passwd <name>`（作者是账号名），并让该账号的其他 session 失效（当前 session 保留）。只有 session 能调，admin key 没有密码（403）。管理口的编辑 API 同样不能读也不能改 `admin_accounts`，只有这两个端点和本机命令能动凭证。
 
 **admin key** 存在配置文件的 `admins` 里：`[{name, sha256, expires}]`，`expires` 必填，最长 365 天。管理接口不能读也不能改 `admins`（接口的编辑 API 只重写 `callers`、`users`、`spaces` 三段，其余原样保留）。admin key 只在管理口认证；普通 key 在管理口是 401；admin key 在主端口和未知 key 一样是 401。
 
@@ -231,7 +231,7 @@ obs-cli admin archive --space S [-o FILE]           # tar.gz，含不进 git 的
 
 `login` 默认交互：问地址、账号名（默认 `admin`）和密码（`golang.org/x/term`，不回显），调 `login`，如果返回 `must_change_password` 就提示输入两次新密码并调 `passwd`，再用新密码登录一次；成功后把 session token 存到 `~/.config/obs-cli/admin.key`（权限 0600，原子写，和以前存 admin key 的位置相同），把 `admin: {url, api_key_file}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`），默认地址 `http://127.0.0.1:6066`；任何一步失败都什么都不写。`--password-stdin` 给脚本用（账号名用 `--name`，默认 `admin`；账号要强制改密时无法在没有终端时回答，报错退出码 2，什么都不存）；`--api-key-stdin` 保留原来的 admin key 路径。session 过期或失效时：终端里问是否重新登录并接着执行原命令，非终端报错加提示（退出码 2）。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没登录时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
 
-第一次使用直接 `obs-cli admin login`：新部署有 `admin` / `admin123`，第一次登录就会要求改密。风险：改密之前，任何能访问管理口的本机程序（包括 AI agent）都能用默认密码登录，进而给自己签发绑定所有 space 的 key，所以启动后要立刻改。忘记密码时在放配置文件的机器上运行 `obs-srv admin-password reset --name NAME [--config PATH] [--stdin]`：从终端读两次新密码（或用 `--stdin` 读一行），规则和 `passwd` 相同，账号不存在就创建，`must_change_password` 置 false，所有权检查和配置事务与 `admin-key` 相同（历史提交作者 `local`，信息 `admin-password.reset <name>`），运行中的服务经热加载接受新密码并使该账号的 session 失效。
+第一次使用直接 `obs-cli admin login`：新部署的 `admin` 有一个随机的初始密码，写在配置文件旁边的 `initial-admin-password` 里，第一次登录就会要求改密，改完文件就删除。风险：改密之前，能读配置目录的本机程序（包括 AI agent）读得到这个文件，所以启动后要立刻改。忘记密码时在放配置文件的机器上运行 `obs-srv admin-password reset --name NAME [--config PATH] [--stdin]`：从终端读两次新密码（或用 `--stdin` 读一行），规则和 `passwd` 相同，账号不存在就创建，`must_change_password` 置 false，所有权检查和配置事务与 `admin-key` 相同（历史提交作者 `local`，信息 `admin-password.reset <name>`），运行中的服务经热加载接受新密码并使该账号的 session 失效。
 
 admin key 仍可用于自动化，第一个 admin key 在放配置文件的机器上用 `obs-srv admin-key gen --name N [--config PATH]` 创建（`--config` 默认取 `OBS_CONFIG`）：在容器里 `docker compose exec obs-srv obs-srv admin-key gen --name me`（Linux 上配置目录属于 uid 10001，只能这样），或 macOS Docker Desktop 上直接在宿主机对挂载的配置目录运行。
 
@@ -252,12 +252,13 @@ admin key 仍可用于自动化，第一个 admin key 在放配置文件的机�
 | 不能删数据 | 管理接口只能停用 space。删除数据要在本机手工操作 |
 | 限流 | 先验证凭证：合法的 admin key 或 session 即使来自被封禁的地址也一律放行；只有失败的尝试（错误的 bearer、错误的登录）计数，也只有它们在封禁期间得到 429。1 分钟内 3 次失败封禁 5 分钟。封禁期间登录请求不验证密码直接 429（密码可以被猜，封禁必须挡住猜测）。没带任何凭证的请求不计数 |
 | 不检查 Host 和 Origin | 管理口不再检查 `Host` 和 `Origin`：保护它的是网络位置和凭证 |
-| 默认账号 | `admin` / `admin123` 只在没有任何管理凭证时创建，必须在第一次登录时改密；改密前的窗口见下面的剩余风险 |
+| 初始账号 | `admin` 只在全新配置（没有任何管理凭证，也没有 `admins`、`admin_accounts` 键）上创建，随机初始密码只写进 `initial-admin-password`（0600，不进历史和日志），第一次登录强制改密，改密后文件删除 |
+| 防猜测 | 密码尝试（登录、`passwd` 的旧密码）在检查之前先计数，成功后退还；bcrypt 同时最多跑 2 个，等待时跟随请求的 context；`127.0.0.0/8` 和 `::1` 共用一个桶；限流表满时新地址的登录按封禁处理；超过 72 字节的密码一律算错 |
 | 指标 | `obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total` |
 
 `space remove` 只把 space 从配置里移除（数据不动）；还有 key 绑定它时拒绝，加 `force` 则先解绑。没有 `spaces` 段的旧配置（单个 `default`，目录就是 `OBS_VAULT_DIR`）不能用接口新增 space，要先把 space 列表写进配置文件。
 
-剩余风险：默认账号的密码在第一次改掉之前是公开的，任何能访问管理口的本机程序都能登录。admin key 或 session token 泄露，或者上面的窗口里，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
+剩余风险：任何本机程序或能向该端口发请求的网页都可以用失败的登录触发限流，把登录封锁 5 分钟（admin key 和已有 session 不受影响，本机 `admin-password reset` 也不受影响）；初始密码文件在改密前能被能读配置目录的程序读到。admin key 或 session token 泄露，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 space 的 key。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
 
 ## 11. 存储与运维
 

@@ -128,6 +128,12 @@ func (c *AdminClient) Login(ctx context.Context, req AdminLoginRequest) (AdminLo
 	return out, err
 }
 
+// Logout calls PathAdminLogout: the session token of c ends at once.
+func (c *AdminClient) Logout(ctx context.Context) error {
+	var out struct{}
+	return c.c().do(ctx, http.MethodPost, PathAdminLogout, struct{}{}, &out)
+}
+
 // Passwd calls PathAdminPasswd (a session token is required).
 func (c *AdminClient) Passwd(ctx context.Context, req AdminPasswdRequest) (AdminPasswdResponse, error) {
 	var out AdminPasswdResponse

@@ -122,7 +122,9 @@ func (c *Config) TransactAdmins(fn func(*[]Admin) error, st Steps) (Change, erro
 		if err := fn(&doc.Admins); err != nil {
 			return nil, err
 		}
-		return replaceSections(raw, []section{{"admins", doc.Admins, len(doc.Admins) > 0}})
+		// An emptied list stays as "admins: []": the key's absence marks a
+		// fresh config, which gets the default admin account at startup.
+		return replaceSections(raw, []section{{"admins", doc.Admins, len(doc.Admins) > 0 || hasKey(raw, "admins")}})
 	}, st)
 }
 
@@ -138,8 +140,16 @@ func (c *Config) TransactAdminAccounts(fn func(*[]AdminAccount) error, st Steps)
 		if err := fn(&doc.Accounts); err != nil {
 			return nil, err
 		}
-		return replaceSections(raw, []section{{"admin_accounts", doc.Accounts, len(doc.Accounts) > 0}})
+		return replaceSections(raw, []section{{"admin_accounts", doc.Accounts, len(doc.Accounts) > 0 || hasKey(raw, "admin_accounts")}})
 	}, st)
+}
+
+// hasKey reports whether the top level of the YAML text has key.
+func hasKey(raw []byte, key string) bool {
+	var top map[string]any
+	_ = yaml.Unmarshal(raw, &top)
+	_, ok := top[key]
+	return ok
 }
 
 func (c *Config) edit(mutate func(raw []byte) ([]byte, error), st Steps) (Change, error) {

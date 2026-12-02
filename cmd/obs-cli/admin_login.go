@@ -68,7 +68,7 @@ func (e *env) resolveAdmin(ctx context.Context) (adminURL, key string, err error
 // offers the login flow on a terminal and never prompts otherwise.
 func (e *env) adminFirstRun(ctx context.Context) (string, string, error) {
 	if !e.tty() {
-		return "", "", &exitErr{exitUsage, `not logged in to the admin interface; run "obs-cli admin login" (or set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE). A new server has the account admin with the password admin123 (it asks for a new one at the first login); an admin key comes from "obs-srv admin-key gen --name NAME" on the server`}
+		return "", "", &exitErr{exitUsage, `not logged in to the admin interface; run "obs-cli admin login" (or set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE). A new server has the account admin with a random initial password in the file initial-admin-password next to its config file (the first login asks for a new one); an admin key comes from "obs-srv admin-key gen --name NAME" on the server`}
 	}
 	fmt.Fprintln(e.stdout, "Not logged in to the admin interface.")
 	fmt.Fprint(e.stdout, "Run `obs-cli admin login` now? [Y/n] ")
@@ -221,7 +221,7 @@ func adminConnectError(err error, adminURL, what string) error {
 	case errors.As(err, &ae) && ae.Code == api.CodeUnauthorized:
 		return &exitErr{exitUsage, what + " was rejected by " + adminURL + "; nothing was saved"}
 	case errors.As(err, &ae) && ae.Code == api.CodeRateLimited:
-		return &exitErr{exitError, adminURL + " is blocking this address after failed attempts; try again in a few minutes (nothing was saved)"}
+		return &exitErr{exitError, adminURL + " is blocking this address after failed attempts; try again in a few minutes (nothing was saved). An admin key still works from a blocked address: --api-key-stdin"}
 	case errors.As(err, &ae):
 		return fmt.Errorf("%s answered: %w (nothing was saved)", adminURL, err)
 	}
@@ -271,9 +271,13 @@ func (e *env) accountLogin(ctx context.Context, adminURL string, o adminLoginOpt
 		return "", usageErrorf("the password is empty")
 	}
 	client := &api.AdminClient{BaseURL: adminURL}
-	lctx, cancel := context.WithTimeout(ctx, loginTimeout)
-	defer cancel()
-	resp, err := client.Login(lctx, api.AdminLoginRequest{Name: name, Password: pw})
+	// One context per HTTP call: the person types between the calls.
+	login := func(pw string) (api.AdminLoginResponse, error) {
+		cctx, cancel := context.WithTimeout(ctx, loginTimeout)
+		defer cancel()
+		return client.Login(cctx, api.AdminLoginRequest{Name: name, Password: pw})
+	}
+	resp, err := login(pw)
 	if err != nil {
 		return "", adminConnectError(err, adminURL, "the account name or password")
 	}
@@ -289,7 +293,10 @@ func (e *env) accountLogin(ctx context.Context, adminURL string, o adminLoginOpt
 		return "", err
 	}
 	client.Token = resp.Token
-	if _, err := client.Passwd(lctx, api.AdminPasswdRequest{Old: pw, New: next}); err != nil {
+	pctx, pcancel := context.WithTimeout(ctx, loginTimeout)
+	_, err = client.Passwd(pctx, api.AdminPasswdRequest{Old: pw, New: next})
+	pcancel()
+	if err != nil {
 		var ae *api.Error
 		if errors.As(err, &ae) && ae.Code == api.CodeBadRequest {
 			return "", &exitErr{exitUsage, ae.Message + " (the password was not changed; nothing was saved)"}
@@ -298,7 +305,7 @@ func (e *env) accountLogin(ctx context.Context, adminURL string, o adminLoginOpt
 	}
 	fmt.Fprintln(e.stdout, "Password changed.")
 	client.Token = ""
-	resp, err = client.Login(lctx, api.AdminLoginRequest{Name: name, Password: next})
+	resp, err = login(next)
 	if err != nil {
 		return "", fmt.Errorf("the password was changed, but logging in again failed: %w", err)
 	}
@@ -390,6 +397,9 @@ func (e *env) adminLogout() error {
 			keyFile = e.expandHome(s)
 		}
 	}
+	if keyFile != "" && ok {
+		e.endServerSession(keyFile, entry)
+	}
 	delete(doc, "admin")
 	cfgBytes, err := yaml.Marshal(doc)
 	if err != nil {
@@ -406,6 +416,31 @@ func (e *env) adminLogout() error {
 		fmt.Fprintf(e.stdout, "Removed %s\n", keyFile)
 	}
 	return nil
+}
+
+// endServerSession ends the saved session on the server, best effort: the
+// local entry is removed either way, and an admin key (no session) is left
+// alone.
+func (e *env) endServerSession(keyFile string, entry map[string]any) {
+	data, err := os.ReadFile(keyFile)
+	tok := strings.TrimSpace(string(data))
+	if err != nil || !strings.HasPrefix(tok, adminSessionPrefix) {
+		return
+	}
+	u, _ := entry["url"].(string)
+	if u == "" {
+		u = defaultAdminURL
+	}
+	if checkAdminURL(u) != nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
+	defer cancel()
+	if err := (&api.AdminClient{BaseURL: u, Token: tok}).Logout(cctx); err != nil {
+		fmt.Fprintf(e.stderr, "warning: could not end the session on %s (%v); it expires on its own within 12 hours\n", u, err)
+		return
+	}
+	fmt.Fprintln(e.stdout, "Ended the session on the server.")
 }
 
 func setupAdminWhoami(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {

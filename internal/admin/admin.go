@@ -64,7 +64,8 @@ type handler struct {
 	hist    *History
 	limiter *limiter
 	sess    *sessions
-	dummy   string // bcrypt hash compared when a login names no such account
+	dummy   string        // bcrypt hash compared when a login names no such account
+	sem     chan struct{} // bounds concurrent bcrypt checks
 	mux     *http.ServeMux
 }
 
@@ -84,7 +85,12 @@ func New(d Deps) http.Handler {
 	h.sess = newSessions(h.now)
 	// A real hash of a random password at the production cost, so that an
 	// unknown account name costs the same bcrypt time as a wrong password.
-	h.dummy, _ = config.HashAdminPassword(rand.Text())
+	h.sem = make(chan struct{}, maxBcrypt)
+	var err error
+	if h.dummy, err = config.HashAdminPassword(rand.Text()); err != nil {
+		h.log.Error("admin: cannot build the dummy password hash; an unknown account name will be answered faster than a wrong password", "err", err.Error())
+		h.dummy = fallbackDummyHash
+	}
 	h.mux = http.NewServeMux()
 	h.routes()
 	return h
@@ -152,6 +158,9 @@ func (h *handler) routes() {
 	h.mux.Handle("POST "+api.PathAdminLogin, http.HandlerFunc(h.login))
 	h.mux.Handle(api.PathAdminLogin, h.methodNotAllowed("login", http.MethodPost))
 	post(h, api.PathAdminPasswd, "passwd", h.passwd)
+	h.route(http.MethodPost, api.PathAdminLogout, "logout", func(ctx context.Context, _ *http.Request, c call) (any, error) {
+		return h.logout(c)
+	})
 	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
 		return h.whoami(c)
 	})
@@ -228,7 +237,7 @@ func post[Req any](h *handler, path, op string, fn func(ctx context.Context, c c
 
 // mayWhenMustChange are the only operations an account that must change its
 // password may call.
-var mayWhenMustChange = map[string]bool{"passwd": true, "whoami": true}
+var mayWhenMustChange = map[string]bool{"passwd": true, "whoami": true, "logout": true}
 
 // authed verifies the credential first, then runs fn. A valid admin key or
 // session always passes, even from an address that is blocked. Only failed

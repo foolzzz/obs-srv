@@ -95,7 +95,7 @@ func TestAdminLoginForcedPasswordChange(t *testing.T) {
 		bodies = append(bodies, b.String())
 		switch r.URL.Path {
 		case api.PathAdminLogin:
-			if strings.Contains(b.String(), "admin123") {
+			if strings.Contains(b.String(), "initial-password-1") {
 				fmt.Fprintf(w, `{"token":"obsadm_first","expires_at":%q,"must_change_password":true}`, exp.Format(time.RFC3339))
 			} else {
 				fmt.Fprintf(w, `{"token":"obsadm_second","expires_at":%q,"must_change_password":false}`, exp.Format(time.RFC3339))
@@ -108,7 +108,7 @@ func TestAdminLoginForcedPasswordChange(t *testing.T) {
 	}))
 	defer srv.Close()
 	home := t.TempDir()
-	r, _ := runLogin(t, loginOpts{home: home, tty: true, stdin: srv.URL + "\n\n", secrets: []string{"admin123", "brand-new-password", "brand-new-password"}}, "admin", "login")
+	r, _ := runLogin(t, loginOpts{home: home, tty: true, stdin: srv.URL + "\n\n", secrets: []string{"initial-password-1", "brand-new-password", "brand-new-password"}}, "admin", "login")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s%s", r.code, r.stdout, r.stderr)
 	}
@@ -121,19 +121,19 @@ func TestAdminLoginForcedPasswordChange(t *testing.T) {
 	if strings.Join(calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
 	}
-	if !strings.Contains(bodies[0], `"name":"admin"`) || !strings.Contains(bodies[1], `"old":"admin123"`) || !strings.Contains(bodies[1], `"new":"brand-new-password"`) || !strings.Contains(bodies[2], "brand-new-password") {
+	if !strings.Contains(bodies[0], `"name":"admin"`) || !strings.Contains(bodies[1], `"old":"initial-password-1"`) || !strings.Contains(bodies[1], `"new":"brand-new-password"`) || !strings.Contains(bodies[2], "brand-new-password") {
 		t.Errorf("bodies: %q", bodies)
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "admin.key")); strings.TrimSpace(string(b)) != "obsadm_second" {
 		t.Errorf("saved token = %q", b)
 	}
-	if strings.Contains(r.stdout+r.stderr, "brand-new-password") || strings.Contains(r.stdout+r.stderr, "admin123") {
+	if strings.Contains(r.stdout+r.stderr, "brand-new-password") || strings.Contains(r.stdout+r.stderr, "initial-password-1") {
 		t.Error("a password was printed")
 	}
 	// Two different entries: nothing is changed or saved.
 	home2 := t.TempDir()
 	calls = nil
-	r, _ = runLogin(t, loginOpts{home: home2, tty: true, stdin: srv.URL + "\n\n", secrets: []string{"admin123", "one-long-password", "another-long-pass"}}, "admin", "login")
+	r, _ = runLogin(t, loginOpts{home: home2, tty: true, stdin: srv.URL + "\n\n", secrets: []string{"initial-password-1", "one-long-password", "another-long-pass"}}, "admin", "login")
 	if r.code != exitUsage || !strings.Contains(r.stderr, "differ") {
 		t.Fatalf("mismatch: exit %d %q", r.code, r.stderr)
 	}
@@ -161,7 +161,7 @@ func TestAdminLoginPasswordStdin(t *testing.T) {
 	// A forced change cannot be answered without a terminal: nothing is saved.
 	fm := adminLoginServer(t, true)
 	home2 := t.TempDir()
-	r, _ = runLogin(t, loginOpts{home: home2, stdin: "admin123\n"}, "admin", "login", "--url", fm.URL, "--password-stdin")
+	r, _ = runLogin(t, loginOpts{home: home2, stdin: "initial-password-1\n"}, "admin", "login", "--url", fm.URL, "--password-stdin")
 	if r.code != exitUsage || !strings.Contains(r.stderr, "must change its password") {
 		t.Fatalf("exit %d %q", r.code, r.stderr)
 	}

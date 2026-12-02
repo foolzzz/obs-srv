@@ -103,6 +103,7 @@ func adminPassword(args []string, stdin io.Reader, stdout io.Writer) error {
 	}); err != nil {
 		return err
 	}
+	config.RemoveInitialPassword(cfg.ConfigFile)
 	verb := "reset the password of"
 	if created {
 		verb = "created"

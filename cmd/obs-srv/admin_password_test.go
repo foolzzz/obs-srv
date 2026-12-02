@@ -36,9 +36,16 @@ func accounts(t *testing.T) []config.AdminAccount {
 func TestAdminPasswordResetCreatesAndResets(t *testing.T) {
 	lowCost(t)
 	path := adminKeyEnv(t)
+	initial := config.InitialPasswordPath(path)
+	if err := os.WriteFile(initial, []byte("initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out, err := reset(t, "first long password\n", "--name", "admin", "--stdin")
 	if err != nil || !strings.Contains(out, "created admin account admin") {
 		t.Fatalf("create: %q %v", out, err)
+	}
+	if _, err := os.Stat(initial); !os.IsNotExist(err) {
+		t.Errorf("the initial password file survived the reset: %v", err)
 	}
 	a := accounts(t)
 	if len(a) != 1 || a[0].Name != "admin" || a[0].MustChangePassword || !config.CheckAdminPassword(a[0].PasswordBcrypt, "first long password") {
@@ -95,7 +102,6 @@ func TestAdminPasswordResetRules(t *testing.T) {
 		wantErr     string
 	}{
 		{"short", "elevenchars\n", []string{"--name", "admin", "--stdin"}, "at least 12"},
-		{"default password", "admin123\n", []string{"--name", "admin", "--stdin"}, "at least 12"},
 		{"no password", "", []string{"--name", "admin", "--stdin"}, "no password on stdin"},
 		{"no name", "long enough password\n", []string{"--stdin"}, "--name is required"},
 		{"bad name", "long enough password\n", []string{"--name", "a b", "--stdin"}, "--name is required"},

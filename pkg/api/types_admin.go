@@ -27,6 +27,7 @@ const (
 	PathAdminWhoami      = "/admin/v1/whoami"
 	PathAdminLogin       = "/admin/v1/login" // account + password -> session token (no authentication)
 	PathAdminPasswd      = "/admin/v1/passwd"
+	PathAdminLogout      = "/admin/v1/logout"  // ends the session it is called with
 	PathAdminBackup      = "/admin/v1/backup"  // ?space=S: a git bundle of every ref of the space
 	PathAdminArchive     = "/admin/v1/archive" // ?space=S: a tar.gz of the space directory
 )

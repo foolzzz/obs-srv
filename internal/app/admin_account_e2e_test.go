@@ -48,43 +48,91 @@ func (e *adminEnv) as(token string) *api.AdminClient {
 
 const goodPassword = "correct horse battery"
 
-// firstSession logs in with the default account and changes its password.
+// initial reads the random initial password of the account admin from the
+// file the server wrote next to the config file.
+func (e *adminEnv) initial(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(e.cfgDir, config.InitialPasswordFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// firstSession logs in with the initial password and changes it.
 func (e *adminEnv) firstSession(t *testing.T) string {
 	t.Helper()
-	r := e.login(t, "admin", "admin123")
-	if _, err := e.as(r.Token).Passwd(context.Background(), api.AdminPasswdRequest{Old: "admin123", New: goodPassword}); err != nil {
+	ini := e.initial(t)
+	r := e.login(t, "admin", ini)
+	if _, err := e.as(r.Token).Passwd(context.Background(), api.AdminPasswdRequest{Old: ini, New: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
 	return r.Token
 }
 
+func TestInitialAdminPasswordFile(t *testing.T) {
+	e := startNoAdmin(t)
+	path := filepath.Join(e.cfgDir, config.InitialPasswordFileName)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %o, want 0600", fi.Mode().Perm())
+	}
+	ini := e.initial(t)
+	if len(ini) < 24 || strings.ContainsAny(ini, " +/=") {
+		t.Errorf("initial password %q is short or not URL-safe", ini)
+	}
+	// The path is logged, never the password; the file is not history.
+	logs := e.logs.String()
+	if !strings.Contains(logs, path) || strings.Contains(logs, ini) {
+		t.Errorf("logs must name the file and never the password:\n%s", logs)
+	}
+	if st := e.gitIn(t, "status", "--porcelain"); strings.TrimSpace(st) != "" {
+		t.Errorf("the config directory is not clean:\n%s", st)
+	}
+	if h := e.gitIn(t, "log", "-p", "--format=%B", "--all"); strings.Contains(h, ini) || strings.Contains(h, config.InitialPasswordFileName) {
+		t.Error("the initial password or its file reached the history")
+	}
+	// Changing the password deletes the file.
+	e.firstSession(t)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the initial password file is still there after passwd: %v", err)
+	}
+}
+
 func TestDefaultAdminAccountOnlyWithoutAnyAdminCredential(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	raw := string(e.file(t))
 	if !strings.Contains(raw, "admin_accounts:") || !strings.Contains(raw, "must_change_password: true") || !strings.Contains(raw, "$2") {
-		t.Fatalf("the default account is not in the config:\n%s", raw)
+		t.Fatalf("the initial account is not in the config:\n%s", raw)
 	}
-	if strings.Contains(raw, "admin123") {
-		t.Error("the default password is in the config in clear")
+	if strings.Contains(raw, ini) {
+		t.Error("the initial password is in the config in clear")
 	}
 	if got := e.gitIn(t, "log", "--format=%an|%s"); !strings.Contains(got, "local|admin.account.default admin") {
 		t.Errorf("history lacks the default-account commit:\n%s", got)
 	}
 	logs := e.logs.String()
-	if !strings.Contains(logs, `"level":"WARN"`) || !strings.Contains(logs, "default admin account") {
-		t.Errorf("no WARN about the default account:\n%s", logs)
+	if !strings.Contains(logs, `"level":"INFO"`) || !strings.Contains(logs, "random initial password") {
+		t.Errorf("no INFO about the initial account:\n%s", logs)
 	}
-	if r := e.login(t, "admin", "admin123"); !r.MustChangePassword || !strings.HasPrefix(r.Token, "obsadm_") {
+	if r := e.login(t, "admin", ini); !r.MustChangePassword || !strings.HasPrefix(r.Token, "obsadm_") {
 		t.Errorf("login = %+v", r)
 	}
 
 	// With an admin key (the helper's default config) nothing is created.
 	k := startAdmin(t)
 	if strings.Contains(string(k.file(t)), "admin_accounts") {
-		t.Error("a default account was created next to an admin key")
+		t.Error("an initial account was created next to an admin key")
 	}
-	if _, err := k.anon().Login(context.Background(), api.AdminLoginRequest{Name: "admin", Password: "admin123"}); err == nil {
-		t.Error("admin/admin123 logs in although an admin key exists")
+	if _, err := os.Stat(filepath.Join(k.cfgDir, config.InitialPasswordFileName)); err == nil {
+		t.Error("an initial password file was written next to an admin key")
+	}
+	if _, err := k.anon().Login(context.Background(), api.AdminLoginRequest{Name: "admin", Password: ini}); err == nil {
+		t.Error("the account admin logs in although an admin key exists")
 	}
 }
 
@@ -101,8 +149,8 @@ func TestDefaultAdminAccountIsNotRecreated(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.cfgDir, ".git")); err == nil {
 		t.Error("the startup wrote to the config history although an account exists")
 	}
-	if _, err := e.anon().Login(context.Background(), api.AdminLoginRequest{Name: "admin", Password: "admin123"}); err == nil {
-		t.Error("the default password works")
+	if _, err := e.anon().Login(context.Background(), api.AdminLoginRequest{Name: "admin", Password: "not the password at all"}); err == nil {
+		t.Error("a made-up password works")
 	}
 	e.login(t, "admin", goodPassword)
 	// The file is exactly what the user wrote.
@@ -113,6 +161,7 @@ func TestDefaultAdminAccountIsNotRecreated(t *testing.T) {
 
 func TestAdminLoginFailuresLookAlike(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	post := func(name, pw string) (int, string) {
 		body, _ := json.Marshal(api.AdminLoginRequest{Name: name, Password: pw})
 		resp, err := http.Post(e.adminBase+api.PathAdminLogin, "application/json", strings.NewReader(string(body)))
@@ -128,7 +177,7 @@ func TestAdminLoginFailuresLookAlike(t *testing.T) {
 	if cs != 401 || cu != 401 || bs != bu {
 		t.Errorf("wrong password: %d %s; unknown name: %d %s", cs, bs, cu, bu)
 	}
-	if c, _ := post("admin", "admin123"); c != 200 {
+	if c, _ := post("admin", ini); c != 200 {
 		t.Errorf("good login: %d", c)
 	}
 	// Unknown JSON fields and bad bodies are plain 400s.
@@ -171,8 +220,9 @@ func TestAdminLoginUnknownNameCostsABcryptCheck(t *testing.T) {
 
 func TestAdminLoginRateLimitAndValidCredentialsPass(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	ctx := context.Background()
-	s := e.login(t, "admin", "admin123") // a session before the block
+	s := e.login(t, "admin", ini) // a session before the block
 	// A valid admin key (written next to the account) is added through the local path.
 	if _, err := e.cfg(t).EditAdmins(func(a *[]config.Admin) error {
 		*a = append(*a, config.Admin{Name: "root", SHA256: auth.HashToken(adminTok), Expires: time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")})
@@ -191,7 +241,7 @@ func TestAdminLoginRateLimitAndValidCredentialsPass(t *testing.T) {
 	wantCode(t, err, api.CodeRateLimited)
 	// Blocked: failed attempts and logins get 429, even a correct password (a
 	// password may be guessed; the block must hold against that).
-	_, err = e.anon().Login(ctx, api.AdminLoginRequest{Name: "admin", Password: "admin123"})
+	_, err = e.anon().Login(ctx, api.AdminLoginRequest{Name: "admin", Password: ini})
 	wantCode(t, err, api.CodeRateLimited)
 	_, err = e.as("obs_wrong").Whoami(ctx)
 	wantCode(t, err, api.CodeRateLimited)
@@ -222,8 +272,9 @@ func (e *adminEnv) cfg(t *testing.T) *config.Config {
 
 func TestAdminMustChangePasswordGating(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	ctx := context.Background()
-	s := e.login(t, "admin", "admin123")
+	s := e.login(t, "admin", ini)
 	c := e.as(s.Token)
 	w, err := c.Whoami(ctx)
 	if err != nil || w.Account != "admin" || !w.MustChangePassword || w.Key != "" || w.Expires == nil {
@@ -251,7 +302,7 @@ func TestAdminMustChangePasswordGating(t *testing.T) {
 		wantCode(t, call(), api.CodePasswordChangeRequired)
 		_ = name
 	}
-	if _, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: "admin123", New: goodPassword}); err != nil {
+	if _, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: ini, New: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Spaces(ctx); err != nil {
@@ -272,20 +323,21 @@ func TestAdminMustChangePasswordGating(t *testing.T) {
 
 func TestAdminPasswdRules(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	ctx := context.Background()
-	s := e.login(t, "admin", "admin123")
+	s := e.login(t, "admin", ini)
 	c := e.as(s.Token)
 	tests := []struct {
 		name     string
 		old, new string
 		want     api.ErrorCode
 	}{
-		{"too short", "admin123", "short-pass1", api.CodeBadRequest},
-		{"eleven characters", "admin123", "elevenchars", api.CodeBadRequest},
-		{"the default", "admin123", "admin123", api.CodeBadRequest},
+		{"too short", ini, "short-pass1", api.CodeBadRequest},
+		{"eleven characters", ini, "elevenchars", api.CodeBadRequest},
+		{"same as the initial", ini, ini, api.CodeBadRequest},
 		{"same as old", goodPassword, goodPassword, api.CodeBadRequest},
 		{"wrong old", "not the old one", "another long password", api.CodeBadRequest},
-		{"too long for bcrypt", "admin123", strings.Repeat("x", 73), api.CodeBadRequest},
+		{"too long for bcrypt", ini, strings.Repeat("x", 73), api.CodeBadRequest},
 	}
 	for _, tc := range tests {
 		_, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: tc.old, New: tc.new})
@@ -294,7 +346,7 @@ func TestAdminPasswdRules(t *testing.T) {
 	if got := e.gitIn(t, "log", "--format=%s"); strings.Contains(got, "admin.passwd") {
 		t.Errorf("a refused change was recorded:\n%s", got)
 	}
-	if _, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: "admin123", New: goodPassword}); err != nil {
+	if _, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: ini, New: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.gitIn(t, "log", "--format=%an|%s"); !strings.Contains(got, "admin|admin.passwd admin") {
@@ -319,9 +371,10 @@ func TestAdminPasswdRules(t *testing.T) {
 
 func TestAdminPasswdEndsOtherSessions(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	ctx := context.Background()
-	s1, s2 := e.login(t, "admin", "admin123"), e.login(t, "admin", "admin123")
-	if _, err := e.as(s1.Token).Passwd(ctx, api.AdminPasswdRequest{Old: "admin123", New: goodPassword}); err != nil {
+	s1, s2 := e.login(t, "admin", ini), e.login(t, "admin", ini)
+	if _, err := e.as(s1.Token).Passwd(ctx, api.AdminPasswdRequest{Old: ini, New: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.as(s1.Token).Whoami(ctx); err != nil {
@@ -329,7 +382,7 @@ func TestAdminPasswdEndsOtherSessions(t *testing.T) {
 	}
 	_, err := e.as(s2.Token).Whoami(ctx)
 	wantCode(t, err, api.CodeUnauthorized)
-	_, err = e.anon().Login(ctx, api.AdminLoginRequest{Name: "admin", Password: "admin123"})
+	_, err = e.anon().Login(ctx, api.AdminLoginRequest{Name: "admin", Password: ini})
 	wantCode(t, err, api.CodeUnauthorized)
 	e.login(t, "admin", goodPassword)
 }
@@ -338,9 +391,10 @@ func TestAdminPasswdEndsOtherSessions(t *testing.T) {
 // ends every session of the account once the server reloads.
 func TestAdminLocalResetEndsSessionsAndSetsThePassword(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	ctx := context.Background()
-	s := e.login(t, "admin", "admin123")
-	if _, err := e.as(s.Token).Passwd(ctx, api.AdminPasswdRequest{Old: "admin123", New: goodPassword}); err != nil {
+	s := e.login(t, "admin", ini)
+	if _, err := e.as(s.Token).Passwd(ctx, api.AdminPasswdRequest{Old: ini, New: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
 	hash, err := config.HashAdminPassword("a reset password!")
@@ -375,7 +429,8 @@ func reloadNowFile(t *testing.T, e *adminEnv) error {
 
 func TestAdminSessionTokenWorksOnlyOnTheAdminListener(t *testing.T) {
 	e := startNoAdmin(t)
-	s := e.login(t, "admin", "admin123")
+	ini := e.initial(t)
+	s := e.login(t, "admin", ini)
 	for _, tc := range []struct{ method, path string }{
 		{"GET", api.PathWhoami}, {"GET", api.PathStatus}, {"POST", "/mcp"}, {"GET", "/v1/notes"},
 	} {
@@ -407,8 +462,9 @@ func TestAdminSessionTokenWorksOnlyOnTheAdminListener(t *testing.T) {
 
 func TestAdminAccountsAreInvisibleToTheEditAPI(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	ctx := context.Background()
-	s := e.login(t, "admin", "admin123")
+	s := e.login(t, "admin", ini)
 	token := e.firstSession(t)
 	_ = s
 	section := func() string {
@@ -460,10 +516,11 @@ func TestAdminAccountsAreInvisibleToTheEditAPI(t *testing.T) {
 
 func TestAdminAccountSecretsStayOutOfLogsAuditAndCommitMessages(t *testing.T) {
 	e := startNoAdmin(t)
+	ini := e.initial(t)
 	ctx := context.Background()
-	s := e.login(t, "admin", "admin123")
+	s := e.login(t, "admin", ini)
 	_, _ = e.anon().Login(ctx, api.AdminLoginRequest{Name: "admin", Password: "a wrong attempt 1"})
-	if _, err := e.as(s.Token).Passwd(ctx, api.AdminPasswdRequest{Old: "admin123", New: goodPassword}); err != nil {
+	if _, err := e.as(s.Token).Passwd(ctx, api.AdminPasswdRequest{Old: ini, New: goodPassword}); err != nil {
 		t.Fatal(err)
 	}
 	s2 := e.login(t, "admin", goodPassword)
@@ -485,7 +542,7 @@ func TestAdminAccountSecretsStayOutOfLogsAuditAndCommitMessages(t *testing.T) {
 		t.Fatalf("no hash found in the config:\n%s", e.file(t))
 	}
 	secrets := map[string]string{
-		"default password": "admin123", "new password": goodPassword, "wrong attempt": "a wrong attempt 1",
+		"initial password": ini, "new password": goodPassword, "wrong attempt": "a wrong attempt 1",
 		"session token": s.Token, "second token": s2.Token, "token hash": auth.HashToken(s.Token), "bcrypt hash": hashes[0],
 	}
 	haystacks := map[string]string{
@@ -501,7 +558,7 @@ func TestAdminAccountSecretsStayOutOfLogsAuditAndCommitMessages(t *testing.T) {
 	}
 	// The history diffs hold the config file, so its bcrypt hash; no password or token.
 	diffs := e.gitIn(t, "log", "-p", "--format=%B")
-	for _, sn := range []string{"default password", "new password", "wrong attempt", "session token", "second token", "token hash"} {
+	for _, sn := range []string{"initial password", "new password", "wrong attempt", "session token", "second token", "token hash"} {
 		if strings.Contains(diffs, secrets[sn]) {
 			t.Errorf("commit history contains the %s", sn)
 		}

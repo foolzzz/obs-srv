@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestAdminAccountValidation(t *testing.T) {
 		{"bad name", "admin_accounts:\n  - {name: \"a b\", password_bcrypt: " + hash + "}\n", "invalid admin account name"},
 		{"empty name", "admin_accounts:\n  - {name: \"\", password_bcrypt: " + hash + "}\n", "invalid admin account name"},
 		{"duplicate", "admin_accounts:\n  - {name: a, password_bcrypt: " + hash + "}\n  - {name: a, password_bcrypt: " + hash + "}\n", "duplicate admin account"},
-		{"not a hash", "admin_accounts:\n  - {name: a, password_bcrypt: admin123}\n", "not a bcrypt hash"},
+		{"not a hash", "admin_accounts:\n  - {name: a, password_bcrypt: not-a-hash}\n", "not a bcrypt hash"},
 		{"missing hash", "admin_accounts:\n  - {name: a}\n", "not a bcrypt hash"},
 		{"truncated hash", "admin_accounts:\n  - {name: a, password_bcrypt: \"" + hash[:30] + "\"}\n", "not a bcrypt hash"},
 	}
@@ -45,7 +46,6 @@ func TestCheckNewAdminPassword(t *testing.T) {
 	}{
 		{"", "exactly12char", true},
 		{"", "elevenchars", false},
-		{"", "admin123", false},
 		{"x", strings.Repeat("é", 12), true}, // characters, not bytes
 		{"", strings.Repeat("é", 11), false},
 		{"same password!", "same password!", false},
@@ -57,5 +57,33 @@ func TestCheckNewAdminPassword(t *testing.T) {
 		if err := CheckNewAdminPassword(tc.old, tc.pw); (err == nil) != tc.ok {
 			t.Errorf("CheckNewAdminPassword(%q, %q) = %v, want ok=%v", tc.old, tc.pw, err, tc.ok)
 		}
+	}
+}
+
+// Emptying a credential list leaves the key behind, so a config that once had
+// credentials is never taken for a fresh one.
+func TestEmptiedCredentialListsKeepTheirKey(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/config.yaml"
+	raw := "callers:\n  - {name: a, token_sha256: " + h1 + "}\nadmins:\n  - {name: root, sha256: " + h2 + ", expires: " + inDays(10) + "}\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := (&Config{ConfigFile: path, ScanInterval: time.Second, ExternalQuiet: time.Second}).Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.EditAdmins(func(a *[]Admin) error { *a = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if CredentialKeysAbsent(got) || !strings.Contains(string(got), "admins: []") {
+		t.Errorf("the admins key was dropped:\n%s", got)
+	}
+	if !CredentialKeysAbsent([]byte("callers: []\n")) || !CredentialKeysAbsent(nil) {
+		t.Error("a config without either key is fresh")
+	}
+	if CredentialKeysAbsent([]byte("admin_accounts: []\n")) {
+		t.Error("an explicit empty admin_accounts is not fresh")
 	}
 }
