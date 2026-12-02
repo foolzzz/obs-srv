@@ -78,6 +78,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		}
 		return err
 	}
+	recoverInterruptedImports(cfg, log)
 	m := metrics.New()
 	h := newHost(loopCtx, cfg, version, log, m)
 	if err := h.apply(cfg); err != nil {
@@ -160,9 +161,11 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		adminSrv = &http.Server{
 			Handler: admin.New(admin.Deps{
 				Config: cfg, Reload: func() error { return h.reload(true) },
-				Admins:  func() *auth.Registry { return h.admins.Load() },
-				Space:   h.spaceData,
-				Metrics: m, Logger: log,
+				Admins:       func() *auth.Registry { return h.admins.Load() },
+				Space:        h.spaceData,
+				Import:       h.importSpace,
+				ImportLimits: admin.Limits{MaxBytes: cfg.ImportMaxBytes, MaxFiles: cfg.ImportMaxFiles},
+				Metrics:      m, Logger: log,
 			}),
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       60 * time.Second,

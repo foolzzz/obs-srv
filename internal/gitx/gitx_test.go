@@ -488,3 +488,39 @@ func TestIsRootDistinguishesNestedDirectories(t *testing.T) {
 		t.Errorf("inner IsRoot = %v, %v; want false", ok, err)
 	}
 }
+
+// Whatever sits in the work tree, git run through this package never executes
+// a program named by a nested repository's config: a nested repository is a
+// gitlink, and plain git would run git status inside it, honouring its
+// core.fsmonitor.
+func TestNestedRepositoryConfigRunsNothing(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "pwned")
+	g := New(root)
+	ctx := context.Background()
+	if _, err := g.Run(ctx, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "sub")
+	os.MkdirAll(nested, 0o755)
+	os.WriteFile(filepath.Join(nested, "x.md"), []byte("x\n"), 0o644)
+	n := New(nested)
+	n.Run(ctx, "init", "-q")
+	n.Run(ctx, "add", "-A")
+	n.Run(ctx, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "nested")
+	f, err := os.OpenFile(filepath.Join(nested, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("[core]\n\tfsmonitor = touch " + marker + "\n")
+	f.Close()
+	// What the server runs all the time: status, add, commit, diff.
+	g.Run(ctx, "status", "--porcelain")
+	g.Run(ctx, "add", "-A")
+	g.Run(ctx, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "with a gitlink")
+	g.Run(ctx, "status", "--porcelain")
+	g.Run(ctx, "diff", "--stat")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a program named in a nested repository's config ran")
+	}
+}

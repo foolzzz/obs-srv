@@ -55,6 +55,13 @@ func (g *Git) run(ctx context.Context, stdin []byte, extraEnv []string, args ...
 		"-c", "core.quotepath=off",
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "commit.gpgsign=false",
+		// Defence in depth against a repository inside the vault that names a
+		// program to run: a nested repository is a gitlink, and git status
+		// would otherwise run git status inside it, honouring its
+		// core.fsmonitor. These keep git from looking into one at all.
+		"-c", "core.fsmonitor=false",
+		"-c", "diff.ignoreSubmodules=all",
+		"-c", "submodule.recurse=false",
 	}, args...)
 	cmd := exec.CommandContext(ctx, bin, full...)
 	env := append(os.Environ(),

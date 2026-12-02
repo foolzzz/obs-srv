@@ -45,6 +45,7 @@ type adminEnv struct {
 	metricsBase           string
 	logs                  *syncBuf
 	admin                 *api.AdminClient
+	ctl                   *Control
 }
 
 const adminTok = "obs_test-admin-key"
@@ -62,14 +63,19 @@ func startAdmin(t *testing.T) *adminEnv { return startAdminWith(t, "127.0.0.1:0"
 // startAdminWith starts the server with its admin listener on listenAddr.
 // allowPublished is OBS_ADMIN_ALLOW_PUBLISHED.
 func startAdminWith(t *testing.T, listenAddr string, allowPublished bool) *adminEnv {
+	return startAdminConfig(t, listenAddr, allowPublished, adminYAML(adminEntry("root", adminTok, 30)))
+}
+
+// startAdminConfig is startAdminWith with the config file's text given.
+func startAdminConfig(t *testing.T, listenAddr string, allowPublished bool, configYAML string) *adminEnv {
 	t.Helper()
-	e := &adminEnv{root: t.TempDir(), logs: &syncBuf{}}
+	e := &adminEnv{root: t.TempDir(), logs: &syncBuf{}, ctl: &Control{}}
 	e.cfgDir = filepath.Join(t.TempDir(), "cfg")
 	if err := os.MkdirAll(e.cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	e.cfgPath = filepath.Join(e.cfgDir, "config.yaml")
-	if err := os.WriteFile(e.cfgPath, []byte(adminYAML(adminEntry("root", adminTok, 30))), 0o600); err != nil {
+	if err := os.WriteFile(e.cfgPath, []byte(configYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -88,6 +94,7 @@ func startAdminWith(t *testing.T, listenAddr string, allowPublished bool) *admin
 	base := &config.Config{
 		VaultDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), AdminAllowPublished: allowPublished, ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
+		ImportMaxBytes: 1 << 20, ImportMaxFiles: 50,
 	}
 	raw, _ := os.ReadFile(e.cfgPath)
 	cfg, err := base.Parse(raw)
@@ -98,7 +105,7 @@ func startAdminWith(t *testing.T, listenAddr string, allowPublished bool) *admin
 	done := make(chan error, 1)
 	go func() {
 		done <- RunWith(ctx, cfg, "e2e", Options{
-			Listener: ln, AdminListener: aln, MetricsListener: mln, ReloadInterval: time.Hour,
+			Listener: ln, AdminListener: aln, MetricsListener: mln, Control: e.ctl, ReloadInterval: time.Hour,
 			Logger: slog.New(slog.NewJSONHandler(e.logs, nil)),
 		})
 	}()
@@ -229,11 +236,16 @@ func reloadNow(t *testing.T, e *adminEnv) error {
 	return err
 }
 
-func TestAdminHostAndOrigin(t *testing.T) {
+// The admin interface does not check Host or Origin: where it listens (a
+// loopback address, or a port published on the host's loopback) and the admin
+// key are its protection.
+func TestAdminDoesNotCheckHostOrOrigin(t *testing.T) {
 	e := startAdmin(t)
-	get := func(host, origin string) int {
+	get := func(host, origin, key string) int {
 		req, _ := http.NewRequest("GET", e.adminBase+api.PathAdminSpaces, nil)
-		req.Header.Set("Authorization", "Bearer "+adminTok)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
 		if host != "" {
 			req.Host = host
 		}
@@ -247,21 +259,15 @@ func TestAdminHostAndOrigin(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	tests := []struct {
-		host, origin string
-		want         int
-	}{
-		{"", "", 200},
-		{"localhost:8081", "", 200},
-		{"127.0.0.1:9", "", 200},
-		{"[::1]:8081", "", 200},
-		{"evil.example", "", 403},
-		{"obs-srv", "", 403},
-		{"", "http://localhost:8081", 403},
-	}
-	for _, tc := range tests {
-		if got := get(tc.host, tc.origin); got != tc.want {
-			t.Errorf("Host %q Origin %q: status %d, want %d", tc.host, tc.origin, got, tc.want)
+	for _, tc := range []struct{ host, origin string }{
+		{"", ""}, {"localhost:8081", ""}, {"evil.example", ""}, {"admin.internal:6066", ""}, {"obs-srv", ""},
+		{"", "http://localhost:8081"}, {"", "https://anywhere.example"},
+	} {
+		if got := get(tc.host, tc.origin, adminTok); got != 200 {
+			t.Errorf("Host %q Origin %q with the admin key: status %d, want 200", tc.host, tc.origin, got)
+		}
+		if got := get(tc.host, tc.origin, ""); got != 401 { // the key still decides
+			t.Errorf("Host %q Origin %q without a key: status %d, want 401", tc.host, tc.origin, got)
 		}
 	}
 }
@@ -274,14 +280,30 @@ func TestAdminAuthRateLimit(t *testing.T) {
 		_, err := bad.Spaces(ctx)
 		wantCode(t, err, api.CodeUnauthorized)
 	}
-	_, err := bad.Spaces(ctx) // third failure within a minute
+	_, err := bad.Spaces(ctx) // third failure within a minute: blocked
 	wantCode(t, err, api.CodeRateLimited)
-	// The address is now blocked, a valid key included.
-	_, err = e.admin.Spaces(ctx)
+	// While the address is blocked, wrong keys get 429 ...
+	_, err = bad.Spaces(ctx)
 	wantCode(t, err, api.CodeRateLimited)
+	// ... a valid admin key always gets in ...
+	if _, err := e.admin.Spaces(ctx); err != nil {
+		t.Fatalf("a valid admin key was refused from a blocked address: %v", err)
+	}
+	if _, err := e.admin.Whoami(ctx); err != nil {
+		t.Fatalf("whoami from a blocked address: %v", err)
+	}
+	// ... and a request without any credential is a plain 401, not 429.
+	resp, err := http.Get(e.adminBase + api.PathAdminSpaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("no credential from a blocked address: %d, want 401", resp.StatusCode)
+	}
 	m := fetch(t, e.metricsBase+api.PathMetrics)
-	if !strings.Contains(m, "obs_admin_auth_failures_total 3") {
-		t.Errorf("metrics lack 3 admin auth failures:\n%s", grepLines(m, "obs_admin"))
+	if !strings.Contains(m, "obs_admin_auth_failures_total 5") {
+		t.Errorf("metrics lack 5 admin auth failures:\n%s", grepLines(m, "obs_admin"))
 	}
 	if !strings.Contains(m, `obs_admin_requests_total{op="space.list",result="rate_limited"}`) {
 		t.Errorf("metrics lack rate_limited requests:\n%s", grepLines(m, "obs_admin"))
