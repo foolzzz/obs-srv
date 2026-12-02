@@ -15,7 +15,7 @@
 # a pod restart). The namespace is deleted on exit. Nothing under deploy/k8s is modified.
 #
 # Variables: IMAGE, NS (default obs-e2e), PORT (local port-forward port,
-# default 18181), KEEP=1 (do not delete the namespace on exit).
+# default 18181), ADMIN_PORT (admin port-forward, default 18182), KEEP=1 (do not delete the namespace on exit).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -28,6 +28,7 @@ KEEP=${KEEP:-0}
 
 work=$(cd "$(mktemp -d)" && pwd -P)
 pf_pid=""
+apf_pid=""
 
 log() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -35,6 +36,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 cleanup() {
 	rc=$?
 	if [ -n "$pf_pid" ]; then kill "$pf_pid" 2>/dev/null || true; fi
+	if [ -n "$apf_pid" ]; then kill "$apf_pid" 2>/dev/null || true; fi
 	if [ "$rc" -ne 0 ]; then
 		echo "--- diagnostics (exit $rc)" >&2
 		kubectl -n "$NS" get all,pvc 2>&1 | tail -30 >&2 || true
@@ -260,20 +262,41 @@ code() { # code <service-dns-name>
 # The admin port is the pod's loopback: the Service does not carry it.
 adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
 	--image="$curl_img" --command -- \
-	curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://obs-srv:8081/admin/v1/spaces" 2>/dev/null || true)
+	curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://obs-srv:6066/admin/v1/spaces" 2>/dev/null || true)
 [ "$adm" != 200 ] && [ "$adm" != 401 ] || fail "the admin port answered through the Service (HTTP $adm)"
 
 # --- 7. admin interface ---------------------------------------------------
 log "7. admin interface"
-# The admin key is created in the pod; it reaches the CLI over stdin, not argv.
-out=$(make --no-print-directory k8s-admin-key NS="$NS" NAME=e2e-admin EXPIRES=30d)
-OBS_ADMIN_KEY=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
-export OBS_ADMIN_KEY
-[ -n "$OBS_ADMIN_KEY" ] || fail "no admin key printed"
+# The admin interface is reached the way a user reaches it: a port-forward to
+# the pod's loopback and a local obs-cli. obs-cli gets a private HOME so its
+# config (admin login) never touches the real one.
+ADMIN_PORT=${ADMIN_PORT:-18182}
+export OBS_ADMIN_URL="http://127.0.0.1:$ADMIN_PORT"
+adm() { HOME="$work/home" XDG_CONFIG_HOME="$work/xdg" "$cli" admin "$@"; }
+admin_forward() {
+	kubectl -n "$NS" port-forward pod/obs-srv-0 "$ADMIN_PORT:6066" >"$work/apf.log" 2>&1 &
+	apf_pid=$!
+	for _ in $(seq 1 30); do
+		code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$OBS_ADMIN_URL/admin/v1/whoami" 2>/dev/null || true)
+		[ "$code" = 401 ] && return 0
+		sleep 1
+	done
+	fail "the admin port-forward does not answer"
+}
+# The first admin key is created in the pod (the admin interface cannot do it).
+out=$(kubectl -n "$NS" exec obs-srv-0 -- obs-srv admin-key gen --name e2e-admin --expires 30d)
+adminkey=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
+[ -n "$adminkey" ] || fail "no admin key printed"
 # The server notices the new admin key at its next config poll (every 5s). Wait
 # it out: failed attempts count toward the admin rate limit.
 sleep 7
-adm() { make --no-print-directory k8s-admin NS="$NS" ARGS="$*"; }
+admin_forward
+# login verifies the key with the admin whoami call, then saves it (0600).
+printf '%s\n' "$adminkey" | adm login --url "$OBS_ADMIN_URL" --api-key-stdin >/dev/null || fail "admin login failed"
+[ "$(stat -c %a "$work/xdg/obs-cli/admin.key" 2>/dev/null || stat -f %Lp "$work/xdg/obs-cli/admin.key")" = 600 ] || fail "admin.key is not mode 0600"
+unset OBS_ADMIN_URL
+whoami_out=$(adm whoami)
+grep -q 'e2e-admin' <<<"$whoami_out" || fail "admin whoami does not name the key"
 adm user add e2e-bot >/dev/null
 newkey=$(adm key add --user e2e-bot --name k1 --space default | awk '/^key:/ {print $2}')
 [ -n "$newkey" ] || fail "key add printed no key"
@@ -287,8 +310,18 @@ list=$(adm key list)
 grep -q 'e2e-bot' <<<"$list" || fail "key list lacks the new key"
 if grep -qF "$newkey" <<<"$list"; then fail "key list shows the key"; fi
 # An admin key is no API key, and an API key is no admin key.
-if OBS_API_KEY="$OBS_ADMIN_KEY" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
-if OBS_ADMIN_KEY="$newkey" make --no-print-directory k8s-admin NS="$NS" ARGS="key list" >/dev/null 2>&1; then fail "an API key worked on the admin interface"; fi
+if OBS_API_KEY="$adminkey" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
+if OBS_ADMIN_KEY="$newkey" adm key list >/dev/null 2>&1; then fail "an API key worked on the admin interface"; fi
+# Backups over the admin API: a bundle that clones, an archive that extracts.
+adm backup --space default -o "$work/admin.bundle" >/dev/null || fail "admin backup failed"
+git clone -q "$work/admin.bundle" "$work/admin-clone"
+git -C "$work/admin-clone" log --oneline | grep -q 'e2e imported tree' || fail "the admin bundle lacks the imported commit"
+adm archive --space default -o "$work/admin.tar.gz" >/dev/null || fail "admin archive failed"
+mkdir "$work/admin-unpacked"
+tar -C "$work/admin-unpacked" -xzf "$work/admin.tar.gz"
+[ -d "$work/admin-unpacked/.git" ] || fail "the admin archive has no .git"
+if adm backup --space nosuchspace -o "$work/none.bundle" >/dev/null 2>&1; then fail "backup of an unknown space succeeded"; fi
+[ ! -e "$work/none.bundle" ] || fail "a failed backup left a file"
 adm key revoke --user e2e-bot --name k1 >/dev/null
 revoked=""
 for _ in $(seq 1 10); do
@@ -298,17 +331,26 @@ done
 [ -n "$revoked" ] || fail "the revoked key still works after 10s"
 audit=$(adm audit)
 grep -q 'key.revoke' <<<"$audit" || fail "audit lacks the revoke"
+if grep -q 'backup\|archive' <<<"$audit"; then fail "a backup is in the config history"; fi
 adm key add --user e2e-bot --name k2 --space default >/dev/null
 # The config lives on the volume: a restart keeps it and the seed does not overwrite it.
+kill "$apf_pid" 2>/dev/null || true
+wait "$apf_pid" 2>/dev/null || true
+apf_pid=""
 kill "$pf_pid" 2>/dev/null || true
 wait "$pf_pid" 2>/dev/null || true
 pf_pid=""
 kubectl -n "$NS" delete pod obs-srv-0 --wait=true
 kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s
 kubectl -n "$NS" wait --for=condition=Ready pod/obs-srv-0 --timeout=60s
+export OBS_ADMIN_URL="http://127.0.0.1:$ADMIN_PORT"
+admin_forward
+unset OBS_ADMIN_URL
 list=$(adm key list)
 grep -q 'e2e-bot' <<<"$list" || fail "the admin change was lost across a pod restart"
 audit=$(adm audit)
 grep -q 'key.add' <<<"$audit" || fail "the config history was lost across a pod restart"
+adm logout >/dev/null || fail "admin logout failed"
+[ ! -e "$work/xdg/obs-cli/admin.key" ] || fail "logout left the admin key file"
 
 log "all checks passed"

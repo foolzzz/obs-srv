@@ -69,7 +69,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	}
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	defer stopLoop()
-	if err := config.ValidateAdminListen(cfg.AdminListen); err != nil {
+	if err := config.ValidateAdminListen(cfg.AdminListen, cfg.AdminAllowPublished); err != nil {
 		if opts.Listener != nil {
 			_ = opts.Listener.Close()
 		}
@@ -112,11 +112,19 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	}
 	// "localhost" passed the string check; what it resolved to is what counts.
 	if adminLn != nil {
-		if err := requireLoopback(adminLn); err != nil {
-			_ = adminLn.Close()
-			_ = ln.Close()
-			h.stopAll()
-			return err
+		switch {
+		case !cfg.AdminAllowPublished:
+			if err := requireLoopback(adminLn); err != nil {
+				_ = adminLn.Close()
+				_ = ln.Close()
+				h.stopAll()
+				return err
+			}
+		case !isLoopback(adminLn):
+			log.Warn("the admin interface listens on a non-loopback address because OBS_ADMIN_ALLOW_PUBLISHED is set; "+
+				"publish this port only on a host loopback address (for example 127.0.0.1:6066:6066 in Docker), never on all interfaces: "+
+				"the admin key and the failed-login limit are then its only protection",
+				"addr", adminLn.Addr().String())
 		}
 	}
 	mln := opts.MetricsListener
@@ -153,6 +161,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 			Handler: admin.New(admin.Deps{
 				Config: cfg, Reload: func() error { return h.reload(true) },
 				Admins:  func() *auth.Registry { return h.admins.Load() },
+				Space:   h.spaceData,
 				Metrics: m, Logger: log,
 			}),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -226,9 +235,14 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 	return runErr
 }
 
+func isLoopback(ln net.Listener) bool {
+	a, ok := ln.Addr().(*net.TCPAddr)
+	return ok && a.IP.IsLoopback()
+}
+
 // requireLoopback fails unless ln is bound to a loopback IP.
 func requireLoopback(ln net.Listener) error {
-	if a, ok := ln.Addr().(*net.TCPAddr); ok && a.IP.IsLoopback() {
+	if isLoopback(ln) {
 		return nil
 	}
 	return fmt.Errorf("admin listener is bound to %s, which is not a loopback address; refusing to serve the admin interface there", ln.Addr())

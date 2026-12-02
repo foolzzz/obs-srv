@@ -20,6 +20,14 @@ import (
 type fileConfig struct {
 	Default string                `yaml:"default"`
 	Vaults  map[string]vaultEntry `yaml:"vaults"`
+	Admin   adminEntry            `yaml:"admin"`
+}
+
+// adminEntry is the admin interface's address and admin key file, written by
+// `obs-cli admin login`.
+type adminEntry struct {
+	URL        string `yaml:"url"`
+	APIKeyFile string `yaml:"api_key_file"`
 }
 
 // vaultEntry is one config entry. token, token_file and token_cmd are the

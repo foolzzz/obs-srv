@@ -41,6 +41,9 @@ type Deps struct {
 	Reload func() error
 	// Admins returns the current admin key registry (it changes on reload).
 	Admins func() *auth.Registry
+	// Space returns what a backup needs of the running space name; nil or
+	// ok=false means no such space.
+	Space func(name string) (SpaceData, bool)
 	// History records one commit per change; nil = NewHistory(Config.ConfigFile).
 	History *History
 	Metrics *metrics.Metrics
@@ -163,6 +166,15 @@ func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces() })
 	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users() })
 	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys() })
+	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
+		return h.whoami(c)
+	})
+	h.route(http.MethodGet, api.PathAdminBackup, "backup", func(ctx context.Context, r *http.Request, _ call) (any, error) {
+		return h.backup(ctx, r)
+	})
+	h.route(http.MethodGet, api.PathAdminArchive, "archive", func(ctx context.Context, r *http.Request, _ call) (any, error) {
+		return h.archive(ctx, r)
+	})
 	h.route(http.MethodGet, api.PathAdminAudit, "audit", func(ctx context.Context, r *http.Request, _ call) (any, error) {
 		return h.audit(ctx, r)
 	})
@@ -257,6 +269,10 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 		resp, err := fn(r.Context(), r, call{admin: p.Key, source: ip})
 		if err != nil {
 			h.fail(w, r, err, 0)
+			return
+		}
+		if d, ok := resp.(*download); ok {
+			h.sendDownload(w, d, info, p.Key, r.URL.Query().Get("space"))
 			return
 		}
 		h.writeJSON(w, resp)

@@ -272,7 +272,8 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 | `OBS_SCAN_INTERVAL` | 扫描间隔 | `2s` |
 | `OBS_EXTERNAL_QUIET` | 外部改动静止多久后提交 | `60s` |
 | `OBS_METRICS_LISTEN` | 指标的监听地址，`off` 关闭。二进制默认关闭，compose 设为容器内 `127.0.0.1:9464`，k8s 设为 `0.0.0.0:9464` | `off` |
-| `OBS_ADMIN_LISTEN` | 管理接口的监听地址，只允许回环地址，`off` 关闭。二进制默认关闭，compose 和 k8s 显式设为 `127.0.0.1:8081` | `off` |
+| `OBS_ADMIN_LISTEN` | 管理接口的监听地址，默认只允许回环地址，`off` 关闭。二进制默认关闭；compose 设为容器内的 `0.0.0.0:6066`（只发布到宿主机的 `127.0.0.1`），k8s 设为 `127.0.0.1:6066` | `off` |
+| `OBS_ADMIN_ALLOW_PUBLISHED` | 设为 `true` 才允许 `OBS_ADMIN_LISTEN` 是非回环地址（容器里端口要发布到宿主机回环时用），启动时打一条警告。风险：把端口发布到所有网卡会把管理接口暴露给网络，只剩 admin key 和失败限流在保护它 | `false` |
 
 启动时的行为：
 
@@ -302,7 +303,7 @@ git 对“目录属主可疑”的检查由每条 git 命令带 `-c safe.directo
 
 vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每个 space 一个子目录。导入、备份和在真实集群上的端到端验证见 `docs/deploy.md`。CI 每个 PR 都在 kind 集群上跑一遍端到端测试：部署、读写、重启后数据和历史仍在、导入、备份、集群内访问。
 
-管理接口不进 Service：在本机 Docker 里用 `make admin`（经 `docker exec` 在容器里运行 `obs-cli admin`），在 k8s 里用 `kubectl exec` 或 `kubectl port-forward`。
+管理接口不进 Service：本机 Docker 把容器的 6066 端口发布到宿主机的 `127.0.0.1:6066`，在 k8s 里用 `kubectl port-forward pod/obs-srv-0 6066`，然后在本机直接运行 `obs-cli admin ...`（先 `obs-cli admin login`）。备份用 `obs-cli admin backup|archive --space S`，由服务在持有该 space 写锁时生成快照。
 
 ### 11.3 发布
 

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -18,9 +17,10 @@ import (
 
 // The admin interface: spaces, users and API keys. It talks to the server's
 // loopback admin listener with an admin key, not with the key the other
-// commands use: OBS_ADMIN_URL (default http://127.0.0.1:8081) and
-// OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE.
-const defaultAdminURL = "http://127.0.0.1:8081"
+// commands use. Address and key come from OBS_ADMIN_URL and OBS_ADMIN_KEY or
+// OBS_ADMIN_KEY_FILE, else from the `admin:` entry that `obs-cli admin login`
+// writes to the config file; the address defaults to http://127.0.0.1:6066.
+const defaultAdminURL = "http://127.0.0.1:6066"
 
 type adminCtx struct {
 	env    *env
@@ -34,23 +34,31 @@ type adminCommand struct {
 	usage string
 	help  string
 	setup func(fs *flag.FlagSet) func(ctx context.Context, c *adminCtx, args []string) error
+	// local commands (login, logout) work on the config file and need no
+	// admin key; their adminCtx has no client.
+	local bool
 }
 
 var adminCommands = []adminCommand{
-	{"space add", "admin space add <name> [--description D]", "Create a space (a directory, a git repository and an index of its own) and serve it at once.", setupAdminSpaceAdd},
-	{"space update", "admin space update <name> --description D", "Change a space's description.", setupAdminSpaceUpdate},
-	{"space remove", "admin space remove <name> [--force]", "Stop serving a space. Its data stays on disk. Refused while keys are bound to it, unless --force, which unbinds them.", setupAdminSpaceRemove},
-	{"space list", "admin space list", "List the spaces.", setupAdminSpaceList},
-	{"user add", "admin user add <name>", "Create a user (the git author of what its keys write).", setupAdminUserAdd},
-	{"user disable", "admin user disable <name>", "Disable a user: its keys stop working at once.", setupAdminUserSet(true)},
-	{"user enable", "admin user enable <name>", "Enable a disabled user.", setupAdminUserSet(false)},
-	{"user list", "admin user list", "List the users.", setupAdminUserList},
-	{"key add", "admin key add --user U --name N --space S [--space S]... [--expires YYYY-MM-DD]", "Create an API key for a user. The key is printed once.", setupAdminKeyAdd},
-	{"key bind", "admin key bind --user U --name N --space S", "Bind a key to one more space.", setupAdminKeyBind(true)},
-	{"key unbind", "admin key unbind --user U --name N --space S", "Remove a space from a key (it keeps at least one).", setupAdminKeyBind(false)},
-	{"key revoke", "admin key revoke --user U --name N", "Delete a key: it stops working at once.", setupAdminKeyRevoke},
-	{"key list", "admin key list", "List the keys (never the keys themselves or their hashes).", setupAdminKeyList},
-	{"audit", "admin audit [--limit N]", "List the changes made through the admin interface, newest first.", setupAdminAudit},
+	{name: "login", usage: "admin login [--url URL] [--api-key-stdin]", help: "Ask for the admin key (typed without echo, or from stdin), check it against the admin interface, and only then save it to the obs-cli config directory (admin.key, mode 0600) with the address.", setup: setupAdminLogin, local: true},
+	{name: "logout", usage: "admin logout", help: "Forget the saved admin key and address.", setup: setupAdminLogout, local: true},
+	{name: "whoami", usage: "admin whoami", help: "Show the admin key in use and when it expires.", setup: setupAdminWhoami},
+	{name: "backup", usage: "admin backup --space S [-o FILE]", help: "Download a git bundle of every ref of a space (consistent: taken under the space's write lock). Default file obs-srv-<space>-YYYY-MM-DD.bundle.", setup: setupAdminBackup(false)},
+	{name: "archive", usage: "admin archive --space S [-o FILE]", help: "Download a tar.gz of the space directory, including the files git does not track (consistent: taken under the space's write lock). Default file obs-srv-<space>-YYYY-MM-DD.tar.gz.", setup: setupAdminBackup(true)},
+	{name: "space add", usage: "admin space add <name> [--description D]", help: "Create a space (a directory, a git repository and an index of its own) and serve it at once.", setup: setupAdminSpaceAdd},
+	{name: "space update", usage: "admin space update <name> --description D", help: "Change a space's description.", setup: setupAdminSpaceUpdate},
+	{name: "space remove", usage: "admin space remove <name> [--force]", help: "Stop serving a space. Its data stays on disk. Refused while keys are bound to it, unless --force, which unbinds them.", setup: setupAdminSpaceRemove},
+	{name: "space list", usage: "admin space list", help: "List the spaces.", setup: setupAdminSpaceList},
+	{name: "user add", usage: "admin user add <name>", help: "Create a user (the git author of what its keys write).", setup: setupAdminUserAdd},
+	{name: "user disable", usage: "admin user disable <name>", help: "Disable a user: its keys stop working at once.", setup: setupAdminUserSet(true)},
+	{name: "user enable", usage: "admin user enable <name>", help: "Enable a disabled user.", setup: setupAdminUserSet(false)},
+	{name: "user list", usage: "admin user list", help: "List the users.", setup: setupAdminUserList},
+	{name: "key add", usage: "admin key add --user U --name N --space S [--space S]... [--expires YYYY-MM-DD]", help: "Create an API key for a user. The key is printed once.", setup: setupAdminKeyAdd},
+	{name: "key bind", usage: "admin key bind --user U --name N --space S", help: "Bind a key to one more space.", setup: setupAdminKeyBind(true)},
+	{name: "key unbind", usage: "admin key unbind --user U --name N --space S", help: "Remove a space from a key (it keeps at least one).", setup: setupAdminKeyBind(false)},
+	{name: "key revoke", usage: "admin key revoke --user U --name N", help: "Delete a key: it stops working at once.", setup: setupAdminKeyRevoke},
+	{name: "key list", usage: "admin key list", help: "List the keys (never the keys themselves or their hashes).", setup: setupAdminKeyList},
+	{name: "audit", usage: "admin audit [--limit N]", help: "List the changes made through the admin interface, newest first.", setup: setupAdminAudit},
 }
 
 func adminUsageLines() string {
@@ -63,8 +71,8 @@ func adminUsageLines() string {
 
 func adminTopUsage() string {
 	return "usage: obs-cli admin <command> [args] [--json]\n\ncommands:\n" + adminUsageLines() +
-		"\nConnection: OBS_ADMIN_URL (default " + defaultAdminURL + "), OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE (an admin key).\n" +
-		"The admin interface listens on the server's loopback address only; run this inside the container or pod, or through kubectl port-forward.\n"
+		"\nConnection: OBS_ADMIN_URL and OBS_ADMIN_KEY (or OBS_ADMIN_KEY_FILE), else the entry `obs-cli admin login` saved; the address defaults to " + defaultAdminURL + ".\n" +
+		"The admin interface is published on the host's loopback address (Docker) or reached with kubectl port-forward pod/obs-srv-0 6066 (Kubernetes).\n"
 }
 
 func findAdminCommand(args []string) (*adminCommand, []string) {
@@ -111,18 +119,20 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 	if err != nil {
 		return e.fail(usageErrorf("admin %s: %v\nusage: obs-cli %s", cmd.name, err, cmd.usage))
 	}
-	token, err := e.adminToken()
-	if err != nil {
-		return e.fail(err)
+	c := &adminCtx{env: e, json: *asJSON, out: e.stdout}
+	if !cmd.local {
+		adminURL, key, err := e.resolveAdmin(ctx)
+		if errors.Is(err, errAdminNotConfigured) {
+			adminURL, key, err = e.adminFirstRun(ctx)
+		}
+		if err != nil {
+			return e.fail(err)
+		}
+		if err := checkAdminURL(adminURL); err != nil {
+			return e.fail(err)
+		}
+		c.client = &api.AdminClient{BaseURL: adminURL, Token: key}
 	}
-	adminURL := e.getenv("OBS_ADMIN_URL")
-	if adminURL == "" {
-		adminURL = defaultAdminURL
-	}
-	if err := checkAdminURL(adminURL); err != nil {
-		return e.fail(err)
-	}
-	c := &adminCtx{env: e, client: &api.AdminClient{BaseURL: adminURL, Token: token}, json: *asJSON, out: e.stdout}
 	if err := do(ctx, c, pos); err != nil {
 		var ue *usageError
 		if errors.As(err, &ue) {
@@ -139,7 +149,7 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 func checkAdminURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return usageErrorf("OBS_ADMIN_URL %q is not a URL like %s", raw, defaultAdminURL)
+		return usageErrorf("the admin URL %q is not a URL like %s", raw, defaultAdminURL)
 	}
 	switch u.Scheme {
 	case "https":
@@ -149,27 +159,9 @@ func checkAdminURL(raw string) error {
 		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
 			return nil
 		}
-		return usageErrorf("OBS_ADMIN_URL %q: refusing to send the admin key over plain http to a non-loopback host; use https, or a port-forward to 127.0.0.1", raw)
+		return usageErrorf("the admin URL %q: refusing to send the admin key over plain http to a non-loopback host; use https, or a port-forward to 127.0.0.1", raw)
 	}
-	return usageErrorf("OBS_ADMIN_URL %q: scheme must be http (loopback only) or https", raw)
-}
-
-// adminToken reads the admin key from OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE.
-func (e *env) adminToken() (string, error) {
-	if t := strings.TrimSpace(e.getenv("OBS_ADMIN_KEY")); t != "" {
-		return t, nil
-	}
-	if f := e.getenv("OBS_ADMIN_KEY_FILE"); f != "" {
-		data, err := os.ReadFile(e.expandHome(f))
-		if err != nil {
-			return "", fmt.Errorf("read OBS_ADMIN_KEY_FILE: %w", err)
-		}
-		if t := strings.TrimSpace(string(data)); t != "" {
-			return t, nil
-		}
-		return "", usageErrorf("OBS_ADMIN_KEY_FILE %s is empty", f)
-	}
-	return "", usageErrorf("no admin key: set OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE (create one with `obs-srv admin-key gen --name NAME` on the server)")
+	return usageErrorf("the admin URL %q: scheme must be http (loopback only) or https", raw)
 }
 
 func newTab(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 2, 2, ' ', 0) }

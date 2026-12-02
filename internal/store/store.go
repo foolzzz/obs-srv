@@ -352,6 +352,18 @@ func (s *Store) markClean(paths []string) {
 	}
 }
 
+// WithWriteLock runs fn while the store's write lock (in-process and across
+// processes) is held, so no API write or external-change commit runs
+// meanwhile. Use it for a consistent snapshot of the directory.
+func (s *Store) WithWriteLock(ctx context.Context, fn func() error) error {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
+}
+
 // Maintain lets git pack loose objects when its thresholds say so. Commits
 // run with git's own auto-maintenance disabled, so the background loop calls
 // this occasionally.
