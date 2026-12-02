@@ -29,6 +29,11 @@ type History struct {
 
 // NewHistory returns the History of the config file at path.
 func NewHistory(configFile string) *History {
+	// A symlinked config file: the repository lives next to the real file and
+	// commits its content, not the link text.
+	if real, err := filepath.EvalSymlinks(configFile); err == nil {
+		configFile = real
+	}
 	dir, file := filepath.Split(configFile)
 	if dir == "" {
 		dir = "."

@@ -129,7 +129,12 @@ func (c *Config) TransactAdmins(fn func(*[]Admin) error, st Steps) (Change, erro
 func (c *Config) edit(mutate func(raw []byte) ([]byte, error), st Steps) (Change, error) {
 	editMu.Lock()
 	defer editMu.Unlock()
-	unlock, err := lockFile(c.ConfigFile + ".lock")
+	// The lock sits next to the real file, whatever name the file is reached by.
+	lockPath := c.ConfigFile
+	if real, err := filepath.EvalSymlinks(lockPath); err == nil {
+		lockPath = real
+	}
+	unlock, err := lockFile(lockPath + ".lock")
 	if err != nil {
 		return Change{}, fmt.Errorf("lock config: %w", err)
 	}

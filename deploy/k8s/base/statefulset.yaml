@@ -45,7 +45,7 @@ spec:
                 echo "config exists, seed ignored"
                 if ! obs-srv check-config "$dir/config.yaml"; then
                   echo "FATAL: $dir/config.yaml on the volume is not a valid config for this version (see above)." >&2
-                  echo "Fix it (kubectl cp it out, edit, kubectl cp it back) and restart the pod. Upgrading from an older version needs a spaces: list with a space named default; see docs/deploy.md." >&2
+                  echo "The pod cannot start, so kubectl cp from it will not work. Scale the StatefulSet to 0, start deploy/k8s/tools/import-pod.yaml on the claim, fix /vault/.obs-srv/config.yaml there, delete the helper and scale back to 1 (steps in docs/deploy.md, Upgrading an existing cluster). An upgrade needs a spaces: list with a space named default." >&2
                   exit 1
                 fi
               else

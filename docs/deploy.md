@@ -248,6 +248,22 @@ make k8s-vault-import SRC=/tmp/vault-restore SPACE=default FORCE=1 NS=obs
 
 The old files stay at the claim root until you delete them.
 
+If the init container fails on a config that is already on the volume (the pod sits in `Init:Error`), `kubectl cp` from the pod does not work because there is no running container. Fix the file through a helper pod instead:
+
+```bash
+image=$(kubectl get statefulset obs-srv -o jsonpath='{.spec.template.spec.containers[0].image}')
+kubectl scale statefulset obs-srv --replicas=0 && kubectl wait --for=delete pod/obs-srv-0 --timeout=180s
+sed "s|__IMAGE__|$image|" deploy/k8s/tools/import-pod.yaml | kubectl apply -f -
+kubectl wait --for=condition=Ready pod/obs-srv-import --timeout=180s
+kubectl cp obs-srv-import:/vault/.obs-srv/config.yaml config.yaml
+$EDITOR config.yaml                     # add spaces: with a space named default, or whatever the init log says
+kubectl cp config.yaml obs-srv-import:/vault/.obs-srv/config.yaml
+kubectl delete pod obs-srv-import
+kubectl scale statefulset obs-srv --replicas=1
+```
+
+Add `-n <namespace>` to each kubectl command if you use one. The init log (`kubectl logs obs-srv-0 -c seed-config`) shows what `obs-srv check-config` objects to.
+
 ### Import
 
 `make k8s-vault-import SRC=<dir>` does a clean import while the server is stopped. `SPACE=<name>` targets the space `/vault/<name>` (use `SPACE=default` with the base config); without it the claim root is imported, and the config directory `/vault/.obs-srv` is left alone:
