@@ -79,11 +79,12 @@ users:
 - `expires` 解析失败。
 - `admins`（见 10.1）里的名字重复、`sha256` 不合法或与别的 key 重复、`expires` 缺失或超过 365 天。
 - 配置文件位于某个 space 的目录之内。
+- 有 `callers` 但没有名为 `default` 的 space。
 
 兼容旧配置：
 
 - 没有 `spaces` 时，只有一个 space，名字是 `default`，目录就是 `OBS_VAULT_DIR`。现有部署不用搬数据。
-- `callers` 仍然可用。每个 caller 视为同名的 user，带一个同名的 key，绑定全部 space。`callers` 和 `users` 可以同时存在，名字不能冲突。
+- `callers` 仍然可用。每个 caller 视为同名的 user，带一个同名的 key，只绑定名为 `default` 的 space（没有 `spaces` 段时，那就是唯一的 space）。新增 space 不会自动授权给 caller，想让它访问别的 space，要把它迁到 `users` 里。有 `callers` 但没有名为 `default` 的 space，配置无效。`callers` 和 `users` 可以同时存在，名字不能冲突。管理接口只列出 caller，不修改。
 
 配置文件是唯一的数据来源。手工编辑和通过管理接口修改等价。
 
@@ -116,7 +117,7 @@ users:
 
 - `/healthz`：不变。
 - `/readyz`：所有 space 都就绪时返回成功，否则返回 503，响应体只有通用的 `not_ready`，不带 space 名字；哪个 space、什么原因只写日志。这两个接口不需要认证，不能泄露 space 名字。
-- `/metrics`：不再放在 API 端口上（那里返回 404），改为单独的监听，地址由 `OBS_METRICS_LISTEN` 指定，默认 `127.0.0.1:9464`，设为 `off` 关闭。指标里有 space 和 user 的名字，所以只给本机采集器用；容器内要给外部采集，由部署方显式映射该端口。
+- `/metrics`：不再放在 API 端口上（那里返回 404），改为单独的监听，地址由 `OBS_METRICS_LISTEN` 指定，二进制默认 `off`（避免端口被占或起第二个实例时启动失败），compose 和 k8s 的清单显式开启（compose 是容器内 `127.0.0.1:9464`，k8s 是 `0.0.0.0:9464`，不进 Service）。指标里有 space 和 user 的名字，所以只给本机采集器用；容器内要给外部采集，由部署方显式映射该端口。
 - `GET /v1/whoami`：返回当前 key 的信息。
 
 ```json
@@ -168,7 +169,7 @@ users:
 
 ### 10.1 形态
 
-管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，默认 `127.0.0.1:8081`，设为 `off` 则不启用。只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`）；配置成其他地址时服务拒绝启动。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，Host 只接受回环名称，带 `Origin` 的请求一律拒绝。
+管理接口是一个单独的 HTTP 监听，地址由 `OBS_ADMIN_LISTEN` 指定，二进制默认 `off`，compose 和 k8s 的清单显式设为 `127.0.0.1:8081`。只允许绑定回环地址（127.0.0.0/8、`::1`、`localhost`）；配置成其他地址时服务拒绝启动。它是独立的 `http.Server`，超时和优雅关闭与主服务一致，Host 只接受回环名称，带 `Origin` 的请求一律拒绝。
 
 管理口永远不对外发布，从服务所在的位置进去：
 
@@ -178,8 +179,12 @@ users:
 接口修改的就是配置文件：读入、修改、校验、原子写回，然后立即走第 9 节的热生效流程，调用返回时改动已经生效。应用失败（例如新 space 的目录建不出来）时，把改动前的文件内容写回并重新加载，错误返回给调用方。配置文件要放在服务可写的位置：
 
 - 本机 Docker：配置文件所在的目录以可写方式挂到 `/etc/obs-srv`（挂目录而不是单个文件，单文件挂载看不到编辑器的保存），`OBS_CONFIG=/etc/obs-srv/config.yaml`。
-- k8s：Secret 只是种子。init container 在 `/vault/.obs-srv/config.yaml` 不存在时把它复制过去，服务用 `OBS_CONFIG=/vault/.obs-srv/config.yaml`。基础配置改用显式的 `spaces`（目录默认 `/vault/<name>`），配置目录因此不在任何 space 里；之后改 Secret 不会覆盖已有配置。
+- k8s：Secret 只是种子。init container 在 `/vault/.obs-srv/config.yaml` 不存在时把它复制过去，服务用 `OBS_CONFIG=/vault/.obs-srv/config.yaml`。基础配置改用显式的 `spaces`（目录默认 `/vault/<name>`），配置目录因此不在任何 space 里；之后改 Secret 不会覆盖已有配置。init container 先对种子（以及已有的配置）运行 `obs-srv check-config <文件>`（完整校验，无副作用，出错返回非零），不合格就让 init container 失败并给出明确提示，而不是让服务反复崩溃重启。从旧版本升级，要先在 Secret 里写好 `spaces:`（含名为 `default` 的 space）。
 - 启动时，配置文件位于任何 space 的目录之内则拒绝启动：它含有 key 的哈希，会被外部改动的提交流程提交进笔记。
+
+配置文件由接口以 0600 写入（跟随符号链接，写的是目标文件），配置目录的 git 仓库只有属主可读。本机命令 `obs-srv admin-key` 在运行用户不是配置文件属主时拒绝执行（例如 sudo 之后会留下 root 属主的文件）。
+
+所有写入配置的操作（接口的和本机命令的）是同一个事务，持有同一把锁（进程内互斥加文件锁）直到整件事做完：确认历史 → 读入修改校验写回 → 重新加载 → 提交历史；重新加载或提交失败时回滚，回滚是比较后交换：只有文件内容仍是这次事务写下的才写回旧内容，否则报冲突、不覆盖别人的改动。本机命令失败时以非零状态退出，不会打印“已吊销”却没有记录。
 
 admin key 存在配置文件的 `admins` 里：`[{name, sha256, expires}]`，`expires` 必填，最长 365 天。管理接口不能读也不能改 `admins`（接口的编辑 API 只重写 `callers`、`users`、`spaces` 三段，其余原样保留）。admin key 只在管理口认证；普通 key 在管理口是 401；admin key 在主端口和未知 key 一样是 401。
 

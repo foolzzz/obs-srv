@@ -50,6 +50,11 @@ services:
     environment:
       OBS_READONLY: "${OBS_READONLY:-false}"
       OBS_CONFIG: /etc/obs-srv/config.yaml
+      # Both listeners are off in the binary and on here, loopback of the
+      # container only: nothing is published. `make admin` execs into the
+      # container for the admin interface.
+      OBS_ADMIN_LISTEN: 127.0.0.1:8081
+      OBS_METRICS_LISTEN: 127.0.0.1:9464
     volumes:
       - obs-srv-vault:/vault
       - ${OBS_CONFIG_DIR:-./config}:/etc/obs-srv

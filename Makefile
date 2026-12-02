@@ -10,6 +10,20 @@ VAULT_OWNER := 10001:10001
 # one space; without it they act on the volume root (a single-vault install).
 VAULT_PATH = /vault$(if $(SPACE),/$(SPACE))
 
+# SPACE is a path component of a command that can empty a directory, so it
+# must look like a space name: SPACE=.. would otherwise mean the whole volume.
+CHECK_SPACE = if [ -n "$(SPACE)" ] && ! printf '%s' "$(SPACE)" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$$'; then echo "SPACE must be a space name (^[a-z0-9][a-z0-9-]{0,31}$$), got '$(SPACE)'" >&2; exit 1; fi
+
+# MULTI_SH succeeds on a volume in the multi-space layout: the config
+# directory /vault/.obs-srv exists, or the root is not a git repository but
+# holds directories that are. Acting on the root of such a volume would treat
+# every space as one vault, so the destructive and backup targets then insist
+# on SPACE. $(1) is the target name; the guards need $$vol (docker) or a pod.
+MULTI_SH = [ -d /vault/.obs-srv ] || { [ ! -d /vault/.git ] && ls -d /vault/*/.git >/dev/null 2>&1; }
+GUARD_MSG = echo "$(1): this volume holds several spaces (or the config directory); say which one with SPACE=<name>" >&2; exit 1
+GUARD_DOCKER = if [ -z "$(SPACE)" ] && docker volume inspect "$$vol" >/dev/null 2>&1 && docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) sh -c '$(MULTI_SH)'; then $(call GUARD_MSG,$(1)); fi
+GUARD_K8S = if [ -z "$(SPACE)" ] && $(KUBECTL) exec $(2) -- sh -c '$(MULTI_SH)'; then $(call GUARD_MSG,$(1)); fi
+
 .PHONY: all build dist test vet lint fmt-check docker compose-up compose-down k8s-render \
 	admin admin-key k8s-admin k8s-admin-key \
 	k8s-e2e k8s-vault-import k8s-vault-backup k8s-vault-archive \
@@ -135,6 +149,7 @@ k8s-admin:
 # FORCE=1 replaces a claim that already has files.
 k8s-vault-import:
 	@set -eu; \
+	$(CHECK_SPACE); \
 	src="$(SRC)"; \
 	if [ -z "$$src" ]; then \
 		echo "k8s-vault-import: SRC is required (make k8s-vault-import SRC=<dir>)" >&2; \
@@ -157,6 +172,7 @@ k8s-vault-import:
 	trap cleanup EXIT; \
 	sed "s|__IMAGE__|$$image|" $(K8S_IMPORT_POD) | $(KUBECTL) apply -f -; \
 	$(KUBECTL) wait --for=condition=Ready pod/obs-srv-import --timeout=180s; \
+	$(call GUARD_K8S,k8s-vault-import,obs-srv-import); \
 	have=$$($(KUBECTL) exec obs-srv-import -- sh -c 'mkdir -p "$$1" && ls -A "$$1" | grep -v "^[.]obs-srv$$" | head -n 1' sh "$(K8S_VAULT)"); \
 	if [ -n "$$have" ]; then \
 		if [ "$(FORCE)" != "1" ]; then \
@@ -184,6 +200,8 @@ k8s-vault-import:
 # is obs-srv-YYYY-MM-DD.bundle in the current directory.
 k8s-vault-backup:
 	@set -eu; \
+	$(CHECK_SPACE); \
+	$(call GUARD_K8S,k8s-vault-backup,obs-srv-0); \
 	out="$(OUT)"; \
 	if [ -z "$$out" ]; then out="obs-srv-$$(date +%Y-%m-%d).bundle"; fi; \
 	tmp="$$out.tmp"; \
@@ -199,6 +217,8 @@ k8s-vault-backup:
 # files git does not track. Default OUT is obs-srv-YYYY-MM-DD.tar.gz.
 k8s-vault-archive:
 	@set -eu; \
+	$(CHECK_SPACE); \
+	$(call GUARD_K8S,k8s-vault-archive,obs-srv-0); \
 	out="$(OUT)"; \
 	if [ -z "$$out" ]; then out="obs-srv-$$(date +%Y-%m-%d).tar.gz"; fi; \
 	tmp="$$out.tmp"; \
@@ -222,6 +242,7 @@ volume_py := import json,sys; c=json.load(sys.stdin); n=(c.get("volumes") or {})
 # `docker compose down -v` then leaves it in place.
 vault-import:
 	@set -eu; \
+	$(CHECK_SPACE); \
 	src="$(SRC)"; \
 	if [ -z "$$src" ]; then \
 		echo "vault-import: SRC is required (make vault-import SRC=<dir>)" >&2; \
@@ -233,6 +254,7 @@ vault-import:
 	fi; \
 	src=$$(cd "$$src" && pwd); \
 	vol=$$($(COMPOSE) config --format json | python3 -c '$(volume_py)'); \
+	$(call GUARD_DOCKER,vault-import); \
 	if docker volume inspect "$$vol" >/dev/null 2>&1; then \
 		none=$$(docker run --rm -v "$$vol":/vault:ro $(HELPER_IMAGE) sh -c 'ls -A "$$1" 2>/dev/null | head -n 1' sh "$(VAULT_PATH)"); \
 		if [ -n "$$none" ] && [ "$(FORCE)" != "1" ]; then \
@@ -287,6 +309,7 @@ vault-import:
 # files. Copied files are owned by the user who runs make.
 vault-export:
 	@set -eu; \
+	$(CHECK_SPACE); \
 	dest="$(DEST)"; \
 	if [ -z "$$dest" ]; then \
 		echo "vault-export: DEST is required (make vault-export DEST=<dir>)" >&2; \
@@ -324,6 +347,7 @@ vault-export:
 # Default OUT is obs-srv-YYYY-MM-DD.bundle in the current directory.
 vault-backup:
 	@set -eu; \
+	$(CHECK_SPACE); \
 	out="$(OUT)"; \
 	if [ -z "$$out" ]; then out="obs-srv-$$(date +%Y-%m-%d).bundle"; fi; \
 	vol=$$($(COMPOSE) config --format json | python3 -c '$(volume_py)'); \
@@ -331,6 +355,7 @@ vault-backup:
 		echo "vault-backup: volume $$vol does not exist" >&2; \
 		exit 1; \
 	fi; \
+	$(call GUARD_DOCKER,vault-backup); \
 	tmp="$$out.tmp"; \
 	trap 'rm -f "$$tmp"' EXIT; \
 	rm -f "$$tmp"; \
@@ -348,6 +373,7 @@ vault-backup:
 # bundle leaves out. Default OUT is obs-srv-YYYY-MM-DD.tar.gz.
 vault-archive:
 	@set -eu; \
+	$(CHECK_SPACE); \
 	out="$(OUT)"; \
 	if [ -z "$$out" ]; then out="obs-srv-$$(date +%Y-%m-%d).tar.gz"; fi; \
 	vol=$$($(COMPOSE) config --format json | python3 -c '$(volume_py)'); \
@@ -355,6 +381,7 @@ vault-archive:
 		echo "vault-archive: volume $$vol does not exist" >&2; \
 		exit 1; \
 	fi; \
+	$(call GUARD_DOCKER,vault-archive); \
 	tmp="$$out.tmp"; \
 	trap 'rm -f "$$tmp"' EXIT; \
 	echo "vault-archive: writing $$out from $$vol"; \
@@ -367,6 +394,7 @@ vault-archive:
 # vault-status prints the volume size and the last three commits.
 vault-status:
 	@set -eu; \
+	$(CHECK_SPACE); \
 	vol=$$($(COMPOSE) config --format json | python3 -c '$(volume_py)'); \
 	if ! docker volume inspect "$$vol" >/dev/null 2>&1; then \
 		echo "vault-status: volume $$vol does not exist" >&2; \

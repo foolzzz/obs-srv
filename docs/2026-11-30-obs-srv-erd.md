@@ -271,8 +271,8 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 | `OBS_READONLY` | 只读模式：只建索引和提供读接口，不提交外部改动，写接口返回 403 | `false` |
 | `OBS_SCAN_INTERVAL` | 扫描间隔 | `2s` |
 | `OBS_EXTERNAL_QUIET` | 外部改动静止多久后提交 | `60s` |
-| `OBS_METRICS_LISTEN` | 指标的监听地址，`off` 关闭 | `127.0.0.1:9464` |
-| `OBS_ADMIN_LISTEN` | 管理接口的监听地址，只允许回环地址，`off` 关闭 | `127.0.0.1:8081` |
+| `OBS_METRICS_LISTEN` | 指标的监听地址，`off` 关闭。二进制默认关闭，compose 设为容器内 `127.0.0.1:9464`，k8s 设为 `0.0.0.0:9464` | `off` |
+| `OBS_ADMIN_LISTEN` | 管理接口的监听地址，只允许回环地址，`off` 关闭。二进制默认关闭，compose 和 k8s 显式设为 `127.0.0.1:8081` | `off` |
 
 启动时的行为：
 

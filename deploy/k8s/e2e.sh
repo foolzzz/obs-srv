@@ -177,6 +177,13 @@ echo "imported notes: $got"
 
 # --- 5. backup -----------------------------------------------------------
 log "5. backup bundle and archive"
+# Without SPACE the claim is in the multi-space layout: backup and archive
+# refuse, and a SPACE that is not a space name is refused before anything runs.
+if make --no-print-directory k8s-vault-backup OUT="$work/root.bundle" NS="$NS" >"$work/guard.log" 2>&1; then fail "backup of the claim root should be refused"; fi
+grep -q 'SPACE=' "$work/guard.log" || fail "the refusal does not tell the user to pass SPACE"
+if make --no-print-directory k8s-vault-archive OUT="$work/root.tar.gz" NS="$NS" >/dev/null 2>&1; then fail "archive of the claim root should be refused"; fi
+if make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=.. FORCE=1 >/dev/null 2>&1; then fail "SPACE=.. should be refused"; fi
+kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail "a refused import changed the vault"
 make --no-print-directory k8s-vault-backup OUT="$work/vault.bundle" NS="$NS" SPACE=default
 git clone -q "$work/vault.bundle" "$work/restored"
 git -C "$work/restored" log --oneline | grep -q 'e2e imported tree' || fail "bundle clone lacks the imported commit"

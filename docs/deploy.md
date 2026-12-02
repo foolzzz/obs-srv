@@ -8,7 +8,15 @@ Copy bundles off the machine that runs the service. A disk failure there takes t
 
 The compose file is `deploy/compose/docker-compose.yaml`. The project name is `obssrv`, so Compose does not claim a container that is already named `obs-srv`. The vault volume in that file is `obs-srv-vault`. Docker names it `obssrv_obs-srv-vault`. Set `COMPOSE_PROJECT_NAME` to run a second stack; the volume and containers are prefixed with that name.
 
-The server listens on `127.0.0.1:${OBS_PORT:-8080}` only. The config DIRECTORY is bind-mounted read-write at `/etc/obs-srv` (`deploy/compose/config`, holding `config.yaml`): the admin interface edits that file and keeps its history in a git repository in that directory. A single-file mount would not do, because an editor that saves by rename leaves the container looking at the old file. The process is the image user, uid 10001. A one-shot `vault-init` container chowns the volume and the config directory to `10001:10001` before `obs-srv` starts, because a new named volume is owned by root and the process must write both. On Linux this makes the directory owned by uid 10001: edit `config.yaml` through the admin interface, or with `sudo`.
+The server listens on `127.0.0.1:${OBS_PORT:-8080}` only. The config DIRECTORY is bind-mounted read-write at `/etc/obs-srv` (`deploy/compose/config`, holding `config.yaml`): the admin interface edits that file and keeps its history in a git repository in that directory. A single-file mount would not do, because an editor that saves by rename leaves the container looking at the old file. The process is the image user, uid 10001. A one-shot `vault-init` container chowns the volume and the config directory to `10001:10001` before `obs-srv` starts, because a new named volume is owned by root and the process must write both. On Linux this makes the directory, `config.yaml` (mode 0600, written that way by the server) and the `.git` directory inside it (mode 0700) owned by uid 10001, so your own user cannot read them. Use the admin interface, or reach the files as root:
+
+```bash
+sudoedit deploy/compose/config/config.yaml          # edit in place; allowed_hosts and zones need a restart
+sudo git -C deploy/compose/config log -p            # the history
+sudo chown -R "$(id -u)" deploy/compose/config      # take the directory over (the next `up` chowns it back)
+```
+
+Run `obs-srv admin-key` inside the container (`make admin-key`), never through sudo on the host: it refuses to run as a user other than the config file's owner, because root-owned files in that directory would stop the server from writing its config. On macOS Docker Desktop the file share maps ownership, so none of this is needed.
 
 ```bash
 mkdir -p deploy/compose/config
@@ -26,6 +34,8 @@ make compose-up
 ### Data targets and spaces
 
 Every `vault-*` and `k8s-vault-*` target takes `SPACE=<name>`. With it the target acts on `/vault/<name>`, one space, and `FORCE=1` replaces that subdirectory only. Without it the target acts on the volume root, which is what a single-vault install without a `spaces:` list uses. To bring a tree into a new space, import first, then register it: `make vault-import SRC=<dir> SPACE=recipes` creates `/vault/recipes`, chowns it and restarts the server, then `make admin ARGS="space add recipes --description ..."` serves it (an existing directory, with its `.git`, is used as it is). The config must already list spaces (`spaces:` in `config.yaml`).
+
+`SPACE` must be a space name (`^[a-z0-9][a-z0-9-]{0,31}$`); anything else, such as `SPACE=..`, is refused before anything runs. Without `SPACE`, `vault-import`, `vault-backup`, `vault-archive` and their `k8s-` twins refuse to act on a volume that is in the multi-space layout (the root is not itself a git repository but holds directories that are, or `/vault/.obs-srv` exists), because they would treat every space as one vault; they tell you to name the space.
 
 ### First-time import
 
@@ -98,7 +108,7 @@ Release images are multi-arch (`linux/amd64`, `linux/arm64`). The tag `latest` p
 
 ### Admin interface
 
-The admin interface (spaces, users, API keys) is a second listener on `127.0.0.1:8081` inside the container (`OBS_ADMIN_LISTEN`; `off` disables it). Compose does not publish it, so it is reachable only from inside the container. `make admin` and `make admin-key` run the commands there:
+The admin interface (spaces, users, API keys) is a second listener on `127.0.0.1:8081` inside the container (`OBS_ADMIN_LISTEN`; off by default in the binary, set by the compose file). Compose does not publish it, so it is reachable only from inside the container. `make admin` and `make admin-key` run the commands there:
 
 ```bash
 make admin-key NAME=me                      # create an admin key; printed once
@@ -204,11 +214,11 @@ The next admin change records an edit made this way as a snapshot commit authore
 
 `kubectl port-forward` clients use `localhost` or `127.0.0.1`, which the base config allows.
 
-`/healthz` and `/readyz` skip the `Host` check. `/metrics` is not on the API port: it is served on `OBS_METRICS_LISTEN` (default `127.0.0.1:9464`, `off` disables it). The probes in the StatefulSet send `Host: obs-srv` anyway.
+`/healthz` and `/readyz` skip the `Host` check. `/metrics` is not on the API port: it is served on `OBS_METRICS_LISTEN` (default `off`; compose sets `127.0.0.1:9464` inside the container and the StatefulSet `0.0.0.0:9464`). The probes in the StatefulSet send `Host: obs-srv` anyway.
 
 ### Admin interface
 
-The admin interface listens on `127.0.0.1:8081` in the pod (`OBS_ADMIN_LISTEN`). The Service and the ingress overlay do not carry that port. Two ways in:
+The admin interface listens on `127.0.0.1:8081` in the pod (`OBS_ADMIN_LISTEN`, set by the StatefulSet). The Service and the ingress overlay do not carry that port. Two ways in:
 
 ```bash
 make k8s-admin-key NAME=me NS=obs                         # create an admin key; printed once
@@ -227,7 +237,7 @@ A port-forward ends in the pod's own loopback, which is why it reaches a listene
 
 ### Upgrading an existing cluster
 
-An install from before the admin interface keeps its notes at the root of the claim (`/vault`, with its `.git`) and mounts the Secret at `/etc/obs-srv`. The new base keeps them in `/vault/default` next to the config directory, because the config file must not lie inside a space. Move the data with the targets in this file: back up first, apply the new manifests, then import the backup into the space.
+An install from before the admin interface keeps its notes at the root of the claim (`/vault`, with its `.git`) and mounts the Secret at `/etc/obs-srv`. The new base keeps them in `/vault/default` next to the config directory, because the config file must not lie inside a space. Two things must be in place before the pod starts. The Secret needs a `spaces:` list that names a space `default` (the base `config.yaml` has it): the init container runs `obs-srv check-config` on the seed and fails with a clear message if the file is not valid, for example if it has `callers` and no `spaces`, which would put the config file inside the vault. Then move the data with the targets in this file: back up first, apply the new manifests, then import the backup into the space.
 
 ```bash
 make k8s-vault-backup OUT=before-upgrade.bundle NS=obs      # old manifests still applied
@@ -317,4 +327,4 @@ export OBS_LISTEN=127.0.0.1:8080
 
 `/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. The client uses `OBS_URL` and `OBS_TOKEN`.
 
-The admin interface listens on `127.0.0.1:8081` of the same machine (`OBS_ADMIN_LISTEN`), so no container hop is needed: `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, which must be writable and outside `OBS_VAULT_DIR`), and `OBS_ADMIN_KEY=<key> ./bin/obs-cli admin key list` uses it.
+The admin interface listens on `127.0.0.1:8081` of the same machine once you set `OBS_ADMIN_LISTEN=127.0.0.1:8081` (it is off by default), so no container hop is needed: `./bin/obs-srv admin-key gen --name me` creates an admin key (it edits the file `OBS_CONFIG` points at, which must be writable and outside `OBS_VAULT_DIR`), and `OBS_ADMIN_KEY=<key> ./bin/obs-cli admin key list` uses it.

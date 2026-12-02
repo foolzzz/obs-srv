@@ -242,7 +242,7 @@ Exit codes: `0` ok, `1` other error, `2` usage or missing configuration, `3` con
 
 ## Administration
 
-Spaces, users and API keys are managed through the admin interface instead of by editing the config file. It is a second HTTP listener on `127.0.0.1:8081` inside the container (`OBS_ADMIN_LISTEN`; `off` disables it; any address that is not loopback makes the server refuse to start). Docker and Kubernetes never publish it, so you reach it from inside: the commands below run `obs-cli admin` in the container or pod.
+Spaces, users and API keys are managed through the admin interface instead of by editing the config file. It is a second HTTP listener on `127.0.0.1:8081` inside the container (`OBS_ADMIN_LISTEN`; the binary defaults to `off`, and the compose file and the Kubernetes manifests turn it on; any address that is not loopback makes the server refuse to start). Docker and Kubernetes never publish it, so you reach it from inside: the commands below run `obs-cli admin` in the container or pod.
 
 An admin key opens only this interface; it cannot read a single note, and an API key cannot open this interface. Create the first admin key on the machine that holds the config (the admin interface itself cannot create or list admin keys). The key is high entropy and shown once: it expires in 90 days unless you choose another time (`EXPIRES=30d` or `EXPIRES=2027-03-01`, at most 365 days), and the config stores only its hash. This writes it straight into a private file:
 
@@ -264,7 +264,7 @@ make admin ARGS="key revoke --user bot --name main"                  # the key s
 make admin ARGS="audit"                                              # who changed what, when, from where
 ```
 
-All commands: `make admin ARGS="help"`. They are `space add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list` and `audit` (see `obs-cli --help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. Removing a space stops serving it and leaves its data on disk. A config without a `spaces:` list serves one vault and cannot gain spaces until you list them in the file ([config keys](#configuration)).
+All commands: `make admin ARGS="help"`. They are `space add|update|remove|list`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list` and `audit` (see `obs-cli --help`). Every change is validated as a whole, written to the config file atomically and applied to the running server before the command returns; if the server cannot apply it, the file is put back. Removing a space stops serving it and leaves its data on disk. A config without a `spaces:` list serves one vault and cannot gain spaces until you list them in the file ([config keys](#configuration)). Legacy `callers` stay bound to the space named `default` only; a new space is never granted to them, and a config with `callers` needs a space named `default`.
 
 The config directory (`deploy/compose/config`) is a git repository the first admin change creates: one commit per change, authored by the admin key's name, with the operation, the target and the source address in the message, never a key or a hash. `make admin ARGS="audit"` reads it, and `git log -p` in that directory shows the diffs; restore an older file with `git checkout`. Failed attempts are only logged and counted (`obs_admin_requests_total`, `obs_admin_auth_failures_total`). Three failed admin logins from one address in a minute block that address for five minutes.
 
@@ -329,7 +329,7 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 | `OBS_VAULT_DIR` | Vault directory | `/vault` |
 | `OBS_LISTEN` | Listen address | `0.0.0.0:8080` |
 | `OBS_CONFIG` | YAML config path. It must be writable (the admin interface edits it) and must not lie inside a space | `/etc/obs-srv/config.yaml` |
-| `OBS_ADMIN_LISTEN` | Admin interface address: a loopback `host:port`, or `off`. Anything else is refused at startup | `127.0.0.1:8081` |
+| `OBS_ADMIN_LISTEN` | Admin interface address: a loopback `host:port`, or `off`. Anything else is refused at startup. Compose and the StatefulSet set `127.0.0.1:8081` | `off` |
 | `OBS_READONLY` | Read-only: index and read APIs only. Writes return 403. Out-of-band edits are not committed | `false` |
 | `OBS_SCAN_INTERVAL` | How often the vault is scanned (`time.ParseDuration`, for example `2s`) | `2s` |
 | `OBS_EXTERNAL_QUIET` | How long out-of-band edits must stay unchanged before they are committed | `60s` |
@@ -355,7 +355,7 @@ Compose interpolates these. Only `OBS_READONLY` is passed into the process. The 
 | `OBS_CONFIG_DIR` | Host directory that holds `config.yaml`, mounted read-write at `/etc/obs-srv` (the admin interface edits the file there; a single-file mount would not see an editor's save) | `deploy/compose/config` |
 | `OBS_IMAGE` | Image tag compose runs | `obs-srv:local` |
 
-`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `127.0.0.1:9464`, `off` disables it), not on the API port. `/readyz` answers 503 without naming the space that is not ready; the reason is in the log.
+`/healthz` means the process is up. `/readyz` means the index is built and the last scan finished within 30 seconds. `/metrics` is Prometheus text, served on its own listener (`OBS_METRICS_LISTEN`, default `off`; compose sets `127.0.0.1:9464` inside the container, the StatefulSet `0.0.0.0:9464`), not on the API port. `/readyz` answers 503 without naming the space that is not ready; the reason is in the log.
 
 The image runs `git config --system --add safe.directory /vault` so git accepts `/vault` when its owner is not the process uid. The named volume is chowned to uid 10001, which is the process uid. If you change `OBS_VAULT_DIR`, mark the new path safe as well.
 
