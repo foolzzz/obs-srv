@@ -35,7 +35,7 @@
 | space | 一个独立的 vault：自己的目录、git 仓库、索引、分区规则。带一段说明，写明这里放什么。必须事先创建 |
 | user | 人或系统。名字记为 git 提交的作者 |
 | api-key | 属于一个 user，绑定若干 space。绑定了的 space 可读可写，没绑定的 space 完全不可见 |
-| admin key | 只能调用管理接口，不能访问任何 space 的内容 |
+| admin key | 只能调用管理接口，不能通过 `/v1` 或 MCP 读写 space；但管理接口的备份和归档能取走任何 space 的全部内容，每次都进审计 |
 
 命名规则：
 
@@ -223,7 +223,7 @@ obs-cli admin import  --space S [--force] DIR       # 上传一个 vault 目录�
 
 第一个 admin key 在放配置文件的机器上用 `obs-srv admin-key gen --name N [--config PATH]` 创建（`--config` 默认取 `OBS_CONFIG`）：在容器里 `docker compose exec obs-srv obs-srv admin-key gen --name me`（Linux 上配置目录属于 uid 10001，只能这样），或 macOS Docker Desktop 上直接在宿主机对挂载的配置目录运行。
 
-备份走管理接口：`GET /admin/v1/backup?space=S` 流式返回该 space 全部 ref 的 git bundle，`GET /admin/v1/archive?space=S` 返回该 space 目录的 tar.gz（含 `.git` 和不进 git 的区）。一致性：服务先持有该 space 的写锁，把快照写到临时文件，释放锁，再把文件发给客户端，所以慢客户端不会阻塞写入，发出去的内容就是快照那一刻的状态。space 不存在返回 404。每次成功的调用记日志和指标（`op` 为 backup、archive），并写审计：在配置的 git 历史里加一个空提交，主题是 `space.backup <space>` 或 `space.archive <space>`，作者是 admin key 的名字，信息里带来源地址，`obs-cli admin audit` 能列出；审计写不进去时，调用在发出任何数据之前就失败。快照写在每次调用各自的私有（0700）临时目录里，下载完成、任何失败路径、以及崩溃遗留（下次启动清理）都会删除；每个 space 同时最多 2 个备份或归档，超出返回 429；下载端 30 秒不读就被断开。
+备份走管理接口：`GET /admin/v1/backup?space=S` 流式返回该 space 全部 ref 的 git bundle，`GET /admin/v1/archive?space=S` 返回该 space 目录的 tar.gz（含 `.git` 和不进 git 的区）。一致性：服务先持有该 space 的写锁，把快照写到临时文件，释放锁，再把文件发给客户端，所以慢客户端不会阻塞写入，发出去的内容就是快照那一刻的状态。space 不存在返回 404。每次成功的调用记日志和指标（`op` 为 backup、archive），并写审计：在配置的 git 历史里加一个空提交，主题是 `space.backup <space>` 或 `space.archive <space>`，作者是 admin key 的名字，信息里带来源地址，`obs-cli admin audit` 能列出；审计写不进去时，调用在发出任何数据之前就失败。审计在快照生成时写入，所以即使客户端随后中途断开，记录也在。快照写在每次调用各自的私有（0700）临时目录里，下载完成、任何失败路径、以及崩溃遗留（下次启动清理）都会删除；每个 space 同时最多 2 个备份或归档，超出返回 429；下载端 30 秒不读就被断开。
 
 导入走 `POST /admin/v1/import?space=S[&force=1]`，请求体是 vault 目录的 tar.gz（含隐藏目录和 `.git`）；`obs-cli admin import` 边打包边上传。服务端的处理：space 必须已在配置里；没有 `force` 时，space 必须是空的（只有 `.git` 和新仓库自带的 `.gitignore`），否则 409；解压到 space 目录旁边同一个卷上的临时目录，检查很严：只允许普通文件和目录，不允许绝对路径和 `..`，不允许任何链接（符号链接、硬链接），不允许重复路径，总字节数和条目数有上限（`OBS_IMPORT_MAX_BYTES` 默认 2 GiB、`OBS_IMPORT_MAX_FILES` 默认 20 万）。上传里的 `.git` 要是目录，保留历史和对象，但丢弃它的 config、hooks、`objects/info/alternates` 等（这些能指定要执行的程序），改写成最小的 config。然后只让这个 space 停止服务（其他 space 继续服务）：停后台循环、拿写锁、把旧目录改名、把解压好的目录换进来，没有 `.git` 就 `git init` 并提交，重建索引，恢复服务。任何一步失败都把旧目录换回来，旧 space 照常服务。带 `force` 且旧目录有内容时，旧目录留在原处旁边，名为 `.<space>.replaced-<时间>`，响应里写明路径，不自动清理。没有 `spaces` 段的配置里唯一的 space 就是 vault 目录本身，不能被换掉，导入会拒绝并说明原因。导入记日志和指标（`op` 为 import），不进配置的 git 历史。
 

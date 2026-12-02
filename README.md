@@ -276,7 +276,7 @@ Exit codes: `0` ok, `1` other error, `2` usage or missing configuration, `3` con
 
 Spaces, users and API keys are managed through the admin interface instead of by editing the config file. It is a second HTTP listener (`OBS_ADMIN_LISTEN`, off in the binary) on port 6066. The compose file publishes it on the host's loopback address only, `127.0.0.1:6066` (`OBS_ADMIN_PORT` changes the host port), so a plain `obs-cli admin ...` on your machine reaches it. On Kubernetes it listens on the pod's loopback and you reach it with `kubectl port-forward pod/obs-srv-0 6066`.
 
-An admin key opens only this interface; it cannot read a single note, and an API key cannot open this interface. The admin interface cannot create admin keys, so the first one is made where the config file is. The key is shown once and expires in 90 days unless you choose another time (`--expires 30d` or `--expires 2027-03-01`, at most 365 days); the config stores only its hash. Either run it inside the container, which works everywhere:
+An admin key opens only this interface, and an API key cannot open this interface. An admin key cannot read notes through the main API, but `obs-cli admin backup` and `archive` hand it every space's full content; each such read is audited. The admin interface cannot create admin keys, so the first one is made where the config file is. The key is shown once and expires in 90 days unless you choose another time (`--expires 30d` or `--expires 2027-03-01`, at most 365 days); the config stores only its hash. Either run it inside the container, which works everywhere:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yaml exec obs-srv obs-srv admin-key gen --name me

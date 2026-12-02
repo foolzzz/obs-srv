@@ -325,7 +325,7 @@ func (g *Git) CommitEmpty(ctx context.Context, author, message string) (string, 
 		"GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 	}
-	if _, err := g.run(mctx, nil, env, "commit", "-q", "--allow-empty", "-m", message); err != nil {
+	if _, err := g.run(mctx, nil, env, "commit", "-q", "--allow-empty", "--only", "-m", message); err != nil {
 		return "", err
 	}
 	return g.Head(ctx)
