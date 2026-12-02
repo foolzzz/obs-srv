@@ -65,6 +65,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            # /metrics has its own listener; it is not in the Service, so
+            # scrape the pod IP (a PodMonitor or pod annotations).
+            - name: metrics
+              containerPort: 9464
           env:
             - name: OBS_VAULT_DIR
               value: /vault
@@ -72,6 +76,8 @@ spec:
             # sibling of the spaces, never inside one.
             - name: OBS_CONFIG
               value: /vault/.obs-srv/config.yaml
+            - name: OBS_METRICS_LISTEN
+              value: 0.0.0.0:9464
             # Loopback of the pod, never published: no Service port, no
             # Ingress. Reach it with `kubectl exec` or `kubectl port-forward`.
             - name: OBS_ADMIN_LISTEN

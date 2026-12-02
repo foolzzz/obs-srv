@@ -42,6 +42,7 @@ func (s *syncBuf) String() string {
 type adminEnv struct {
 	root, cfgDir, cfgPath string
 	base, adminBase       string
+	metricsBase           string
 	logs                  *syncBuf
 	admin                 *api.AdminClient
 }
@@ -75,6 +76,11 @@ func startAdmin(t *testing.T) *adminEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.metricsBase = "http://" + mln.Addr().String()
 	base := &config.Config{
 		VaultDir: e.root, Listen: ln.Addr().String(), AdminListen: aln.Addr().String(), ConfigFile: e.cfgPath,
 		ScanInterval: 50 * time.Millisecond, ExternalQuiet: 200 * time.Millisecond,
@@ -88,7 +94,7 @@ func startAdmin(t *testing.T) *adminEnv {
 	done := make(chan error, 1)
 	go func() {
 		done <- RunWith(ctx, cfg, "e2e", Options{
-			Listener: ln, AdminListener: aln, ReloadInterval: time.Hour,
+			Listener: ln, AdminListener: aln, MetricsListener: mln, ReloadInterval: time.Hour,
 			Logger: slog.New(slog.NewJSONHandler(e.logs, nil)),
 		})
 	}()
@@ -269,7 +275,7 @@ func TestAdminAuthRateLimit(t *testing.T) {
 	// The address is now blocked, a valid key included.
 	_, err = e.admin.Spaces(ctx)
 	wantCode(t, err, api.CodeRateLimited)
-	m := fetch(t, e.base+api.PathMetrics)
+	m := fetch(t, e.metricsBase+api.PathMetrics)
 	if !strings.Contains(m, "obs_admin_auth_failures_total 3") {
 		t.Errorf("metrics lack 3 admin auth failures:\n%s", grepLines(m, "obs_admin"))
 	}
@@ -717,7 +723,7 @@ func TestAdminAuditAndNoSecretsInLogsOrHistory(t *testing.T) {
 		t.Errorf("admin requests are not logged:\n%s", e.logs.String())
 	}
 
-	m := fetch(t, e.base+api.PathMetrics)
+	m := fetch(t, e.metricsBase+api.PathMetrics)
 	for _, want := range []string{
 		`obs_admin_requests_total{op="key.add",result="ok"} 1`,
 		`obs_admin_requests_total{op="key.add",result="bad_request"} 1`,

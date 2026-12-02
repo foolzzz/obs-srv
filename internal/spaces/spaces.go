@@ -22,7 +22,22 @@ type Space struct {
 	Name        string
 	Description string
 	API         service.API
-	Ready       func() (bool, string) // nil = ready
+	Ready       func() (bool, string)  // nil = ready
+	HasZone     func(name string) bool // nil = every zone name is accepted
+}
+
+// zonesFor narrows a requested zone list to the zones this space has. ok is
+// false when zones were requested and the space has none of them.
+func (s *Space) zonesFor(requested []string) (zones []string, ok bool) {
+	if len(requested) == 0 || s.HasZone == nil {
+		return requested, true
+	}
+	for _, z := range requested {
+		if s.HasZone(z) {
+			zones = append(zones, z)
+		}
+	}
+	return zones, len(zones) > 0
 }
 
 // State is an immutable view of what the server serves. A Hub swaps whole
@@ -112,6 +127,12 @@ type recorderKey struct{}
 // WithRecorder returns a context whose requests report their space to r.
 func WithRecorder(ctx context.Context, r *Recorder) context.Context {
 	return context.WithValue(ctx, recorderKey{}, r)
+}
+
+// RecorderFrom returns the recorder in ctx, or nil.
+func RecorderFrom(ctx context.Context) *Recorder {
+	r, _ := ctx.Value(recorderKey{}).(*Recorder)
+	return r
 }
 
 func record(ctx context.Context, space string) {
@@ -245,8 +266,17 @@ func (h *Hub) Search(ctx context.Context, req api.SearchRequest) (api.SearchResp
 	record(ctx, FanOutLabel)
 	req.Limit = service.SearchLimit(req.Limit)
 	out := api.SearchResponse{Hits: []api.SearchHit{}}
+	asked := 0
 	for _, sp := range sel.spaces {
-		r, err := sp.API.Search(spaceCtx(ctx, sel), req)
+		// A zone one space lacks must not fail the search of the others.
+		zones, ok := sp.zonesFor(req.Zones)
+		if !ok {
+			continue
+		}
+		asked++
+		sreq := req
+		sreq.Zones = zones
+		r, err := sp.API.Search(spaceCtx(ctx, sel), sreq)
 		if err != nil {
 			return api.SearchResponse{}, err
 		}
@@ -255,6 +285,9 @@ func (h *Hub) Search(ctx context.Context, req api.SearchRequest) (api.SearchResp
 			out.Hits = append(out.Hits, hit)
 		}
 		out.Total += r.Total
+	}
+	if asked == 0 { // no bound space has the zone: let a space report it
+		return sel.spaces[0].API.Search(spaceCtx(ctx, sel), req)
 	}
 	sort.SliceStable(out.Hits, func(i, j int) bool {
 		a, b := out.Hits[i], out.Hits[j]
@@ -285,8 +318,16 @@ func (h *Hub) Grep(ctx context.Context, req api.GrepRequest) (api.GrepResponse, 
 	record(ctx, FanOutLabel)
 	req.Limit = service.GrepLimit(req.Limit)
 	out := api.GrepResponse{Matches: []api.GrepMatch{}}
+	asked := 0
 	for _, sp := range sel.spaces {
-		r, err := sp.API.Grep(spaceCtx(ctx, sel), req)
+		zones, ok := sp.zonesFor(req.Zones)
+		if !ok {
+			continue
+		}
+		asked++
+		greq := req
+		greq.Zones = zones
+		r, err := sp.API.Grep(spaceCtx(ctx, sel), greq)
 		if err != nil {
 			return api.GrepResponse{}, err
 		}
@@ -299,6 +340,9 @@ func (h *Hub) Grep(ctx context.Context, req api.GrepRequest) (api.GrepResponse, 
 			m.Space = sp.Name
 			out.Matches = append(out.Matches, m)
 		}
+	}
+	if asked == 0 {
+		return sel.spaces[0].API.Grep(spaceCtx(ctx, sel), req)
 	}
 	return out, nil
 }

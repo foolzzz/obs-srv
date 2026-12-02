@@ -17,6 +17,7 @@ type runFunc = func(ctx context.Context, c *runCtx, args []string) error
 
 var commands = []command{
 	{name: "status", usage: "status", help: "Show server version, note counts and the authenticated caller.", setup: setupStatus},
+	{name: "whoami", usage: "whoami", help: "Show the user and key in use, its expiry and the spaces it can use, with what each space is for.", setup: setupWhoami},
 	{name: "search", usage: "search <query...> [--obsidian] [--limit N] [--zone Z]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher. With --obsidian the query uses Obsidian search syntax (operators, \"phrases\", OR, -negation, (groups), /regex/); results are sorted by path.", setup: setupSearch},
 	{name: "grep", usage: "grep <pattern> [-i] [--zone Z]... [--glob G] [--context N] [--limit N]", help: "Regular-expression (RE2) search over lines.", setup: setupGrep},
 	{name: "ls", usage: "ls [glob] [--zone Z]...", help: "List files, optionally filtered by a doublestar glob.", setup: setupLs},
@@ -71,14 +72,15 @@ func findCommand(name string) *command {
 
 func topUsage() string {
 	var b strings.Builder
-	b.WriteString("usage: obs-cli [--vault NAME] [--json] [--url URL] [--token TOKEN] <command> [args]\n\ncommands:\n")
+	b.WriteString("usage: obs-cli [--vault NAME] [--space NAME] [--json] [--url URL] [--token TOKEN] <command> [args]\n\ncommands:\n")
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %s\n", c.usage)
 	}
 	b.WriteString("\nServer administration (spaces, users, API keys; needs an admin key, see obs-cli admin help):\n")
 	b.WriteString(adminUsageLines())
 	b.WriteString("\nConnection: --url/--token, else OBS_URL/OBS_TOKEN, else ~/.config/obs-cli/config.yaml (--vault picks an entry).\n")
-	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage, 3 conflict (re-read and retry), 4 not found.\n")
+	b.WriteString("Space: --space, else OBS_SPACE, else the config entry's space. Needed when the key is bound to several spaces (see whoami).\n")
+	b.WriteString("Exit codes: 0 ok, 1 error, 2 usage or space_required, 3 conflict (re-read and retry), 4 not found.\n")
 	return b.String()
 }
 
@@ -112,6 +114,23 @@ func setupStatus(fs *flag.FlagSet) runFunc {
 			return printJSON(c.out, resp)
 		}
 		fmt.Fprint(c.out, formatStatus(resp))
+		return nil
+	}
+}
+
+func setupWhoami(fs *flag.FlagSet) runFunc {
+	return func(ctx context.Context, c *runCtx, args []string) error {
+		if err := needArgs(args, 0, 0, "no arguments"); err != nil {
+			return err
+		}
+		resp, err := c.client.Whoami(ctx)
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprint(c.out, formatWhoami(resp))
 		return nil
 	}
 }

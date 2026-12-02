@@ -12,7 +12,7 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// Exit codes. 3 tells agents to re-read the file and retry.
+// Exit codes. 2 also covers space_required (pass --space). 3 tells agents to re-read the file and retry.
 const (
 	exitOK       = 0
 	exitError    = 1
@@ -36,6 +36,7 @@ type globalFlags struct {
 	json  bool
 	url   string
 	token string
+	space string
 }
 
 func (g *globalFlags) register(fs *flag.FlagSet) {
@@ -43,6 +44,7 @@ func (g *globalFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&g.json, "json", g.json, "print the raw JSON response")
 	fs.StringVar(&g.url, "url", g.url, "server URL (overrides OBS_URL)")
 	fs.StringVar(&g.token, "token", g.token, "bearer token (discouraged: visible in process lists; prefer OBS_TOKEN or the config file)")
+	fs.StringVar(&g.space, "space", g.space, "space to work on (overrides OBS_SPACE)")
 }
 
 // stringList is a repeatable string flag.
@@ -117,7 +119,7 @@ func run(ctx context.Context, e *env, args []string) int {
 	}
 	rc := &runCtx{
 		env:    e,
-		client: &api.Client{BaseURL: conn.URL, Token: conn.Token},
+		client: &api.Client{BaseURL: conn.URL, Token: conn.Token, Space: conn.Space},
 		json:   g.json,
 		out:    e.stdout,
 	}
@@ -173,12 +175,15 @@ func (e *env) fail(err error) int {
 	var ae *api.Error
 	if errors.As(err, &ae) {
 		fmt.Fprintf(e.stderr, "error: %s: %s\n", ae.Code, ae.Message)
-		if ae.Details != nil {
+		if ae.Details != nil && ae.Code != api.CodeSpaceRequired {
 			if b, merr := json.Marshal(ae.Details); merr == nil {
 				fmt.Fprintf(e.stderr, "details: %s\n", b)
 			}
 		}
 		switch ae.Code {
+		case api.CodeSpaceRequired:
+			printSpaceHint(e.stderr, ae)
+			return exitUsage
 		case api.CodeConflict:
 			return exitConflict
 		case api.CodeNotFound:

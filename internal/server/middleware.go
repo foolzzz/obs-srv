@@ -135,7 +135,7 @@ func (s *server) recoverPanic(next http.Handler) http.Handler {
 
 // exemptFromHostCheck lists the endpoints probes and scrapers hit directly.
 func exemptFromHostCheck(path string) bool {
-	return path == api.PathHealthz || path == api.PathReadyz || path == api.PathMetrics
+	return path == api.PathHealthz || path == api.PathReadyz
 }
 
 // hostSet is the Host allow-list, compared without port and case-insensitively.

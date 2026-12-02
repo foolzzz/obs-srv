@@ -64,7 +64,7 @@ func gitLog(t *testing.T, dir string, n int) []string {
 	return strings.Split(strings.TrimSpace(string(out)), "\n")
 }
 
-func startApp(t *testing.T) (dir, base string) {
+func startApp(t *testing.T) (dir, base, metricsBase string) {
 	t.Helper()
 	dir = t.TempDir()
 	copyTree(t, "../../testdata/vault", dir)
@@ -82,10 +82,14 @@ func startApp(t *testing.T) (dir, base string) {
 		MaxReadBytes:   config.DefaultMaxReadBytes,
 		ExternalAuthor: "external",
 	}
+	mln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- RunWith(ctx, cfg, "e2e", Options{Listener: ln, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
+		done <- RunWith(ctx, cfg, "e2e", Options{Listener: ln, MetricsListener: mln, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -107,7 +111,7 @@ func startApp(t *testing.T) (dir, base string) {
 		resp.Body.Close()
 		return resp.StatusCode == 200
 	})
-	return dir, base
+	return dir, base, "http://" + mln.Addr().String()
 }
 
 func waitFor(t *testing.T, d time.Duration, what string, ok func() bool) {
@@ -123,7 +127,7 @@ func waitFor(t *testing.T, d time.Duration, what string, ok func() bool) {
 }
 
 func TestEndToEnd(t *testing.T) {
-	dir, base := startApp(t)
+	dir, base, metricsBase := startApp(t)
 	ctx := context.Background()
 	cl := &api.Client{BaseURL: base, Token: e2eToken}
 	const watering = "codex-mem/topic/watering.md"
@@ -287,7 +291,7 @@ func TestEndToEnd(t *testing.T) {
 
 	t.Run("metrics", func(t *testing.T) {
 		scrape := func() string {
-			resp, err := http.Get(base + api.PathMetrics)
+			resp, err := http.Get(metricsBase + api.PathMetrics)
 			if err != nil {
 				t.Fatal(err)
 			}

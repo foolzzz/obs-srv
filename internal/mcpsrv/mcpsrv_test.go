@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -438,5 +439,24 @@ func TestErrorDetailsAreIncludedInToolErrors(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("error text %q missing %q", got, want)
 		}
+	}
+}
+
+func TestServerCacheSharesByInstructions(t *testing.T) {
+	c := &serverCache{m: map[string]*mcp.Server{}}
+	builds := 0
+	build := func() *mcp.Server { builds++; return newServer(&fakeService{}, "x", "i") }
+	a, b := c.get("one", build), c.get("one", build)
+	if a != b || builds != 1 {
+		t.Errorf("same instructions rebuilt the server (%d builds)", builds)
+	}
+	if c.get("two", build) == a || builds != 2 {
+		t.Error("different instructions must get their own server")
+	}
+	for i := 0; i < maxCachedServers+5; i++ {
+		c.get(fmt.Sprint("k", i), build)
+	}
+	if len(c.m) > maxCachedServers {
+		t.Errorf("cache grew to %d", len(c.m))
 	}
 }

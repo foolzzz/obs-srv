@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
+	"github.com/foolzzz/obs-srv/internal/metrics"
 	"github.com/foolzzz/obs-srv/internal/service"
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
@@ -319,7 +320,6 @@ func TestHostCheck(t *testing.T) {
 		{"star allows any", []string{"*"}, "anything.test", api.PathStatus, 200},
 		{"healthz exempt", nil, "evil.example", api.PathHealthz, 200},
 		{"readyz exempt", nil, "evil.example", api.PathReadyz, 200},
-		{"metrics exempt", nil, "evil.example", api.PathMetrics, 200},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -468,7 +468,7 @@ func TestHealthEndpoints(t *testing.T) {
 	}
 	ready, reason = false, "index not built"
 	w := h.do("GET", api.PathReadyz, "")
-	if w.Code != 503 || !strings.Contains(w.Body.String(), "index not built") {
+	if w.Code != 503 || strings.Contains(w.Body.String(), "index not built") {
 		t.Errorf("readyz not ready = %d %s", w.Code, w.Body)
 	}
 	if w := h.do("GET", api.PathHealthz, ""); w.Code != 200 {
@@ -477,13 +477,17 @@ func TestHealthEndpoints(t *testing.T) {
 }
 
 func TestMetricsExposeRequestCounters(t *testing.T) {
-	h := newHarness(t, nil)
+	m := metrics.New()
+	h := newHarness(t, func(o *Options) { o.Metrics = m })
 	h.do("POST", api.PathSearch, `{"query":"x"}`, withToken(testToken))
 	h.do("POST", api.PathSearch, `{"query":"x"}`, withToken("nope"))
-	w := h.do("GET", api.PathMetrics, "")
-	if w.Code != 200 {
-		t.Fatalf("metrics status = %d", w.Code)
+	// /metrics is not served on the API port; the app mounts the handler on
+	// its own listener.
+	if w := h.do("GET", api.PathMetrics, ""); w.Code != 404 {
+		t.Errorf("API port serves /metrics: %d", w.Code)
 	}
+	w := httptest.NewRecorder()
+	m.Handler().ServeHTTP(w, httptest.NewRequest("GET", api.PathMetrics, nil))
 	body := w.Body.String()
 	for _, want := range []string{
 		`obs_srv_requests_total{caller="alice",code="200",op="search",space="-"} 1`,

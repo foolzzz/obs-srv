@@ -143,7 +143,6 @@ func New(svc service.API, opts Options) http.Handler {
 		writeJSON(w, s.log, http.StatusOK, map[string]string{"status": "ok"})
 	}))
 	route(http.MethodGet, api.PathReadyz, "readyz", false, http.HandlerFunc(s.readyz))
-	route(http.MethodGet, api.PathMetrics, "metrics", false, s.metrics.Handler())
 	mux.Handle("/", withOp("unknown", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, s.log, api.Errorf(api.CodeNotFound, "no such route"), 0)
 	})))
@@ -160,7 +159,10 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.log, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	}
-	writeJSON(w, s.log, http.StatusServiceUnavailable, map[string]string{"status": "not_ready", "reason": reason})
+	// Probes are unauthenticated, so the body must not name spaces; the
+	// reason is in the log.
+	s.log.Warn("not ready", "reason", reason)
+	writeJSON(w, s.log, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 }
 
 // respond writes resp as JSON, or err as an error envelope.

@@ -29,6 +29,21 @@ exit code 2, connection settings are missing. Configure one of:
 Precedence: flags, then environment, then the config file. Do not pass `--token`
 on the command line. Setup steps: the README in the obs-srv repository.
 
+## Spaces
+
+A key can be bound to several spaces: separate vaults, each with a description of
+what belongs in it. A key bound to one space needs none of this.
+
+- `obs-cli whoami` lists your spaces and what each is for.
+- Pick one with `--space NAME` (or `OBS_SPACE`, or `space:` in the config entry).
+- `search` and `grep` without a space cover all your spaces; each hit shows its
+  `space`. Pass that `space` back when you read, link-check or edit the note.
+- Everything else, writes included, fails with exit code 2 and `space_required`
+  (the error lists your spaces) until you name one.
+- Before writing, choose the space whose description fits the content. If none
+  fits, use the one whose description says it is the fallback. If you are not
+  sure, ask the user. Never guess.
+
 ## Find notes
 
 - `obs-cli search <words...> [--limit N] [--zone Z] [--tag T] [--where k=v]`:
@@ -94,7 +109,7 @@ edit instead of re-reading.
   already exists. Re-read the file, redo your change on the new content, retry.
   Never retry blindly with the same sha.
 - Exit code 4: not found. Check the path with `search` or `ls`.
-- Exit code 2: usage error (bad flags or missing config). Fix the command.
+- Exit code 2: usage error (bad flags, missing config, or `space_required`: add `--space`). Fix the command.
 - Errors print as `error: <code>: <message>` on stderr; `forbidden` means the
   zone rules do not allow the operation. Do not look for a workaround.
 

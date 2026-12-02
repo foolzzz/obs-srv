@@ -188,7 +188,7 @@ The next admin change records an edit made this way as a snapshot commit authore
 
 `kubectl port-forward` clients use `localhost` or `127.0.0.1`, which the base config allows.
 
-`/healthz`, `/readyz`, and `/metrics` skip the `Host` check. The probes in the StatefulSet send `Host: obs-srv` anyway.
+`/healthz` and `/readyz` skip the `Host` check. `/metrics` is not on the API port: it is served on `OBS_METRICS_LISTEN` (default `127.0.0.1:9464`, `off` disables it). The probes in the StatefulSet send `Host: obs-srv` anyway.
 
 ### Admin interface
 
