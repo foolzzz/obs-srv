@@ -1,0 +1,149 @@
+package api
+
+import (
+	"net/http"
+	"time"
+)
+
+// The admin interface is a separate listener (loopback only) that edits the
+// config file: spaces, users and API keys. It is authenticated with an admin
+// key, which works nowhere else. Every call is JSON; listings are GET, changes
+// are POST. Errors use the same envelope as the main API.
+const (
+	PathAdminSpaces      = "/admin/v1/spaces"
+	PathAdminSpaceAdd    = "/admin/v1/space/add"
+	PathAdminSpaceUpdate = "/admin/v1/space/update"
+	PathAdminSpaceRemove = "/admin/v1/space/remove"
+	PathAdminUsers       = "/admin/v1/users"
+	PathAdminUserAdd     = "/admin/v1/user/add"
+	PathAdminUserDisable = "/admin/v1/user/disable"
+	PathAdminUserEnable  = "/admin/v1/user/enable"
+	PathAdminKeys        = "/admin/v1/keys"
+	PathAdminKeyAdd      = "/admin/v1/key/add"
+	PathAdminKeyBind     = "/admin/v1/key/bind"
+	PathAdminKeyUnbind   = "/admin/v1/key/unbind"
+	PathAdminKeyRevoke   = "/admin/v1/key/revoke"
+	PathAdminAudit       = "/admin/v1/audit"
+)
+
+// AdminSpace is a configured space.
+type AdminSpace struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Dir         string `json:"dir"`
+}
+
+// AdminSpacesResponse lists the spaces, sorted by name.
+type AdminSpacesResponse struct {
+	Spaces []AdminSpace `json:"spaces"`
+}
+
+// AdminSpaceRequest adds a space or changes the description of one. A new
+// space gets the directory <vault dir>/<name>; it is created when missing.
+type AdminSpaceRequest struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// AdminSpaceRemoveRequest stops serving a space. Its data stays on disk. The
+// call is refused while a key is bound to the space, unless Force is set,
+// which unbinds those keys first.
+type AdminSpaceRemoveRequest struct {
+	Name  string `json:"name"`
+	Force bool   `json:"force,omitempty"`
+}
+
+// AdminSpaceRemoveResponse names the space and the keys that were unbound.
+type AdminSpaceRemoveResponse struct {
+	Name    string   `json:"name"`
+	Dir     string   `json:"dir"`
+	Unbound []string `json:"unbound,omitempty"` // "user/key"
+}
+
+// AdminUser is a user. Legacy marks a caller from the config's "callers"
+// list, which the admin interface lists but does not change.
+type AdminUser struct {
+	Name     string `json:"name"`
+	Disabled bool   `json:"disabled,omitempty"`
+	Legacy   bool   `json:"legacy,omitempty"`
+	Keys     int    `json:"keys"`
+}
+
+// AdminUsersResponse lists the users, sorted by name.
+type AdminUsersResponse struct {
+	Users []AdminUser `json:"users"`
+}
+
+// AdminUserRequest names a user (add, disable, enable).
+type AdminUserRequest struct {
+	Name string `json:"name"`
+}
+
+// AdminKey is an API key as listed. The key itself and its hash are never
+// returned.
+type AdminKey struct {
+	User         string     `json:"user"`
+	Name         string     `json:"name"`
+	Spaces       []string   `json:"spaces"`
+	Expires      *time.Time `json:"expires,omitempty"`
+	Expired      bool       `json:"expired,omitempty"`
+	UserDisabled bool       `json:"user_disabled,omitempty"`
+	Legacy       bool       `json:"legacy,omitempty"`
+}
+
+// AdminKeysResponse lists the keys, sorted by user and name.
+type AdminKeysResponse struct {
+	Keys []AdminKey `json:"keys"`
+}
+
+// AdminKeyAddRequest creates a key for an existing user. Expires is optional
+// (YYYY-MM-DD or RFC 3339); the server generates the key.
+type AdminKeyAddRequest struct {
+	User    string   `json:"user"`
+	Name    string   `json:"name"`
+	Spaces  []string `json:"spaces"`
+	Expires string   `json:"expires,omitempty"`
+}
+
+// AdminKeyAddResponse carries the new key. Token is shown once; the server
+// keeps only its SHA-256.
+type AdminKeyAddResponse struct {
+	AdminKey
+	Token string `json:"token"`
+}
+
+// AdminKeyBindRequest binds a key to a space, or unbinds it (a key keeps at
+// least one space).
+type AdminKeyBindRequest struct {
+	User  string `json:"user"`
+	Name  string `json:"name"`
+	Space string `json:"space"`
+}
+
+// AdminKeyRevokeRequest removes a key.
+type AdminKeyRevokeRequest struct {
+	User string `json:"user"`
+	Name string `json:"name"`
+}
+
+// AdminAuditEntry is one change of the config file.
+type AdminAuditEntry struct {
+	Time   time.Time `json:"time"`
+	Admin  string    `json:"admin"`  // admin key name, "local" for the local command
+	Op     string    `json:"op"`     // for example key.add, space.remove
+	Target string    `json:"target"` // for example alice/laptop-agent
+	Source string    `json:"source"` // client address, or "local"
+	Commit string    `json:"commit"`
+}
+
+// AdminAuditResponse lists changes, newest first.
+type AdminAuditResponse struct {
+	Entries []AdminAuditEntry `json:"entries"`
+}
+
+// AdminClient calls the admin interface.
+type AdminClient struct {
+	BaseURL string // e.g. "http://127.0.0.1:8081"
+	Token   string // an admin key
+	HTTP    *http.Client
+}

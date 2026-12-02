@@ -40,6 +40,7 @@ func baseYAML() string {
 spaces:
   - {name: alpha, description: "Alpha notes"}
   - {name: beta, description: "Beta notes"}
+  - {name: default, description: "Default notes"}
 users:
   - name: alice
     keys:
@@ -308,9 +309,9 @@ func TestAuthOutcomes(t *testing.T) {
 			t.Errorf("metrics lack %q", want)
 		}
 	}
-	// A legacy caller is a user and key of the same name bound to every space.
+	// A legacy caller is a user and key of the same name bound to the space "default" only.
 	w, err := e.client("legacy", "").Whoami(context.Background())
-	if err != nil || w.User != "legacy" || w.Key != "legacy" || !reflect.DeepEqual(spaceNames(w.Spaces), []string{"alpha", "beta"}) {
+	if err != nil || w.User != "legacy" || w.Key != "legacy" || !reflect.DeepEqual(spaceNames(w.Spaces), []string{"default"}) {
 		t.Errorf("legacy whoami = %+v, %v", w, err)
 	}
 }
@@ -478,8 +479,8 @@ func TestGitAuthorAndHistoryKey(t *testing.T) {
 		t.Errorf("status = %+v, %v", st, err)
 	}
 	// A legacy caller keeps its old author and email.
-	writeNote(t, e.client("legacy", "alpha"), "codex-mem/topic/legacy.md", "# Legacy\n")
-	if got := gitAuthors(t, filepath.Join(e.root, "alpha")); got[0] != "legacy <legacy@obs-srv.local>" {
+	writeNote(t, e.client("legacy", "default"), "codex-mem/topic/legacy.md", "# Legacy\n")
+	if got := gitAuthors(t, filepath.Join(e.root, "default")); got[0] != "legacy <legacy@obs-srv.local>" {
 		t.Errorf("legacy author = %q", got[0])
 	}
 }

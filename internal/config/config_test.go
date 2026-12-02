@@ -67,7 +67,7 @@ func TestParseValidation(t *testing.T) {
 	users := func(keys ...string) string {
 		return "users:\n  - name: alice\n    keys:\n      - " + strings.Join(keys, "\n      - ") + "\n"
 	}
-	sp := "spaces:\n  - {name: a}\n  - {name: b}\n"
+	sp := "spaces:\n  - {name: a}\n  - {name: b}\n  - {name: default}\n"
 	tests := []struct {
 		name string
 		yaml string
@@ -98,6 +98,7 @@ func TestParseValidation(t *testing.T) {
 		{"no keys at all", sp, "at least one"},
 		{"legacy callers only", "callers:\n  - {name: c, token_sha256: " + h1 + "}\n", ""},
 		{"callers and users coexist", sp + "callers:\n  - {name: c, token_sha256: " + h1 + "}\n" + users(key("k", h2, "a")), ""},
+		{"callers without a default space", "spaces:\n  - {name: a}\ncallers:\n  - {name: c, token_sha256: " + h1 + "}\n", "callers are bound to the space \"default\""},
 		{"caller clashes with a user", sp + "callers:\n  - {name: alice, token_sha256: " + h1 + "}\n" + users(key("k", h2, "a")), "duplicate caller or user"},
 		{"caller hash clashes with a key", sp + "callers:\n  - {name: c, token_sha256: " + h1 + "}\n" + users(key("k", h1, "a")), "same sha256"},
 		{"bad space zones", "spaces:\n  - name: a\n    zones: [{name: x, prefix: \"x/\", write: nonsense}]\n" + users(key("k", h1, "a")), "zones"},
@@ -132,9 +133,9 @@ func TestSpaceDefaultsAndCompat(t *testing.T) {
 	}
 
 	// With spaces: dir defaults to <vault>/<name>, zones to the top level; a
-	// caller is bound to every space; user keys are sorted and carry expiry.
+	// caller is bound to the space "default" only; user keys are sorted and carry expiry.
 	y := "zones:\n  - {name: root, prefix: \"\", git: true, write: allow, search_default: true}\n" +
-		"spaces:\n  - {name: b, description: B}\n  - {name: a, dir: /elsewhere}\n" +
+		"spaces:\n  - {name: b, description: B}\n  - {name: a, dir: /elsewhere}\n  - {name: default}\n" +
 		"callers:\n  - {name: old, token_sha256: " + h + "}\n" +
 		"users:\n  - name: u\n    disabled: true\n    keys:\n      - {name: k, sha256: " + strings.Repeat("D", 64) + ", spaces: [b, a], expires: 2027-06-30}\n"
 	c, err = baseCfg().Parse([]byte(y))
@@ -142,12 +143,12 @@ func TestSpaceDefaultsAndCompat(t *testing.T) {
 		t.Fatal(err)
 	}
 	specs = c.SpaceSpecs()
-	if len(specs) != 2 || specs[0].Name != "a" || specs[0].Dir != "/elsewhere" || specs[1].Dir != "/vault/b" || specs[1].Description != "B" ||
+	if len(specs) != 3 || specs[0].Name != "a" || specs[0].Dir != "/elsewhere" || specs[1].Dir != "/vault/b" || specs[1].Description != "B" ||
 		len(specs[1].Zones) != 1 || specs[1].Zones[0].Name != "root" {
 		t.Errorf("specs = %+v", specs)
 	}
 	ks = c.KeySpecs()
-	if len(ks) != 2 || strings.Join(ks[0].Spaces, ",") != "a,b" {
+	if len(ks) != 2 || strings.Join(ks[0].Spaces, ",") != "default" {
 		t.Fatalf("caller keys = %+v", ks)
 	}
 	u := ks[1]

@@ -10,8 +10,9 @@
 # It deploys the base into a fresh namespace through a temporary overlay with
 # a freshly generated token, then checks: Ready, write/read/search through the
 # API, a git commit in the pod, persistence across a pod restart, clean import,
-# backup bundle and archive, and in-cluster Host header handling. The
-# namespace is deleted on exit. Nothing under deploy/k8s is modified.
+# backup bundle and archive, in-cluster Host header handling, and the admin
+# interface (admin key, key add and revoke taking effect, the config surviving
+# a pod restart). The namespace is deleted on exit. Nothing under deploy/k8s is modified.
 #
 # Variables: IMAGE, NS (default obs-e2e), PORT (local port-forward port,
 # default 18181), KEEP=1 (do not delete the namespace on exit).
@@ -55,7 +56,7 @@ git_log_has() {
 	local subject=$1 label=$2 out rc attempt
 	for attempt in 1 2 3 4 5; do
 		set +e
-		out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /vault log --oneline 2>"$work/exec.err")
+		out=$(kubectl -n "$NS" exec obs-srv-0 -- git -C /vault/default log --oneline 2>"$work/exec.err")
 		rc=$?
 		set -e
 		if [ "$rc" -eq 0 ]; then
@@ -71,7 +72,7 @@ git_log_has() {
 
 diag_git() {
 	echo "--- git state in the pod" >&2
-	kubectl -n "$NS" exec obs-srv-0 -- sh -c 'id; git -C /vault log --oneline; echo "log rc=$?"; git -C /vault rev-parse --show-toplevel HEAD; git -C /vault reflog -5; git -C /vault status --porcelain | head; ls -ln /vault /vault/.git | head -40' >&2 2>&1 || true
+	kubectl -n "$NS" exec obs-srv-0 -- sh -c 'id; git -C /vault/default log --oneline; echo "log rc=$?"; git -C /vault/default rev-parse --show-toplevel HEAD; git -C /vault/default reflog -5; git -C /vault/default status --porcelain | head; ls -ln /vault /vault/default/.git | head -40' >&2 2>&1 || true
 	kubectl -n "$NS" logs obs-srv-0 --tail=60 >&2 2>&1 || true
 }
 
@@ -97,6 +98,8 @@ mkdir -p "$overlay"
 # kustomize rejects an absolute base path, so point at it relatively.
 base=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$root/deploy/k8s/base" "$overlay")
 cat >"$overlay/config.yaml" <<EOF
+spaces:
+  - name: default
 callers:
   - name: e2e
     token_sha256: "$hash"
@@ -148,6 +151,7 @@ printf 'k8s e2e marker zebra-quartz-42\n' | "$cli" write codex-mem/e2e-note.md -
 "$cli" read codex-mem/e2e-note.md | grep -q 'zebra-quartz-42' || fail "read-back did not return the note"
 "$cli" search zebra-quartz-42 | grep -q 'codex-mem/e2e-note.md' || fail "search did not find the note"
 git_log_has "e2e write" "no commit for the write in the pod"
+kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the config was not seeded onto the volume"
 
 # --- 3. persistence ------------------------------------------------------
 log "3. persistence across pod restart"
@@ -199,13 +203,14 @@ kill "$pf_pid" 2>/dev/null || true
 wait "$pf_pid" 2>/dev/null || true
 pf_pid=""
 # Without FORCE the target must refuse, and must leave the server running.
-if make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" >"$work/refuse.log" 2>&1; then
+if make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=default >"$work/refuse.log" 2>&1; then
 	fail "import into a non-empty claim should refuse without FORCE=1"
 fi
 grep -q 'FORCE=1' "$work/refuse.log" || fail "refusal message missing FORCE=1 hint"
 kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s
-make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" FORCE=1
-kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/.git || fail ".git did not arrive"
+make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=default FORCE=1
+kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail ".git did not arrive"
+kubectl -n "$NS" exec obs-srv-0 -- test -f /vault/.obs-srv/config.yaml || fail "the import removed the config directory"
 git_log_has "e2e imported tree" "imported commit not in pod history"
 
 kubectl -n "$NS" port-forward svc/obs-srv "$PORT:8080" >"$work/pf.log" 2>&1 &
@@ -220,10 +225,17 @@ echo "imported notes: $got"
 
 # --- 5. backup -----------------------------------------------------------
 log "5. backup bundle and archive"
-make --no-print-directory k8s-vault-backup OUT="$work/vault.bundle" NS="$NS"
+# Without SPACE the claim is in the multi-space layout: backup and archive
+# refuse, and a SPACE that is not a space name is refused before anything runs.
+if make --no-print-directory k8s-vault-backup OUT="$work/root.bundle" NS="$NS" >"$work/guard.log" 2>&1; then fail "backup of the claim root should be refused"; fi
+grep -q 'SPACE=' "$work/guard.log" || fail "the refusal does not tell the user to pass SPACE"
+if make --no-print-directory k8s-vault-archive OUT="$work/root.tar.gz" NS="$NS" >/dev/null 2>&1; then fail "archive of the claim root should be refused"; fi
+if make --no-print-directory k8s-vault-import SRC="$src" NS="$NS" SPACE=.. FORCE=1 >/dev/null 2>&1; then fail "SPACE=.. should be refused"; fi
+kubectl -n "$NS" exec obs-srv-0 -- test -d /vault/default/.git || fail "a refused import changed the vault"
+make --no-print-directory k8s-vault-backup OUT="$work/vault.bundle" NS="$NS" SPACE=default
 git clone -q "$work/vault.bundle" "$work/restored"
 git -C "$work/restored" log --oneline | grep -q 'e2e imported tree' || fail "bundle clone lacks the imported commit"
-make --no-print-directory k8s-vault-archive OUT="$work/vault.tar.gz" NS="$NS"
+make --no-print-directory k8s-vault-archive OUT="$work/vault.tar.gz" NS="$NS" SPACE=default
 mkdir "$work/unpacked"
 tar -C "$work/unpacked" -xzf "$work/vault.tar.gz"
 [ -d "$work/unpacked/.git" ] || fail "archive has no .git"
@@ -244,5 +256,59 @@ code() { # code <service-dns-name>
 [ "$(code "obs-srv.$NS.svc")" = 200 ] || fail "obs-srv.$NS.svc is in allowed_hosts and should get 200"
 [ "$(code obs-srv)" = 200 ] || fail "short name obs-srv is in allowed_hosts and should get 200"
 [ "$(code "obs-srv.$NS.svc.cluster.local")" = 403 ] || fail "obs-srv.$NS.svc.cluster.local is not in allowed_hosts and should get 403"
+
+# The admin port is the pod's loopback: the Service does not carry it.
+adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \
+	--image="$curl_img" --command -- \
+	curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://obs-srv:8081/admin/v1/spaces" 2>/dev/null || true)
+[ "$adm" != 200 ] && [ "$adm" != 401 ] || fail "the admin port answered through the Service (HTTP $adm)"
+
+# --- 7. admin interface ---------------------------------------------------
+log "7. admin interface"
+# The admin key is created in the pod; it reaches the CLI over stdin, not argv.
+out=$(make --no-print-directory k8s-admin-key NS="$NS" NAME=e2e-admin EXPIRES=30d)
+OBS_ADMIN_KEY=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
+export OBS_ADMIN_KEY
+[ -n "$OBS_ADMIN_KEY" ] || fail "no admin key printed"
+# The server notices the new admin key at its next config poll (every 5s). Wait
+# it out: failed attempts count toward the admin rate limit.
+sleep 7
+adm() { make --no-print-directory k8s-admin NS="$NS" ARGS="$*"; }
+adm user add e2e-bot >/dev/null
+newkey=$(adm key add --user e2e-bot --name k1 --space default | awk '/^key:/ {print $2}')
+[ -n "$newkey" ] || fail "key add printed no key"
+# Used over the main port at once, with no restart.
+st=$(OBS_API_KEY="$newkey" "$cli" status)
+grep -q 'e2e-bot' <<<"$st" || fail "the new key does not work"
+# The tree imported into the space "default" is readable through a key bound to it.
+note=$(OBS_API_KEY="$newkey" "$cli" read codex-mem/cooking/sourdough.md)
+grep -q 'sourdough' <<<"$note" || fail "the imported note is not readable through the new key"
+list=$(adm key list)
+grep -q 'e2e-bot' <<<"$list" || fail "key list lacks the new key"
+if grep -qF "$newkey" <<<"$list"; then fail "key list shows the key"; fi
+# An admin key is no API key, and an API key is no admin key.
+if OBS_API_KEY="$OBS_ADMIN_KEY" "$cli" status >/dev/null 2>&1; then fail "an admin key worked on the main port"; fi
+if OBS_ADMIN_KEY="$newkey" make --no-print-directory k8s-admin NS="$NS" ARGS="key list" >/dev/null 2>&1; then fail "an API key worked on the admin interface"; fi
+adm key revoke --user e2e-bot --name k1 >/dev/null
+revoked=""
+for _ in $(seq 1 10); do
+	if ! OBS_API_KEY="$newkey" "$cli" status >/dev/null 2>&1; then revoked=1; break; fi
+	sleep 1
+done
+[ -n "$revoked" ] || fail "the revoked key still works after 10s"
+audit=$(adm audit)
+grep -q 'key.revoke' <<<"$audit" || fail "audit lacks the revoke"
+adm key add --user e2e-bot --name k2 --space default >/dev/null
+# The config lives on the volume: a restart keeps it and the seed does not overwrite it.
+kill "$pf_pid" 2>/dev/null || true
+wait "$pf_pid" 2>/dev/null || true
+pf_pid=""
+kubectl -n "$NS" delete pod obs-srv-0 --wait=true
+kubectl -n "$NS" rollout status statefulset/obs-srv --timeout=240s
+kubectl -n "$NS" wait --for=condition=Ready pod/obs-srv-0 --timeout=60s
+list=$(adm key list)
+grep -q 'e2e-bot' <<<"$list" || fail "the admin change was lost across a pod restart"
+audit=$(adm audit)
+grep -q 'key.add' <<<"$audit" || fail "the config history was lost across a pod restart"
 
 log "all checks passed"

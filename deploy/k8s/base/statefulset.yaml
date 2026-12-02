@@ -18,6 +18,58 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+      initContainers:
+        # The Secret is only the seed of the config. The live config is a file
+        # on the volume, outside every space, because the admin interface edits
+        # it (a Secret mount is read-only) and keeps its history in git. The
+        # seed is copied once; an existing config is never overwritten, so a
+        # later change of the Secret does not take effect. Change the config
+        # through the admin interface, or edit /vault/.obs-srv/config.yaml.
+        - name: seed-config
+          image: obs-srv:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            # check-config judges the file where it will live: it must not lie
+            # inside a space, and the spaces' default directories are /vault/<name>.
+            - name: OBS_VAULT_DIR
+              value: /vault
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              umask 077
+              dir=/vault/.obs-srv
+              mkdir -p "$dir"
+              if [ -f "$dir/config.yaml" ]; then
+                echo "config exists, seed ignored"
+                if ! obs-srv check-config "$dir/config.yaml"; then
+                  echo "FATAL: $dir/config.yaml on the volume is not a valid config for this version (see above)." >&2
+                  echo "The pod cannot start, so kubectl cp from it will not work. Scale the StatefulSet to 0, start deploy/k8s/tools/import-pod.yaml on the claim, fix /vault/.obs-srv/config.yaml there, delete the helper and scale back to 1 (steps in docs/deploy.md, Upgrading an existing cluster). An upgrade needs a spaces: list with a space named default." >&2
+                  exit 1
+                fi
+              else
+                cp /etc/obs-srv-seed/config.yaml "$dir/config.yaml.tmp"
+                if ! obs-srv check-config "$dir/config.yaml.tmp"; then
+                  rm -f "$dir/config.yaml.tmp"
+                  echo "FATAL: the seed config (Secret obs-srv-config) is not valid (see above). It needs a spaces: list with a space named default; see docs/deploy.md." >&2
+                  exit 1
+                fi
+                mv "$dir/config.yaml.tmp" "$dir/config.yaml"
+                echo "config seeded"
+              fi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: vault
+              mountPath: /vault
+            - name: config-seed
+              mountPath: /etc/obs-srv-seed
+              readOnly: true
       containers:
         - name: obs-srv
           image: obs-srv:latest
@@ -28,9 +80,23 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            # /metrics has its own listener; it is not in the Service, so
+            # scrape the pod IP (a PodMonitor or pod annotations).
+            - name: metrics
+              containerPort: 9464
           env:
             - name: OBS_VAULT_DIR
               value: /vault
+            # Each space lives in /vault/<name>; the config directory is a
+            # sibling of the spaces, never inside one.
+            - name: OBS_CONFIG
+              value: /vault/.obs-srv/config.yaml
+            - name: OBS_METRICS_LISTEN
+              value: 0.0.0.0:9464
+            # Loopback of the pod, never published: no Service port, no
+            # Ingress. Reach it with `kubectl exec` or `kubectl port-forward`.
+            - name: OBS_ADMIN_LISTEN
+              value: 127.0.0.1:8081
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
@@ -40,9 +106,6 @@ spec:
           volumeMounts:
             - name: vault
               mountPath: /vault
-            - name: config
-              mountPath: /etc/obs-srv
-              readOnly: true
             - name: tmp
               mountPath: /tmp
           # Dial the pod IP. Do not set httpGet.host to the Service name:
@@ -73,7 +136,7 @@ spec:
               cpu: "1"
               memory: 512Mi
       volumes:
-        - name: config
+        - name: config-seed
           secret:
             secretName: obs-srv-config
         - name: tmp
