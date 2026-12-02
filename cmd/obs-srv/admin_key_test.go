@@ -164,3 +164,51 @@ func TestAdminExpires(t *testing.T) {
 		t.Errorf("date = %q %v", got, err)
 	}
 }
+
+func TestCheckConfig(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("OBS_VAULT_DIR", root)
+	hash := strings.Repeat("a", 64)
+	write := func(dir, body string) string {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "config.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	tests := []struct {
+		name, dir, body, wantErr string
+	}{
+		{"valid", filepath.Join(root, ".obs-srv"), "spaces:\n  - {name: default}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", ""},
+		{"callers without a default space", filepath.Join(root, ".obs-srv"), "spaces:\n  - {name: notes}\ncallers:\n  - {name: c, token_sha256: " + hash + "}\n", `"default"`},
+		{"an old seed without spaces holds the config inside the vault", filepath.Join(root, ".obs-srv"), "callers:\n  - {name: c, token_sha256: " + hash + "}\n", "lies inside space"},
+		{"bad yaml", filepath.Join(root, ".obs-srv"), "callers: [\n", "parse config"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := write(tc.dir, tc.body)
+			var out bytes.Buffer
+			err := run("check-config", nil, &out, p)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+	// No side effects: nothing was created next to the vault.
+	if entries, _ := os.ReadDir(root); len(entries) != 1 || entries[0].Name() != ".obs-srv" {
+		t.Errorf("check-config touched the vault dir: %v", entries)
+	}
+	var out bytes.Buffer
+	if err := run("check-config", nil, &out); err == nil {
+		t.Error("check-config without a file succeeded")
+	}
+	if err := run("check-config", nil, &out, filepath.Join(root, "missing.yaml")); err == nil {
+		t.Error("check-config on a missing file succeeded")
+	}
+}

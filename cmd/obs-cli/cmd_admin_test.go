@@ -177,3 +177,32 @@ func TestAdminCLIErrors(t *testing.T) {
 		t.Errorf("top usage lacks the admin commands: %q", r.stdout)
 	}
 }
+
+// The admin key is never sent in clear text over a network: plain http only
+// to a loopback host.
+func TestAdminURLCheck(t *testing.T) {
+	tests := []struct {
+		url string
+		ok  bool
+	}{
+		{"http://127.0.0.1:8081", true},
+		{"http://localhost:8081", true},
+		{"http://[::1]:8081", true},
+		{"https://127.0.0.1:1", true},
+		{"http://10.0.0.5:8081", false},
+		{"http://admin.example.com", false},
+		{"http://0.0.0.0:8081", false},
+		{"ftp://127.0.0.1", false},
+		{"127.0.0.1:8081", false},
+		{"", true}, // empty means the default
+	}
+	for _, tc := range tests {
+		t.Run(tc.url, func(t *testing.T) {
+			r := runCLI(t, t.TempDir(), map[string]string{"OBS_ADMIN_URL": tc.url, "OBS_ADMIN_KEY": "obs_x"}, "", "admin", "space", "list")
+			refused := r.code == exitUsage && strings.Contains(r.stderr, "OBS_ADMIN_URL")
+			if tc.ok == refused {
+				t.Errorf("exit %d stderr %q, want refused=%v", r.code, r.stderr, !tc.ok)
+			}
+		})
+	}
+}

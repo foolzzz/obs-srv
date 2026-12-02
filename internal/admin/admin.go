@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/foolzzz/obs-srv/internal/auth"
@@ -56,7 +55,6 @@ type handler struct {
 	hist    *History
 	limiter *limiter
 	mux     *http.ServeMux
-	mu      sync.Mutex // one change at a time
 }
 
 // New returns the admin handler.
@@ -232,7 +230,8 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 		}
 		var p auth.Principal
 		var err error = &auth.Failure{Reason: auth.ReasonUnknown}
-		if tok, ok := bearer(r); ok && h.d.Admins != nil {
+		tok, hasToken := bearer(r)
+		if hasToken && h.d.Admins != nil {
 			p, err = h.d.Admins().Verify(tok, h.now())
 		}
 		if err != nil {
@@ -240,7 +239,11 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 			h.d.Metrics.AdminAuthFailure()
 			h.log.Warn("admin authentication failed", "reason", reason, "remote", ip)
 			info.result = "unauthorized"
-			if h.limiter.fail(ip) {
+			// Only a wrong key counts toward the block. A request that carries
+			// no credential at all (any local process, or a web page reaching
+			// the loopback port through a port-forward) must not be able to
+			// lock the real admin out.
+			if hasToken && h.limiter.fail(ip) {
 				info.result = "rate_limited"
 				w.Header().Set("Retry-After", strconv.Itoa(int(blockFor.Seconds())))
 				h.writeErr(w, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)

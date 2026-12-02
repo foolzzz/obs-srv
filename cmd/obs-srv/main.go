@@ -64,13 +64,23 @@ func run(cmd string, stdin io.Reader, stdout io.Writer, args ...string) error {
 		}
 		fmt.Fprintln(stdout, auth.HashToken(tok))
 		return nil
+	case "check-config":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: obs-srv check-config FILE")
+		}
+		cfg, err := config.LoadFile(args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "ok: %d spaces, %d keys\n", len(cfg.SpaceSpecs()), len(cfg.KeySpecs()))
+		return nil
 	case "admin-key":
 		return adminKey(args, stdout)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (want serve, gen-token, hash-token, admin-key or version)", cmd)
+		return fmt.Errorf("unknown command %q (want serve, gen-token, hash-token, check-config, admin-key or version)", cmd)
 	}
 }
 
@@ -112,15 +122,17 @@ func adminKey(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := config.CheckOwner(cfg.ConfigFile); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	hist := admin.NewHistory(cfg.ConfigFile)
-	if err := hist.Ensure(ctx); err != nil {
-		return err
-	}
-	var key, exp string
-	var op string
-	var ch config.Change
+	var key, exp, op string
+	// One transaction under the config lock, the same one the admin API takes:
+	// snapshot, edit, history commit. If the commit fails the file is restored
+	// and the command fails, so a printed key or "revoked" is always on record.
+	var fn func(*[]config.Admin) error
 	if args[0] == "gen" {
 		op = "admin-key.gen"
 		if exp, err = adminExpires(*expires, time.Now()); err != nil {
@@ -130,7 +142,7 @@ func adminKey(args []string, stdout io.Writer) error {
 		if key, hash, err = auth.NewKey(); err != nil {
 			return err
 		}
-		ch, err = cfg.EditAdmins(func(a *[]config.Admin) error {
+		fn = func(a *[]config.Admin) error {
 			next := (*a)[:0:0]
 			for _, e := range *a { // a new key with an existing name replaces it
 				if e.Name != *name {
@@ -139,10 +151,10 @@ func adminKey(args []string, stdout io.Writer) error {
 			}
 			*a = append(next, config.Admin{Name: *name, SHA256: hash, Expires: exp})
 			return nil
-		})
+		}
 	} else {
 		op = "admin-key.revoke"
-		ch, err = cfg.EditAdmins(func(a *[]config.Admin) error {
+		fn = func(a *[]config.Admin) error {
 			next := (*a)[:0:0]
 			for _, e := range *a {
 				if e.Name != *name {
@@ -154,15 +166,15 @@ func adminKey(args []string, stdout io.Writer) error {
 			}
 			*a = next
 			return nil
-		})
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := hist.Record(ctx, admin.LocalAuthor, op, *name, admin.LocalAuthor); err != nil {
-		if rerr := cfg.Restore(ch.Prev); rerr != nil {
-			return fmt.Errorf("%w (and restoring the config file failed: %v)", err, rerr)
 		}
+	}
+	if _, err := cfg.TransactAdmins(fn, config.Steps{
+		Ensure: func() error { return hist.Ensure(ctx) },
+		Record: func() error {
+			_, err := hist.Record(ctx, admin.LocalAuthor, op, *name, admin.LocalAuthor)
+			return err
+		},
+	}); err != nil {
 		return err
 	}
 	if args[0] == "revoke" {

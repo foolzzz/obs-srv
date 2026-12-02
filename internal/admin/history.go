@@ -47,6 +47,10 @@ func (h *History) Ensure(ctx context.Context) error {
 		if _, err := h.g.Run(ctx, "init", "-q"); err != nil {
 			return fmt.Errorf("config history: %w", err)
 		}
+		// The history holds key hashes: keep the repository to its owner.
+		if err := os.Chmod(filepath.Join(h.dir, ".git"), 0o700); err != nil {
+			return fmt.Errorf("config history: %w", err)
+		}
 		// The lock file and temp files of config edits are not history.
 		ex := filepath.Join(h.dir, ".git", "info", "exclude")
 		if err := os.MkdirAll(filepath.Dir(ex), 0o755); err == nil {

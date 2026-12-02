@@ -104,9 +104,9 @@ type Config struct {
 const (
 	DefaultVaultDir      = "/vault"
 	DefaultListen        = "0.0.0.0:8080"
-	DefaultAdminListen   = "127.0.0.1:8081"
+	DefaultAdminListen   = "off" // listeners are opt in: a second instance or a busy port must not stop the server
 	DefaultConfigFile    = "/etc/obs-srv/config.yaml"
-	DefaultMetricsListen = "127.0.0.1:9464"
+	DefaultMetricsListen = "off"
 	DefaultScanInterval  = 2 * time.Second
 	DefaultExternalQuiet = 60 * time.Second
 	DefaultMaxReadBytes  = 256 << 10
@@ -114,12 +114,19 @@ const (
 
 // Load reads env vars (OBS_VAULT_DIR, OBS_LISTEN, OBS_CONFIG, OBS_READONLY,
 // OBS_SCAN_INTERVAL, OBS_EXTERNAL_QUIET) and the YAML file they point to.
-func Load() (*Config, error) {
+func Load() (*Config, error) { return LoadFile(env("OBS_CONFIG", DefaultConfigFile)) }
+
+// LoadFile is Load for the config file at path instead of OBS_CONFIG. It has
+// no side effects: nothing is created, written or listened on, so it can
+// validate a file before it is put in place (`obs-srv check-config`). Paths
+// are judged as given, so check a file where it will live: a config file
+// inside a space directory is refused.
+func LoadFile(path string) (*Config, error) {
 	c := &Config{
 		VaultDir:      env("OBS_VAULT_DIR", DefaultVaultDir),
 		Listen:        env("OBS_LISTEN", DefaultListen),
 		AdminListen:   env("OBS_ADMIN_LISTEN", DefaultAdminListen),
-		ConfigFile:    env("OBS_CONFIG", DefaultConfigFile),
+		ConfigFile:    path,
 		ScanInterval:  DefaultScanInterval,
 		ExternalQuiet: DefaultExternalQuiet,
 		MetricsListen: env("OBS_METRICS_LISTEN", DefaultMetricsListen),
@@ -361,6 +368,9 @@ func (c *Config) validateUsers() error {
 		hashes[h] = owner
 		return nil
 	}
+	if len(c.Callers) > 0 && !spaces[DefaultSpace] {
+		return fmt.Errorf("config: callers are bound to the space %q, which is not configured; add it to spaces or move the callers to users", DefaultSpace)
+	}
 	for _, cl := range c.Callers {
 		if cl.Name == "" { // legacy callers keep their historical, looser name rule
 			return fmt.Errorf("config: caller needs a name")
@@ -474,16 +484,12 @@ type KeySpec struct {
 }
 
 // KeySpecs returns every key: those of users, plus one per legacy caller
-// (user and key of the same name, bound to every space). Call it on a
+// (user and key of the same name, bound to the space "default" only). Call it on a
 // validated config.
 func (c *Config) KeySpecs() []KeySpec {
-	var all []string
-	for _, sp := range c.SpaceSpecs() {
-		all = append(all, sp.Name)
-	}
 	var out []KeySpec
 	for _, cl := range c.Callers {
-		out = append(out, KeySpec{User: cl.Name, Key: cl.Name, SHA256: strings.ToLower(cl.TokenSHA256), Spaces: all})
+		out = append(out, KeySpec{User: cl.Name, Key: cl.Name, SHA256: strings.ToLower(cl.TokenSHA256), Spaces: []string{DefaultSpace}})
 	}
 	for _, u := range c.Users {
 		for _, k := range u.Keys {

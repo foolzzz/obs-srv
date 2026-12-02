@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -113,11 +115,14 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 	if err != nil {
 		return e.fail(err)
 	}
-	url := e.getenv("OBS_ADMIN_URL")
-	if url == "" {
-		url = defaultAdminURL
+	adminURL := e.getenv("OBS_ADMIN_URL")
+	if adminURL == "" {
+		adminURL = defaultAdminURL
 	}
-	c := &adminCtx{env: e, client: &api.AdminClient{BaseURL: url, Token: token}, json: *asJSON, out: e.stdout}
+	if err := checkAdminURL(adminURL); err != nil {
+		return e.fail(err)
+	}
+	c := &adminCtx{env: e, client: &api.AdminClient{BaseURL: adminURL, Token: token}, json: *asJSON, out: e.stdout}
 	if err := do(ctx, c, pos); err != nil {
 		var ue *usageError
 		if errors.As(err, &ue) {
@@ -126,6 +131,27 @@ func runAdmin(ctx context.Context, e *env, g *globalFlags, args []string) int {
 		return e.fail(err)
 	}
 	return exitOK
+}
+
+// checkAdminURL refuses to send the admin key in clear text over a network:
+// plain http is only for a loopback host (the port-forward or in-container
+// case); anything else must be https.
+func checkAdminURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return usageErrorf("OBS_ADMIN_URL %q is not a URL like %s", raw, defaultAdminURL)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+		return usageErrorf("OBS_ADMIN_URL %q: refusing to send the admin key over plain http to a non-loopback host; use https, or a port-forward to 127.0.0.1", raw)
+	}
+	return usageErrorf("OBS_ADMIN_URL %q: scheme must be http (loopback only) or https", raw)
 }
 
 // adminToken reads the admin key from OBS_ADMIN_KEY or OBS_ADMIN_KEY_FILE.

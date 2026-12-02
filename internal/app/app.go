@@ -110,6 +110,15 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 			return fmt.Errorf("listen admin %s: %w", cfg.AdminListen, err)
 		}
 	}
+	// "localhost" passed the string check; what it resolved to is what counts.
+	if adminLn != nil {
+		if err := requireLoopback(adminLn); err != nil {
+			_ = adminLn.Close()
+			_ = ln.Close()
+			h.stopAll()
+			return err
+		}
+	}
 	mln := opts.MetricsListener
 	if mln == nil && cfg.MetricsListen != "" {
 		var err error
@@ -215,6 +224,14 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		return nil
 	}
 	return runErr
+}
+
+// requireLoopback fails unless ln is bound to a loopback IP.
+func requireLoopback(ln net.Listener) error {
+	if a, ok := ln.Addr().(*net.TCPAddr); ok && a.IP.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("admin listener is bound to %s, which is not a loopback address; refusing to serve the admin interface there", ln.Addr())
 }
 
 // app is one space: its index, store and background loop state.

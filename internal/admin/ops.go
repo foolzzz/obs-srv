@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -20,20 +19,24 @@ func badf(format string, args ...any) *api.Error {
 	return api.Errorf(api.CodeBadRequest, format, args...)
 }
 
-// apply runs one change: edit the config file, apply it to the running
-// server, record it as one commit. If the server cannot apply the new file or
-// the commit fails, the previous file content is put back (and applied), so a
-// failed call leaves no trace. Changes are serialised.
+// apply runs one change as a transaction under the config lock: snapshot of
+// hand edits, edit, apply to the running server, history commit. If the server
+// cannot apply the new file or the commit fails, the previous file content is
+// put back (and applied) when the file is still what this change wrote, so a
+// failed call leaves no trace. The local admin-key command takes the same
+// lock, so the two never interleave.
 func (h *handler) apply(ctx context.Context, c call, op, target string, fn func(*config.Doc) error) (*config.Config, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	// Detached from the request: a change that is half done must finish or be
 	// rolled back even if the client goes away.
 	ctx = context.WithoutCancel(ctx)
-	if err := h.hist.Ensure(ctx); err != nil {
-		return nil, api.Errorf(api.CodeInternal, "%v", err)
-	}
-	ch, err := h.d.Config.EditChange(fn)
+	ch, err := h.d.Config.Transact(fn, config.Steps{
+		Ensure: func() error { return h.hist.Ensure(ctx) },
+		Apply:  h.d.Reload,
+		Record: func() error {
+			_, err := h.hist.Record(ctx, c.admin, op, target, c.source)
+			return err
+		},
+	})
 	if err != nil {
 		var inv *config.InvalidError
 		if errors.As(err, &inv) {
@@ -43,23 +46,8 @@ func (h *handler) apply(ctx context.Context, c call, op, target string, fn func(
 		if errors.As(err, &ae) {
 			return nil, ae
 		}
+		h.log.Error("admin change failed", "op", op, "err", err.Error())
 		return nil, api.Errorf(api.CodeInternal, "%v", err)
-	}
-	rollback := func(cause error) error {
-		if rerr := h.d.Config.Restore(ch.Prev); rerr != nil {
-			h.log.Error("admin: restoring the config file failed", "err", rerr.Error())
-			return api.Errorf(api.CodeInternal, "%v; restoring the previous config also failed: %v", cause, rerr)
-		}
-		if rerr := h.d.Reload(); rerr != nil {
-			h.log.Error("admin: reload after restoring the config file failed", "err", rerr.Error())
-		}
-		return api.Errorf(api.CodeInternal, "%v", cause)
-	}
-	if err := h.d.Reload(); err != nil {
-		return nil, rollback(fmt.Errorf("the server could not apply the change: %w", err))
-	}
-	if _, err := h.hist.Record(ctx, c.admin, op, target, c.source); err != nil {
-		return nil, rollback(err)
 	}
 	h.log.Info("admin change", "op", op, "target", target, "admin", c.admin, "remote", c.source)
 	return ch.Next, nil

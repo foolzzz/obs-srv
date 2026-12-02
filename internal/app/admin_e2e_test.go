@@ -425,7 +425,7 @@ func TestAdminChangesAreLive(t *testing.T) {
 
 	// Listings.
 	spaces, _ := a.Spaces(ctx)
-	if got := len(spaces.Spaces); got != 2 {
+	if got := len(spaces.Spaces); got != 3 {
 		t.Errorf("spaces = %+v", spaces)
 	}
 	users, _ := a.Users(ctx)
@@ -637,7 +637,7 @@ func TestAdminReloadFailureRestoresTheFile(t *testing.T) {
 		t.Errorf("old config no longer served: %v", err)
 	}
 	spaces, _ := e.admin.Spaces(ctx)
-	if len(spaces.Spaces) != 2 {
+	if len(spaces.Spaces) != 3 {
 		t.Errorf("spaces = %+v", spaces)
 	}
 }

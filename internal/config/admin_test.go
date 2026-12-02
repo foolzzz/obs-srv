@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -33,9 +34,16 @@ func TestAdminListenValidation(t *testing.T) {
 func TestLoadAdminListen(t *testing.T) {
 	t.Setenv("OBS_CONFIG", write(t, "callers:\n  - {name: a, token_sha256: "+hash+"}\n"))
 	c, err := Load()
-	if err != nil || c.AdminListen != DefaultAdminListen {
-		t.Fatalf("default admin listen = %q err=%v", c.AdminListen, err)
+	if err != nil || c.AdminListen != "off" || c.MetricsListen != "" {
+		t.Fatalf("the listeners must be off by default: admin %q metrics %q err=%v", c.AdminListen, c.MetricsListen, err)
 	}
+	t.Setenv("OBS_ADMIN_LISTEN", "127.0.0.1:8081")
+	t.Setenv("OBS_METRICS_LISTEN", "127.0.0.1:9464")
+	if c, err = Load(); err != nil || c.AdminListen != "127.0.0.1:8081" || c.MetricsListen != "127.0.0.1:9464" {
+		t.Fatalf("explicit listeners: admin %q metrics %q err=%v", c.AdminListen, c.MetricsListen, err)
+	}
+	t.Setenv("OBS_ADMIN_LISTEN", "")
+	t.Setenv("OBS_METRICS_LISTEN", "")
 	t.Setenv("OBS_ADMIN_LISTEN", "off")
 	if c, err = Load(); err != nil || c.AdminListen != "off" {
 		t.Fatalf("off = %q err=%v", c.AdminListen, err)
@@ -79,7 +87,7 @@ func TestAdminValidation(t *testing.T) {
 func TestConfigFileInsideASpaceIsRefused(t *testing.T) {
 	root := t.TempDir()
 	body := "callers:\n  - {name: a, token_sha256: " + hash + "}\n"
-	spaces := "spaces:\n  - {name: notes}\n"
+	spaces := "spaces:\n  - {name: notes}\n  - {name: default}\n"
 	tests := []struct {
 		name, file, body string
 		wantErr          bool
@@ -141,7 +149,7 @@ func TestEditNeverTouchesAdmins(t *testing.T) {
 	}
 }
 
-func TestEditAdminsAndRestore(t *testing.T) {
+func TestEditAdmins(t *testing.T) {
 	cfg, path := adminCfg(t, "")
 	orig, _ := os.ReadFile(path)
 	ch, err := cfg.EditAdmins(func(a *[]Admin) error {
@@ -158,11 +166,158 @@ func TestEditAdminsAndRestore(t *testing.T) {
 	if !strings.Contains(string(raw), "ops") || !strings.Contains(string(raw), "# keep me") {
 		t.Errorf("file = %s", raw)
 	}
-	if err := cfg.Restore(ch.Prev); err != nil {
+}
+
+func addOps(a *[]Admin) error {
+	*a = append(*a, Admin{Name: "ops", SHA256: h1, Expires: inDays(10)})
+	return nil
+}
+
+// A failing apply or record step restores the previous file, runs apply again
+// for the old content, and returns the step's error.
+func TestTransactRollsBackOnStepFailure(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name   string
+		steps  func(applied *int) Steps
+		applyN int
+	}{
+		{"apply fails", func(n *int) Steps {
+			return Steps{Apply: func() error {
+				*n++
+				if *n == 1 {
+					return boom
+				}
+				return nil
+			}}
+		}, 2},
+		{"record fails", func(n *int) Steps {
+			return Steps{Apply: func() error { *n++; return nil }, Record: func() error { return boom }}
+		}, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, path := adminCfg(t, "")
+			orig, _ := os.ReadFile(path)
+			var n int
+			_, err := cfg.TransactAdmins(addOps, tc.steps(&n))
+			if !errors.Is(err, boom) {
+				t.Fatalf("err = %v", err)
+			}
+			if now, _ := os.ReadFile(path); !bytes.Equal(now, orig) {
+				t.Errorf("file not restored:\n%s", now)
+			}
+			if n != tc.applyN {
+				t.Errorf("apply ran %d times, want %d (once for the change, once for the restore)", n, tc.applyN)
+			}
+		})
+	}
+}
+
+// The rollback is a compare-and-swap: if the file no longer holds what the
+// transaction wrote, someone else changed it and it must not be overwritten.
+func TestTransactRollbackIsCompareAndSwap(t *testing.T) {
+	cfg, path := adminCfg(t, "")
+	other := []byte("callers:\n  - {name: a, token_sha256: " + hash + "}\n# edited meanwhile\n")
+	_, err := cfg.TransactAdmins(addOps, Steps{
+		Apply: func() error {
+			// An outside writer (not holding the lock) lands before the step fails.
+			if err := os.WriteFile(path, other, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return errors.New("boom")
+		},
+	})
+	var ce *ConflictError
+	if !errors.As(err, &ce) {
+		t.Fatalf("err = %v, want *ConflictError", err)
+	}
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, other) {
+		t.Errorf("the other writer's content was overwritten:\n%s", now)
+	}
+}
+
+// Steps run under the lock: a second transaction waits for the first to
+// finish all of its steps, so the two never interleave.
+func TestTransactionsDoNotInterleave(t *testing.T) {
+	cfg, _ := adminCfg(t, "")
+	inFirst := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+	note := func(s string) { mu.Lock(); order = append(order, s); mu.Unlock() }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := cfg.TransactAdmins(addOps, Steps{Record: func() error {
+			note("first-record-start")
+			close(inFirst)
+			<-release
+			note("first-record-end")
+			return nil
+		}})
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	<-inFirst
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		_, err := cfg.TransactAdmins(func(a *[]Admin) error {
+			note("second-edit")
+			*a = (*a)[:0]
+			return nil
+		}, Steps{})
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-second:
+		t.Fatal("the second transaction ran while the first was still recording")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-done
+	<-second
+	if got := strings.Join(order, ","); got != "first-record-start,first-record-end,second-edit" {
+		t.Errorf("order = %s", got)
+	}
+}
+
+func TestEditFollowsSymlinkAndWrites0600(t *testing.T) {
+	cfg, path := adminCfg(t, "")
+	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if now, _ := os.ReadFile(path); !bytes.Equal(now, orig) {
-		t.Errorf("restore did not bring the file back:\n%s", now)
+	link := filepath.Join(t.TempDir(), "link.yaml")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConfigFile = link
+	if _, err := cfg.EditAdmins(addOps); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the symlink was replaced by a regular file: %v", err)
+	}
+	st, _ := os.Stat(path)
+	if st.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", st.Mode().Perm())
+	}
+	if raw, _ := os.ReadFile(path); !strings.Contains(string(raw), "ops") {
+		t.Error("the symlink's target was not updated")
+	}
+}
+
+func TestCheckOwner(t *testing.T) {
+	_, path := adminCfg(t, "")
+	if err := CheckOwner(path); err != nil {
+		t.Fatalf("own file refused: %v", err)
+	}
+	if err := checkOwner(path, os.Geteuid()+1); err == nil || !strings.Contains(err.Error(), "owned by uid") {
+		t.Errorf("a file of another user was accepted: %v", err)
 	}
 }
 
