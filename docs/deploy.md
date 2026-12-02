@@ -86,6 +86,16 @@ make compose-up
 
 `make docker` tags `obs-srv:local`. `make compose-up` runs `docker compose up -d --build`.
 
+To run a published image instead, set `OBS_IMAGE` and skip the build. `--build` would rebuild from source and tag the result with the `OBS_IMAGE` name, so do not use `make compose-up` here:
+
+```bash
+export OBS_IMAGE=ghcr.io/foolzzz/obs-srv:vX.Y.Z
+docker pull "$OBS_IMAGE"
+docker compose -f deploy/compose/docker-compose.yaml up -d --no-build
+```
+
+Release images are multi-arch (`linux/amd64`, `linux/arm64`). The tag `latest` points at the newest release that is not a prerelease.
+
 ### Admin interface
 
 The admin interface (spaces, users, API keys) is a second listener on `127.0.0.1:8081` inside the container (`OBS_ADMIN_LISTEN`; `off` disables it). Compose does not publish it, so it is reachable only from inside the container. `make admin` and `make admin-key` run the commands there:
@@ -130,7 +140,9 @@ kind load docker-image obs-srv:latest --name <cluster>
 
 For k3s, import it on the node: `docker save obs-srv:latest | sudo k3s ctr images import -`. For containerd on any node, `ctr -n k8s.io images import`.
 
-For a registry, push the image, then set the name in an overlay with kustomize `images:`. The manifests stay unchanged:
+Each release publishes `ghcr.io/foolzzz/obs-srv:<version>` (for example `v0.1.0`). Point the manifests at it with an overlay, as shown below, using `newName: ghcr.io/foolzzz/obs-srv` and `newTag: <version>`. Prefer a version tag over `latest`.
+
+For any registry, push the image, then set the name in an overlay with kustomize `images:`. The manifests stay unchanged:
 
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -139,8 +151,8 @@ resources:
   - ../../base
 images:
   - name: obs-srv
-    newName: registry.example.com/team/obs-srv
-    newTag: v1
+    newName: ghcr.io/foolzzz/obs-srv   # or your own registry
+    newTag: vX.Y.Z
 ```
 
 A private registry also needs an image pull secret on the pod. Add it with a patch.

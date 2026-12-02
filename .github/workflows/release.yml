@@ -1,0 +1,156 @@
+name: release
+
+# Push a vX.Y.Z tag to build the archives and publish a GitHub release.
+# Run the workflow by hand with a version to build and smoke-test only;
+# a manual run never creates a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, for example v0.0.0-dryrun'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+
+jobs:
+  dist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: test
+        run: go test ./...
+      - name: build archives
+        run: make dist VERSION="$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  smoke:
+    needs: dist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux_amd64
+          - runner: macos-latest
+            platform: darwin_arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: verify checksums and run the binaries
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          cd dist
+          grep "_${PLATFORM}.tar.gz" SHA256SUMS | shasum -a 256 -c -
+          archive=$(ls obs-srv_*_"${PLATFORM}".tar.gz)
+          tar -xzf "$archive"
+          dir="${archive%.tar.gz}"
+          test -f "$dir/README.md" && test -f "$dir/skills/obs-cli/SKILL.md"
+          got=$("$dir/obs-srv" version)
+          echo "obs-srv version: $got"
+          [ "$got" = "$VERSION" ]
+          "$dir/obs-cli" --help
+
+  image:
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/foolzzz/obs-srv
+    steps:
+      - uses: actions/checkout@v4
+      # The runtime stage runs apk, so the arm64 image needs emulation.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/foolzzz/obs-srv
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ env.VERSION }}
+            type=raw,value=latest,enable=${{ github.event_name == 'push' && !contains(env.VERSION, '-') }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/foolzzz/obs-srv
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ env.VERSION }}
+      - name: build amd64 image and run it
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.VERSION }}
+          load: true
+          tags: obs-srv:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: smoke test the image
+        run: |
+          set -euo pipefail
+          got=$(docker run --rm obs-srv:smoke version)
+          echo "image version: $got"
+          [ "$got" = "$VERSION" ]
+      - name: build multi-arch image (push on tags only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: [smoke, image]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          flags=""
+          case "$VERSION" in *-*) flags="--prerelease";; esac
+          gh release create "$VERSION" --title "$VERSION" --generate-notes $flags \
+            dist/*.tar.gz dist/SHA256SUMS

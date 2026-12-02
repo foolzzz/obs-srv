@@ -25,7 +25,7 @@ git clone https://github.com/foolzzz/obs-srv.git && cd obs-srv
 
 A caller is one client of the service: each agent CLI or service gets its own caller and token, and the caller name becomes the git commit author of that client's writes. The config file stores only the token's SHA-256; the client keeps the token itself.
 
-`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. Then generate a token and write the config with its hash:
+`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. To use the published image instead, skip `make docker` and run `docker pull ghcr.io/foolzzz/obs-srv:vX.Y.Z` (a release tag, see the [Releases page](https://github.com/foolzzz/obs-srv/releases)), then `export OBS_IMAGE=ghcr.io/foolzzz/obs-srv:vX.Y.Z` in every shell that runs the commands below, and start the service with `docker compose -f deploy/compose/docker-compose.yaml up -d --no-build` instead of `make compose-up` (which passes `--build` and would rebuild the image from source). Then generate a token and write the config with its hash:
 
 ```bash
 make docker
@@ -76,6 +76,26 @@ This creates the volume, copies `SRC` in (hidden directories and `.git` included
 Stop the service with `make compose-down`; the volume stays. Export, backup and restore: [Deploying obs-srv](docs/deploy.md).
 
 ### 3. Install obs-cli
+
+**Download a release.** Pick the archive for your OS and CPU on the [Releases page](https://github.com/foolzzz/obs-srv/releases): `obs-srv_<version>_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arch` `amd64` or `arm64`. Each archive holds `obs-srv`, `obs-cli`, this README, `LICENSE` and `skills/`. Example for macOS on Apple silicon (replace `TAG` with a release tag such as `v0.1.0`, and the platform to match your machine):
+
+```bash
+TAG=vX.Y.Z; VER=${TAG#v}; PLATFORM=darwin_arm64
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/obs-srv_${VER}_${PLATFORM}.tar.gz"
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/SHA256SUMS"
+grep "_${PLATFORM}.tar.gz" SHA256SUMS | shasum -a 256 -c -     # on Linux: sha256sum -c -
+tar -xzf "obs-srv_${VER}_${PLATFORM}.tar.gz"
+cd "obs-srv_${VER}_${PLATFORM}"
+mkdir -p ~/.local/bin && cp obs-cli ~/.local/bin/    # add obs-srv too for a native run
+export PATH="$PATH:$HOME/.local/bin"                 # add this line to your shell profile too
+obs-cli --help
+```
+
+With the GitHub CLI: `gh release download "$TAG" -R foolzzz/obs-srv -p "*_${PLATFORM}.tar.gz" -p SHA256SUMS`. The shasum line must print `OK`. Copy `skills/` from the extracted folder as described under "Connect AI agents".
+
+The macOS binaries are not notarized. A file downloaded with a browser may be quarantined and refuse to start; clear it with `xattr -d com.apple.quarantine obs-cli obs-srv`. Downloads with `curl` or `gh` are not quarantined.
+
+**Or build from source.**
 
 ```bash
 go install github.com/foolzzz/obs-srv/cmd/obs-cli@latest
@@ -281,7 +301,7 @@ kubectl apply -k deploy/k8s/base
 
 The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file. The Secret is only the seed: an init container copies it to `/vault/.obs-srv/config.yaml` the first time, and the server runs on that copy, which the admin interface edits (a Secret mount is read-only). A later change of the Secret does not touch a volume that already has a config. The base config lists one explicit space, `default`, stored in `/vault/default`, so the config directory sits next to the spaces and never inside one; the server refuses a config file inside a space. See [Administration](#administration) and, for an install that keeps its notes at the claim root, [Deploying obs-srv](docs/deploy.md#upgrading-an-existing-cluster). Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
 
-The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or push it to a registry and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
+The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or use the published image `ghcr.io/foolzzz/obs-srv:<version>` or push your own to a registry, and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
 
 The claim uses the cluster's default StorageClass. With no default, apply `deploy/k8s/overlays/storage-class` after naming a class in it ([details](docs/deploy.md#storage-class)).
 
@@ -349,3 +369,7 @@ From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticche
 - [Development guide](docs/dev.md): layout, contracts, tests, and the PR checklist.
 - [Design document](docs/2026-11-30-obs-srv-erd.md): full design.
 - [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian): where obs-srv deliberately behaves differently.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

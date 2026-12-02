@@ -10,7 +10,7 @@ VAULT_OWNER := 10001:10001
 # one space; without it they act on the volume root (a single-vault install).
 VAULT_PATH = /vault$(if $(SPACE),/$(SPACE))
 
-.PHONY: all build test vet lint fmt-check docker compose-up compose-down k8s-render \
+.PHONY: all build dist test vet lint fmt-check docker compose-up compose-down k8s-render \
 	admin admin-key k8s-admin k8s-admin-key \
 	k8s-e2e k8s-vault-import k8s-vault-backup k8s-vault-archive \
 	vault-import vault-export vault-backup vault-archive vault-status
@@ -21,6 +21,33 @@ build:
 	mkdir -p bin
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/obs-srv ./cmd/obs-srv
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/obs-cli ./cmd/obs-cli
+
+# dist builds release archives for linux and darwin (amd64, arm64) into dist/.
+# Usage: make dist VERSION=vX.Y.Z. Each archive holds one directory with
+# obs-srv, obs-cli, README.md, LICENSE and skills/. dist/SHA256SUMS lists their hashes.
+DIST_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+
+dist:
+	@set -eu; \
+	case "$(VERSION)" in v[0-9]*) ;; *) echo "dist: VERSION must look like vX.Y.Z (got '$(VERSION)')" >&2; exit 1;; esac; \
+	rm -rf dist; mkdir -p dist; \
+	ver="$(VERSION)"; ver="$${ver#v}"; \
+	for p in $(DIST_PLATFORMS); do \
+		os="$${p%/*}"; arch="$${p#*/}"; \
+		name="obs-srv_$${ver}_$${os}_$${arch}"; \
+		echo "dist: $$name"; \
+		mkdir -p "dist/$$name"; \
+		for c in obs-srv obs-cli; do \
+			CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "dist/$$name/$$c" "./cmd/$$c"; \
+		done; \
+		cp README.md LICENSE "dist/$$name/"; \
+		cp -R skills "dist/$$name/skills"; \
+		tar -C dist -czf "dist/$$name.tar.gz" "$$name"; \
+		rm -rf "dist/$$name"; \
+	done; \
+	cd dist; \
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum *.tar.gz > SHA256SUMS; else shasum -a 256 *.tar.gz > SHA256SUMS; fi; \
+	cat SHA256SUMS
 
 test:
 	go test -race ./...
