@@ -17,6 +17,7 @@ type loginOpts struct {
 	stdin     string
 	tty       bool
 	secret    string
+	secrets   []string // successive no-echo reads; secret serves any read after them
 }
 
 // runLogin runs the CLI in-process with HOME and XDG_CONFIG_HOME in temp dirs
@@ -38,8 +39,16 @@ func runLogin(t *testing.T, o loginOpts, args ...string) (result, *bool) {
 			}
 			return o.environ[k]
 		},
-		isTTY:      func() bool { return o.tty },
-		readSecret: func() (string, error) { *secretAsked = true; return o.secret, nil },
+		isTTY: func() bool { return o.tty },
+		readSecret: func() (string, error) {
+			*secretAsked = true
+			if len(o.secrets) > 0 {
+				s := o.secrets[0]
+				o.secrets = o.secrets[1:]
+				return s, nil
+			}
+			return o.secret, nil
+		},
 	}
 	code := run(context.Background(), e, args)
 	return result{code, out.String(), errb.String()}, secretAsked

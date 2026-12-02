@@ -79,6 +79,18 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		return err
 	}
 	recoverInterruptedImports(cfg, log)
+	if cfg.ConfigFile != "" && (opts.AdminListener != nil || (cfg.AdminListen != "" && cfg.AdminListen != "off")) {
+		// A fresh config: start with the account admin and a random initial
+		// password (in a file next to the config), changed at the first login.
+		next, pwFile, err := admin.EnsureDefaultAccount(ctx, cfg, nil)
+		switch {
+		case err != nil:
+			log.Error("could not create the initial admin account; the admin interface has no login until you create an admin key or account", "err", err.Error())
+		case pwFile != "":
+			cfg = next
+			log.Info("created the admin account admin with a random initial password; read it from the file, log in with obs-cli admin login (it asks for a new password at once) and the file is deleted", "path", pwFile)
+		}
+	}
 	m := metrics.New()
 	h := newHost(loopCtx, cfg, version, log, m)
 	if err := h.apply(cfg); err != nil {
@@ -124,7 +136,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 		case !isLoopback(adminLn):
 			log.Warn("the admin interface listens on a non-loopback address because OBS_ADMIN_ALLOW_PUBLISHED is set; "+
 				"publish this port only on a host loopback address (for example 127.0.0.1:6066:6066 in Docker), never on all interfaces: "+
-				"the admin key and the failed-login limit are then its only protection",
+				"the admin credentials and the failed-login limit are then its only protection",
 				"addr", adminLn.Addr().String())
 		}
 	}
@@ -162,6 +174,7 @@ func RunWith(ctx context.Context, cfg *config.Config, version string, opts Optio
 			Handler: admin.New(admin.Deps{
 				Config: cfg, Reload: func() error { return h.reload(true) },
 				Admins:       func() *auth.Registry { return h.admins.Load() },
+				Accounts:     func() []config.AdminAccount { return *h.accounts.Load() },
 				Space:        h.spaceData,
 				Import:       h.importSpace,
 				ImportLimits: admin.Limits{MaxBytes: cfg.ImportMaxBytes, MaxFiles: cfg.ImportMaxFiles},

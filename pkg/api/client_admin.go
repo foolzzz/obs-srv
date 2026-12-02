@@ -122,6 +122,26 @@ func (c *AdminClient) Whoami(ctx context.Context) (AdminWhoamiResponse, error) {
 	return out, err
 }
 
+// Login calls PathAdminLogin (no token needed).
+func (c *AdminClient) Login(ctx context.Context, req AdminLoginRequest) (AdminLoginResponse, error) {
+	var out AdminLoginResponse
+	err := c.c().do(ctx, http.MethodPost, PathAdminLogin, req, &out)
+	return out, err
+}
+
+// Logout calls PathAdminLogout: the session token of c ends at once.
+func (c *AdminClient) Logout(ctx context.Context) error {
+	var out struct{}
+	return c.c().do(ctx, http.MethodPost, PathAdminLogout, struct{}{}, &out)
+}
+
+// Passwd calls PathAdminPasswd (a session token is required).
+func (c *AdminClient) Passwd(ctx context.Context, req AdminPasswdRequest) (AdminPasswdResponse, error) {
+	var out AdminPasswdResponse
+	err := c.c().do(ctx, http.MethodPost, PathAdminPasswd, req, &out)
+	return out, err
+}
+
 // Backup streams the git bundle of a space (PathAdminBackup) to w and returns
 // the number of bytes written.
 func (c *AdminClient) Backup(ctx context.Context, space string, w io.Writer) (int64, error) {

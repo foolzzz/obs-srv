@@ -94,8 +94,8 @@ func TestAdminLoginRefusesAKeyFileUsedByAProfile(t *testing.T) {
 
 // The first-run prompt for the admin URL offers OBS_ADMIN_URL when it is set.
 func TestAdminLoginPromptDefaultsToOBSAdminURL(t *testing.T) {
-	adminSrv := adminWhoamiServer(t)
-	r, _ := runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "\n", secret: "obs_k", environ: map[string]string{"OBS_ADMIN_URL": adminSrv.URL}}, "admin", "login")
+	adminSrv := adminLoginServer(t, false)
+	r, _ := runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "\n\n", secret: "obs_k", environ: map[string]string{"OBS_ADMIN_URL": adminSrv.URL}}, "admin", "login")
 	if r.code != exitOK || !strings.Contains(r.stdout, "Admin URL ["+adminSrv.URL+"]") {
 		t.Fatalf("exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
