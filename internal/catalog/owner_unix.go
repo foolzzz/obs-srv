@@ -11,18 +11,25 @@ import (
 	"syscall"
 )
 
-// CheckOwner refuses to go on when the current user does not own the data
-// directory and the catalog files in it (or, before they exist, the nearest
-// existing parent). A local command run as another user (sudo, root) would
-// leave files the server cannot write, such as a root-owned WAL file.
+// CheckOwner refuses to go on when a local command would leave files in the
+// data directory that the server cannot use: the catalog files (when they
+// exist) must belong to the current user, and root may not create a catalog
+// in a directory it does not own (a new catalog file would be root's). Run
+// the command as the server's user (docker compose exec, kubectl exec), not
+// through sudo.
 func CheckOwner(dataDir string) error { return checkOwner(dataDir, os.Geteuid()) }
 
 func checkOwner(dataDir string, euid int) error {
 	path := filepath.Join(dataDir, FileName)
+	_, err := os.Lstat(path)
+	exists := err == nil
 	for _, p := range []string{path, path + "-wal", path + "-shm", path + ".lock"} {
 		if err := ownedBy(p, euid, true); err != nil {
 			return err
 		}
+	}
+	if exists || euid != 0 {
+		return nil
 	}
 	dir := dataDir
 	for {
