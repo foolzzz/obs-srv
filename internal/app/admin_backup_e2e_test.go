@@ -68,6 +68,8 @@ func TestAdminWhoami(t *testing.T) {
 }
 
 func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // the snapshots go here, so leftovers are this test's own
 	e := startAdmin(t)
 	ctx := context.Background()
 	writeNote(t, e.client(tok("both"), "alpha"), "codex-mem/topic/a.md", "# A\n\nalpha-only-words\n")
@@ -156,9 +158,13 @@ func TestAdminBackupAndArchiveOfOneSpace(t *testing.T) {
 			t.Errorf("a backup reached the config history:\n%s", h)
 		}
 	}
-	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "obs-srv-snapshot-*")); len(left) > 0 {
-		t.Errorf("snapshot files left behind: %v", left)
-	}
+	// The handler removes the snapshot right after the last byte is sent,
+	// which can be just after the client has returned.
+	waitFor(t, 5*time.Second, "snapshot files removed", func() bool {
+		left, _ := filepath.Glob(filepath.Join(tmp, "obs-srv-snapshot-*"))
+		return len(left) == 0
+	})
+
 }
 
 func keys(m map[string]string) []string {
