@@ -63,6 +63,7 @@ type SearchRequest struct {
 
 type SearchHit struct {
 	NoteMeta
+	Space        string  `json:"space,omitempty"` // space the note is in; pass it back to read or edit the note
 	Score        float64 `json:"score"`
 	MatchedTerms int     `json:"matched_terms"`
 	Snippet      string  `json:"snippet"`
@@ -85,6 +86,7 @@ type GrepRequest struct {
 }
 
 type GrepMatch struct {
+	Space  string   `json:"space,omitempty"` // space the file is in
 	Path   string   `json:"path"`
 	Zone   string   `json:"zone"`
 	Line   int      `json:"line"` // 1-based
@@ -215,7 +217,8 @@ type StaleItem struct {
 
 type CommitInfo struct {
 	Hash    string    `json:"hash"`
-	Author  string    `json:"author"`
+	Author  string    `json:"author"`        // user name, or the external author
+	Key     string    `json:"key,omitempty"` // key name that made the commit
 	Time    time.Time `json:"time"`
 	Subject string    `json:"subject"`
 }
@@ -289,5 +292,7 @@ type StatusResponse struct {
 	ReadOnly   bool      `json:"read_only"`
 	LastScan   time.Time `json:"last_scan"`
 	HeadCommit string    `json:"head_commit,omitempty"`
-	Caller     string    `json:"caller"`
+	Caller     string    `json:"caller"`          // user name
+	Key        string    `json:"key,omitempty"`   // key name
+	Space      string    `json:"space,omitempty"` // space this status describes
 }
