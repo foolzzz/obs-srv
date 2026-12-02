@@ -25,12 +25,12 @@ git clone https://github.com/foolzzz/obs-srv.git && cd obs-srv
 
 A caller is one client of the service: each agent CLI or service gets its own caller and token, and the caller name becomes the git commit author of that client's writes. The config file stores only the token's SHA-256; the client keeps the token itself.
 
-`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. Then generate a token and write the config with its hash:
+`make docker` builds the image (`obs-srv:local`, or the tag in `OBS_IMAGE` if you set one); the first build takes a few minutes. To use the published image instead, skip `make docker` and run `docker pull ghcr.io/foolzzz/obs-srv:vX.Y.Z` (a release tag, see the [Releases page](https://github.com/foolzzz/obs-srv/releases)), then `export OBS_IMAGE=ghcr.io/foolzzz/obs-srv:vX.Y.Z` in every shell that runs the commands below, and start the service with `docker compose -f deploy/compose/docker-compose.yaml up -d --no-build` instead of `make compose-up` (which passes `--build` and would rebuild the image from source). Then generate a token and write the config with its hash:
 
 ```bash
 make docker
 out=$(docker run --rm "${OBS_IMAGE:-obs-srv:local}" gen-token)
-OBS_TOKEN=$(printf '%s\n' "$out" | awk '/^token:/ {print $2}')
+OBS_API_KEY=$(printf '%s\n' "$out" | awk '/^token:/ {print $2}')
 SHA=$(printf '%s\n' "$out" | awk '/^sha256:/ {print $2}')
 cat > deploy/compose/config.yaml <<EOF
 callers:
@@ -41,14 +41,10 @@ allowed_hosts:
   - 127.0.0.1
 allowed_origins: []
 EOF
-echo "$OBS_TOKEN"
+echo "$OBS_API_KEY"
 ```
 
-The last line prints your token (43 characters). Save it now: it cannot be recovered from the hash, and it is what `OBS_TOKEN` means everywhere below. To keep it for obs-cli:
-
-```bash
-mkdir -p ~/.config/obs-cli && printf '%s' "$OBS_TOKEN" > ~/.config/obs-cli/agent.token && chmod 600 ~/.config/obs-cli/agent.token
-```
+The last line prints your token (43 characters). Save it now: it cannot be recovered from the hash, and it is the API key that `OBS_API_KEY` means everywhere below. `obs-cli login` (step 4) asks for it and stores it for you.
 
 To add a caller later, run `gen-token` again, append another entry under `callers:` in `deploy/compose/config.yaml` (see [`deploy/config.example.yaml`](deploy/config.example.yaml) for all options, including zones), and run `docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`.
 
@@ -76,6 +72,26 @@ Stop the service with `make compose-down`; the volume stays. Export, backup and 
 
 ### 3. Install obs-cli
 
+**Download a release.** Pick the archive for your OS and CPU on the [Releases page](https://github.com/foolzzz/obs-srv/releases): `obs-srv_<version>_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arch` `amd64` or `arm64`. Each archive holds `obs-srv`, `obs-cli`, this README, `LICENSE` and `skills/`. Example for macOS on Apple silicon (replace `TAG` with a release tag such as `v0.1.0`, and the platform to match your machine):
+
+```bash
+TAG=vX.Y.Z; VER=${TAG#v}; PLATFORM=darwin_arm64
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/obs-srv_${VER}_${PLATFORM}.tar.gz"
+curl -fLO "https://github.com/foolzzz/obs-srv/releases/download/$TAG/SHA256SUMS"
+grep "_${PLATFORM}.tar.gz" SHA256SUMS | shasum -a 256 -c -     # on Linux: sha256sum -c -
+tar -xzf "obs-srv_${VER}_${PLATFORM}.tar.gz"
+cd "obs-srv_${VER}_${PLATFORM}"
+mkdir -p ~/.local/bin && cp obs-cli ~/.local/bin/    # add obs-srv too for a native run
+export PATH="$PATH:$HOME/.local/bin"                 # add this line to your shell profile too
+obs-cli --help
+```
+
+With the GitHub CLI: `gh release download "$TAG" -R foolzzz/obs-srv -p "*_${PLATFORM}.tar.gz" -p SHA256SUMS`. The shasum line must print `OK`. Copy `skills/` from the extracted folder as described under "Connect AI agents".
+
+The macOS binaries are not notarized. A file downloaded with a browser may be quarantined and refuse to start; clear it with `xattr -d com.apple.quarantine obs-cli obs-srv`. Downloads with `curl` or `gh` are not quarantined.
+
+**Or build from source.**
+
 ```bash
 go install github.com/foolzzz/obs-srv/cmd/obs-cli@latest
 export PATH="$PATH:$(go env GOPATH)/bin"   # add this line to your shell profile too
@@ -85,30 +101,42 @@ which obs-cli
 
 If your Go is older than 1.25, `go install` prints `requires go >= 1.25.0; switching to go1.x` and downloads a newer toolchain automatically (needs network access; set `GOTOOLCHAIN=local` to forbid that and upgrade Go instead). `--help` prints the command list and exits 0. `which obs-cli` must print the binary you just installed; if an older `obs-cli` earlier on PATH shadows it, put `$(go env GOPATH)/bin` first. Alternatively, from the clone run `make build` and put `bin/obs-cli` on your PATH (for example `cp bin/obs-cli /usr/local/bin/`). The `obs-cli` inside the Docker image is a Linux binary: `docker cp` is fine on a Linux host, but it does not run on macOS.
 
+Whichever way you installed it, finish with `obs-cli login` (step 4).
+
 ### 4. Point obs-cli at the service
 
-Simplest, with environment variables (`OBS_TOKEN` is the token printed by `gen-token`, never the sha256):
+Run the login command. It asks for the URL and the API key (typed without echo), checks them against the server and saves them:
+
+```bash
+obs-cli login
+```
+
+It saves the key to `~/.config/obs-cli/<vault>.key` (mode 0600) and an entry to `~/.config/obs-cli/config.yaml`. Options: `--vault NAME` (entry name, default `default`), `--url URL`, and `--api-key-stdin` to read the key from stdin without any prompt (for scripts: `printf '%s' "$OBS_API_KEY" | obs-cli login --url http://127.0.0.1:8080 --api-key-stdin`). The key is never accepted as an argument and never printed. `obs-cli logout [--vault NAME]` removes an entry and its key file. A command run in a terminal with nothing configured offers to start `login` for you; agents and scripts get an error instead and never a prompt.
+
+Or, with environment variables (`OBS_API_KEY` is the key printed by `gen-token`, never the sha256):
 
 ```bash
 export OBS_URL=http://127.0.0.1:8080     # use your OBS_PORT if you changed it
-export OBS_TOKEN='<the token>'
+export OBS_API_KEY='<the key>'
 ```
 
-Or a config file, `~/.config/obs-cli/config.yaml`, which agents pick up without environment setup:
+Or write the config file yourself, `~/.config/obs-cli/config.yaml` (or `$XDG_CONFIG_HOME/obs-cli/config.yaml`):
 
 ```yaml
 default: local            # entry used when --vault is not given
 vaults:
   local:                  # pick another entry with: obs-cli --vault NAME ...
     url: http://127.0.0.1:8080
-    token_file: ~/.config/obs-cli/agent.token     # file with the token, chmod 600
-  # token_cmd runs through `sh -c` and prints the token, for example a macOS keychain item:
+    api_key_file: ~/.config/obs-cli/local.key     # file with the API key, chmod 600
+  # api_key_cmd runs through `sh -c` and prints the key, for example a macOS keychain item:
   # work:
   #   url: https://notes.example.com
-  #   token_cmd: security find-generic-password -s obs-srv -w
+  #   api_key_cmd: security find-generic-password -s obs-srv -w
 ```
 
-Each entry takes `url` plus one of `token` (plain text, discouraged), `token_file`, or `token_cmd`. Precedence: command-line flags, then `OBS_URL`/`OBS_TOKEN`, then the config file. `--vault NAME` selects a config entry and wins over the environment. Avoid `--token` (it shows in process lists).
+Each entry takes `url` plus one of `api_key` (plain text, discouraged), `api_key_file`, or `api_key_cmd`. Precedence: command-line flags, then `OBS_URL`/`OBS_API_KEY`, then the config file. `--vault NAME` selects a config entry and wins over the environment. Avoid `--api-key` (it shows in process lists).
+
+Renamed settings: this client used to call the key a token. `OBS_TOKEN`, `--token` and the entry keys `token`, `token_file` and `token_cmd` still work; `OBS_API_KEY` wins when both environment variables are set, and an entry that mixes old and new key names is rejected.
 
 ### 5. Verify
 
@@ -121,7 +149,7 @@ Optional MCP check (expect an `initialize` result naming `obs-srv`):
 
 ```bash
 curl -s http://127.0.0.1:8080/mcp \
-  -H "Authorization: Bearer $OBS_TOKEN" \
+  -H "Authorization: Bearer $OBS_API_KEY" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}'
 ```
@@ -130,7 +158,7 @@ If a step fails, see [Troubleshooting](#troubleshooting).
 
 ## Connect AI agents
 
-Give every client its own caller and token (for example `claude-code`, `codex`, `looper`), so each one is audited and revocable separately. The examples below use `$OBS_TOKEN` for the token of that client.
+Give every client its own caller and API key (for example `claude-code`, `codex`, `looper`), so each one is audited and revocable separately. The examples below use `$OBS_API_KEY` for the key of that client.
 
 ### Option 1: the obs-cli skill
 
@@ -159,11 +187,11 @@ The endpoint is streamable HTTP at `http://127.0.0.1:<port>/mcp` with the header
 ```bash
 # Claude Code: user scope (all your projects) or local scope (this project, private to you)
 claude mcp add --transport http obs http://127.0.0.1:8080/mcp \
-  --header "Authorization: Bearer $OBS_TOKEN" --scope user
+  --header "Authorization: Bearer $OBS_API_KEY" --scope user
 claude mcp list        # expect: obs: http://127.0.0.1:8080/mcp (HTTP) - ✔ Connected
 
 # Codex (the variable must be set in the environment Codex runs in)
-codex mcp add obs --url http://127.0.0.1:8080/mcp --bearer-token-env-var OBS_TOKEN
+codex mcp add obs --url http://127.0.0.1:8080/mcp --bearer-token-env-var OBS_API_KEY
 ```
 
 With `--scope project` Claude Code writes `.mcp.json` into the project and lists the server as "Pending approval" until you start `claude` there and approve it once; user and local scope connect immediately.
@@ -223,12 +251,12 @@ Exit codes: `0` ok, `1` other error, `2` usage or missing configuration, `3` con
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `error: unauthorized` / HTTP 401 | Wrong token, or `OBS_TOKEN` holds the sha256 instead of the token, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block your address for a minute |
+| `error: unauthorized` / HTTP 401 | Wrong API key, or `OBS_API_KEY` holds the sha256 instead of the key, or the config hash is not the hash of that token. Re-run `gen-token`, update `token_sha256`, restart (`docker compose -f deploy/compose/docker-compose.yaml restart obs-srv`). Ten failures in a minute block your address for a minute |
 | 403 `host not allowed` | The `Host` header is not in `allowed_hosts`. Add the host (with `:port` if it is not 80/443) to `deploy/compose/config.yaml` and restart |
 | `address already in use` on `compose-up` | Port 8080 is taken. Use another port: `OBS_PORT=8090 make compose-up`, and `OBS_URL=http://127.0.0.1:8090` for the client |
 | `volume ... already has content; re-run with FORCE=1` | The volume already holds a vault (you started the service or imported before). `FORCE=1 make vault-import SRC=...` replaces its content; leave it off to keep what is there |
 | obs-cli exit 3 | Conflict. Re-read the file, redo the edit on the new content, retry. Never retry with the old sha |
-| obs-cli exit 2, "no server configured" | Neither `OBS_URL`/`OBS_TOKEN` nor `~/.config/obs-cli/config.yaml` is set (step 4) |
+| obs-cli exit 2, "no API key configured" | Neither `OBS_URL`/`OBS_API_KEY` nor `~/.config/obs-cli/config.yaml` is set. Run `obs-cli login` (step 4) |
 | Failures under 32+ parallel clients on macOS | Docker Desktop's port forwarding drops connections; it is not obs-srv. 1 to 8 clients are fine. See [docs/deploy.md](docs/deploy.md#macos-docker-desktop) |
 
 Logs: `docker compose -f deploy/compose/docker-compose.yaml logs obs-srv` (add `-f` to follow). Logs never contain note content or tokens.
@@ -250,7 +278,7 @@ kubectl apply -k deploy/k8s/base
 
 The base is a StatefulSet (`obs-srv`, one replica) with a 1Gi `ReadWriteOnce` volume mounted at `/vault`, a ClusterIP Service on port 8080, and Secret `obs-srv-config` generated from that file and mounted at `/etc/obs-srv`. Liveness is `/healthz`. Readiness is `/readyz`. The root filesystem is read-only. `/tmp` is an emptyDir. Requests are 100m CPU and 128Mi memory. Limits are 1 CPU and 512Mi.
 
-The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or push it to a registry and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
+The image is `obs-srv:latest` with `imagePullPolicy: IfNotPresent`. Before the Pod can start, load an image under that name onto the nodes (`kind load docker-image obs-srv:latest`), or use the published image `ghcr.io/foolzzz/obs-srv:<version>` or push your own to a registry, and set the name with kustomize `images:`. Details: [Deploying obs-srv](docs/deploy.md#image).
 
 The claim uses the cluster's default StorageClass. With no default, apply `deploy/k8s/overlays/storage-class` after naming a class in it ([details](docs/deploy.md#storage-class)).
 
@@ -291,7 +319,7 @@ The process reads environment variables. Caller tokens, host checks, and zones c
 | `max_read_bytes` | Cap on a single read response. Default 262144 (256 KiB) |
 | `external_author` | Git author for commits of out-of-band edits. Default `external` |
 
-The client reads `OBS_URL` (service base URL) and `OBS_TOKEN` (the bearer token, not the hash).
+The client reads `OBS_URL` (service base URL) and `OBS_API_KEY` (the API key, not the hash).
 
 Compose interpolates these. Only `OBS_READONLY` is passed into the process. The vault is the named volume, not a host path.
 
@@ -316,3 +344,7 @@ From the repository root, `make all` runs `fmt-check`, `vet`, `lint` (`staticche
 - [Development guide](docs/dev.md): layout, contracts, tests, and the PR checklist.
 - [Design document](docs/2026-11-30-obs-srv-erd.md): full design.
 - [Comparing with Obsidian](docs/compare.md#intentional-differences-from-obsidian): where obs-srv deliberately behaves differently.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

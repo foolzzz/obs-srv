@@ -81,6 +81,16 @@ make compose-up
 
 `make docker` tags `obs-srv:local`. `make compose-up` runs `docker compose up -d --build`.
 
+To run a published image instead, set `OBS_IMAGE` and skip the build. `--build` would rebuild from source and tag the result with the `OBS_IMAGE` name, so do not use `make compose-up` here:
+
+```bash
+export OBS_IMAGE=ghcr.io/foolzzz/obs-srv:vX.Y.Z
+docker pull "$OBS_IMAGE"
+docker compose -f deploy/compose/docker-compose.yaml up -d --no-build
+```
+
+Release images are multi-arch (`linux/amd64`, `linux/arm64`). The tag `latest` points at the newest release that is not a prerelease.
+
 ### Host bind mount
 
 The compose file has a commented mount, `${OBS_VAULT_DIR_HOST}:/vault`. Using it shares that directory with every other program that can read it, and on macOS it is slow: Docker Desktop forwards writes through its file share, about 20x slower than the Linux filesystem of a named volume. If you switch to it, drop `vault-init`. That container would chown the host directory to uid 10001.
@@ -110,7 +120,9 @@ kind load docker-image obs-srv:latest --name <cluster>
 
 For k3s, import it on the node: `docker save obs-srv:latest | sudo k3s ctr images import -`. For containerd on any node, `ctr -n k8s.io images import`.
 
-For a registry, push the image, then set the name in an overlay with kustomize `images:`. The manifests stay unchanged:
+Each release publishes `ghcr.io/foolzzz/obs-srv:<version>` (for example `v0.1.0`). Point the manifests at it with an overlay, as shown below, using `newName: ghcr.io/foolzzz/obs-srv` and `newTag: <version>`. Prefer a version tag over `latest`.
+
+For any registry, push the image, then set the name in an overlay with kustomize `images:`. The manifests stay unchanged:
 
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -119,8 +131,8 @@ resources:
   - ../../base
 images:
   - name: obs-srv
-    newName: registry.example.com/team/obs-srv
-    newTag: v1
+    newName: ghcr.io/foolzzz/obs-srv   # or your own registry
+    newTag: vX.Y.Z
 ```
 
 A private registry also needs an image pull secret on the pod. Add it with a patch.

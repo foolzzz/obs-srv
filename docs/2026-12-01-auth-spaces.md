@@ -148,6 +148,7 @@ users:
 
 - `pkg/api` 的 `Client` 增加 `Space` 字段和 `Whoami` 方法。
 - obs-cli：增加全局参数 `--space`、环境变量 `OBS_SPACE`、配置文件里每个条目的 `space`。优先级是参数、环境变量、配置文件。新增 `obs-cli whoami`。
+- obs-cli 把凭据统一叫 API key：环境变量 `OBS_API_KEY`、配置项 `api_key`/`api_key_file`/`api_key_cmd`、参数 `--api-key`；旧名 `OBS_TOKEN`、`token*`、`--token` 继续可用。新增 `obs-cli login`（用 `whoami` 校验后保存 key 和配置）和 `obs-cli logout`。没有配置时，终端里提示是否运行 login，非终端报错退出码 2。
 - 只绑定一个 space 的 key，客户端什么都不用改。
 
 ## 9. 配置热生效

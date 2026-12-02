@@ -48,3 +48,13 @@ The design document is `docs/2026-11-30-obs-srv-erd.md` (Chinese).
 - Branch from `main`, one PR per coherent change, squash-merge.
 - Commit messages and PR descriptions in English, describing what changed and why.
 - Before opening a PR: rebase on `origin/main`, run `go mod tidy`, the full test suite, vet and staticcheck.
+
+## Releasing
+
+Push a `vX.Y.Z` tag on `main`. The `release` workflow runs the tests, builds the linux and darwin (amd64, arm64) archives with `make dist`, smoke-tests one archive on each OS, and creates the GitHub release with the archives and `SHA256SUMS`. A tag with a `-` (for example `v0.2.0-rc.1`) is published as a prerelease.
+
+To rehearse, run the workflow by hand: Actions, release, Run workflow, with a version such as `v0.0.0-dryrun`. It builds and tests but never creates a release; the archives stay in the run's artifacts. Locally, `make dist VERSION=vX.Y.Z` writes `dist/` (git-ignored).
+
+The same workflow pushes a multi-arch image (`linux/amd64`, `linux/arm64`) to `ghcr.io/foolzzz/obs-srv` with the tag `<version>`, plus `latest` unless the tag contains `-`. A manual run builds both platforms and smoke-tests the amd64 image without pushing. The GitHub release is created only after the image is pushed.
+
+The first push creates the package. A package created by a workflow is private by default, and it is linked to this repository through the `org.opencontainers.image.source` label. After the first release, the owner opens the package settings (Package settings, Danger Zone, Change visibility) and sets it to public once; anonymous `docker pull` fails until then. Verify with `docker logout ghcr.io && docker pull ghcr.io/foolzzz/obs-srv:<version>`.
