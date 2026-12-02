@@ -13,7 +13,7 @@
 # interface through a port-forward and a local obs-cli (first admin key made in
 # the pod, admin login, import into a space, backup bundle and archive, key add
 # and revoke taking effect, the config surviving a pod restart), and in-cluster
-# Host header handling. Only released binaries are involved: no make target.
+# access by any Service name. Only released binaries are involved: no make target.
 # The namespace is deleted on exit. Nothing under deploy/k8s is modified.
 #
 # Variables: IMAGE, NS (default obs-e2e), PORT (local port-forward port,
@@ -107,11 +107,6 @@ spaces:
 callers:
   - name: e2e
     token_sha256: "$hash"
-allowed_hosts:
-  - localhost
-  - 127.0.0.1
-  - obs-srv
-  - obs-srv.$NS.svc
 EOF
 cat >"$overlay/kustomization.yaml" <<EOF
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -267,7 +262,7 @@ unpacked=$(find "$work/unpacked" -name '.?*' -prune -o -name '*.md' -type f -pri
 if adm backup --space nosuchspace -o "$work/none.bundle" >/dev/null 2>&1; then fail "backup of an unknown space succeeded"; fi
 [ ! -e "$work/none.bundle" ] || fail "a failed backup left a file"
 
-# --- 6. in-cluster Host header ------------------------------------------
+# --- 6. in-cluster access by any Host ------------------------------------------
 log "6. in-cluster access by Service name"
 curl_img=${CURL_IMAGE:-curlimages/curl:8.11.1}
 # curl sends the Host header from the URL, so each call exercises one DNS name.
@@ -285,12 +280,12 @@ code() { # code <service-dns-name>
 	done
 	printf '%s' "$out"
 }
-got=$(code "obs-srv.$NS.svc")
-[ "$got" = 200 ] || fail "obs-srv.$NS.svc is in allowed_hosts and should get 200 (got HTTP '$got')"
-got=$(code obs-srv)
-[ "$got" = 200 ] || fail "short name obs-srv is in allowed_hosts and should get 200 (got HTTP '$got')"
-got=$(code "obs-srv.$NS.svc.cluster.local")
-[ "$got" = 403 ] || fail "obs-srv.$NS.svc.cluster.local is not in allowed_hosts and should get 403 (got HTTP '$got')"
+# No allowed_hosts is configured, so every name that reaches the Service works.
+# Rejection of an unlisted Host when allowed_hosts is set is covered by
+# TestHostCheck in internal/server.
+[ "$(code "obs-srv.$NS.svc")" = 200 ] || fail "obs-srv.$NS.svc should get 200"
+[ "$(code obs-srv)" = 200 ] || fail "short name obs-srv should get 200"
+[ "$(code "obs-srv.$NS.svc.cluster.local")" = 200 ] || fail "obs-srv.$NS.svc.cluster.local should get 200"
 
 # The admin port is the pod's loopback: the Service does not carry it.
 adm=$(kubectl -n "$NS" run "curl-$RANDOM" --rm -i --restart=Never --quiet \

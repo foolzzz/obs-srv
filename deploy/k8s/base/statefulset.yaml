@@ -112,23 +112,14 @@ spec:
           # Dial the pod IP. Do not set httpGet.host to the Service name:
           # that dials the Service, and a readiness probe through a Service
           # with no ready endpoints never succeeds.
-          # httpHeaders Host is the header only. It matches allowed_hosts
-          # in config.yaml. Kubelet would otherwise send the pod IP, which
-          # is not on that list.
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-              httpHeaders:
-                - name: Host
-                  value: obs-srv
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
-              httpHeaders:
-                - name: Host
-                  value: obs-srv
           resources:
             requests:
               cpu: 100m
