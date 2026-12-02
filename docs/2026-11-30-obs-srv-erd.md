@@ -272,6 +272,7 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 | `OBS_SCAN_INTERVAL` | 扫描间隔 | `2s` |
 | `OBS_EXTERNAL_QUIET` | 外部改动静止多久后提交 | `60s` |
 | `OBS_METRICS_LISTEN` | 指标的监听地址，`off` 关闭。二进制默认关闭，compose 设为容器内 `127.0.0.1:9464`，k8s 设为 `0.0.0.0:9464` | `off` |
+| `OBS_IMPORT_MAX_BYTES` / `OBS_IMPORT_MAX_FILES` | 一次管理接口导入最多解压的字节数和条目数 | 2 GiB / 200000 |
 | `OBS_ADMIN_LISTEN` | 管理接口的监听地址，默认只允许回环地址，`off` 关闭。二进制默认关闭；compose 设为容器内的 `0.0.0.0:6066`（只发布到宿主机的 `127.0.0.1`），k8s 设为 `127.0.0.1:6066` | `off` |
 | `OBS_ADMIN_ALLOW_PUBLISHED` | 设为 `true` 才允许 `OBS_ADMIN_LISTEN` 是非回环地址（容器里端口要发布到宿主机回环时用），启动时打一条警告。风险：把端口发布到所有网卡会把管理接口暴露给网络，只剩 admin key 和失败限流在保护它 | `false` |
 
@@ -285,8 +286,8 @@ Looper 现有的 vault 工具集（搜索、读、写，以及底下的文件读
 
 数据隔离：obs-srv 独占自己的数据，不和 Obsidian 或其他程序共享目录。
 
-- 仓库里的 `deploy/compose/docker-compose.yaml` 把 Docker 命名卷挂到 `/vault`，配置文件以只读方式挂入，端口只映射到 `127.0.0.1`。
-- 第一次使用用 `make vault-import SRC=<目录>` 从现有 vault 导入（含 git 历史和隐藏目录）；`make vault-export`、`make vault-backup`（git bundle，全部历史）、`make vault-archive`（整卷 tar.gz，含不进 git 的区）、`make vault-status` 负责导出、备份和查看。细节见 `docs/deploy.md`。
+- 仓库和发布包（`deploy/`）里的 `deploy/compose/docker-compose.yaml` 不含 build，拉取 `ghcr.io/foolzzz/obs-srv:$OBS_VERSION`（`OBS_IMAGE` 可整体覆盖），把 Docker 命名卷挂到 `/vault`，配置目录以可写方式挂到 `/etc/obs-srv`，API 端口和管理端口都只映射到宿主机的 `127.0.0.1`。从源码本地构建用 `make compose-up`（叠加 `docker-compose.build.yaml`）。
+- 运维不依赖 make，只用发布的二进制和镜像：第一次使用用 `obs-cli admin import --space S DIR` 从现有 vault 导入（含 git 历史和隐藏目录）；`obs-cli admin backup`（git bundle，全部历史）、`obs-cli admin archive`（tar.gz，含不进 git 的区）和 `obs-cli admin space list`（状态）负责备份和查看，都是在持有 space 写锁时取快照。细节见 `docs/deploy.md`。make 只留给开发者（构建、测试、打包、本地构建镜像）。
 - 选择命名卷的原因（实测）：Linux 文件系统上单写者写入 P99 约 20ms；经 macOS Docker Desktop 挂载宿主机目录（virtiofs）时 P99 约 1.7s。
 - 仍可改为挂载宿主机目录（compose 文件里有注释掉的写法），代价是慢，且目录可能被其他程序改动（改动会被当作外部改动提交）。
 
@@ -417,7 +418,7 @@ vault 数据在 StatefulSet 创建的 PVC 里，挂到容器的 `/vault`，每�
 | Obsidian 的很多规则没有官方文档 | 少数结果可能和 Obsidian 不一致 | 用实测确定规则并写成测试；对比工具覆盖全部类别 |
 | Obsidian 升级后解析行为变化 | 对比基线失效 | 对比脚本留在仓库里，升级后重跑 |
 | agent 有 shell 权限，可以绕过服务 | 绕过的写入不受分区规则约束；绕过的读取拿不到“不可信”标注 | 写入会变成 `external` 提交，事后能发现；读取无法发现，接受这个限制 |
-| 数据只存在一个卷或一个 PVC 里，不同步到远端 | 存储损坏会丢失全部内容和历史 | `make vault-backup`（git bundle）和 `make vault-archive`（整卷打包），备份文件要拷到别的机器；定期执行需要单独安排 |
+| 数据只存在一个卷或一个 PVC 里，不同步到远端 | 存储损坏会丢失全部内容和历史 | `obs-cli admin backup`（git bundle）和 `obs-cli admin archive`（打包），备份文件要拷到别的机器；定期执行需要单独安排 |
 | 服务挂掉 | 所有 agent 都无法读写 vault | 容器自动重启；冷启动 < 5 秒；紧急情况下可以直接读文件 |
 | key 泄露 | 未授权读写它绑定的 space | 只存哈希；每个客户端独立的 key，可单独吊销并在几秒内生效；key 只能访问绑定的 space；本机只映射到回环地址 |
 | admin key 泄露 | 攻击者能访问回环端口时，可以给自己签发任意 key | 管理接口只监听回环地址；admin key 只能在本机生成并强制过期；管理操作全部审计 |

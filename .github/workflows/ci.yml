@@ -60,6 +60,9 @@ jobs:
       - name: kustomize storage-class overlay
         run: |
           kubectl kustomize deploy/k8s/overlays/storage-class | grep -q 'storageClassName: fast-ssd'
+      - name: kustomize release overlay
+        run: |
+          kubectl kustomize deploy/k8s/overlays/release | grep -q 'image: ghcr.io/foolzzz/obs-srv:'
 
   k8s-e2e:
     runs-on: ubuntu-latest

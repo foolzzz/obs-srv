@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,8 +16,10 @@ import (
 	"github.com/foolzzz/obs-srv/internal/admin"
 	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/config"
+	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/metrics"
 	"github.com/foolzzz/obs-srv/internal/spaces"
+	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
 // DefaultReloadInterval is how often the config file is checked for changes.
@@ -37,6 +41,10 @@ type host struct {
 	mu       sync.Mutex // serialises apply; guards the fields below
 	running  map[string]*runner
 	lastHash string // content hash of the last config file seen
+
+	// importHook, if set, runs between the directory swap and the start of the
+	// imported space (a test seam: it can fail or stall that window).
+	importHook func() error
 }
 
 // runner is one served space and its background loop.
@@ -185,7 +193,136 @@ func (h *host) spaceData(name string) (admin.SpaceData, bool) {
 	if r == nil {
 		return admin.SpaceData{}, false
 	}
-	return admin.SpaceData{Dir: r.spec.Dir, WithLock: r.app.store.WithWriteLock}, true
+	return admin.SpaceData{
+		Dir: r.spec.Dir, WithLock: r.app.store.WithWriteLock,
+		Status: func() (bool, string, int) {
+			ok, why := r.app.ready()
+			notes := 0
+			if snap := r.app.ix.Current(); snap != nil {
+				notes = len(snap.Notes)
+			}
+			return ok, why, notes
+		},
+	}, true
+}
+
+// importSpace makes the extracted directory tmp (on the same volume as the
+// space) the content of the running space name, for the admin import. Only
+// that space stops serving, and only for the swap and the index rebuild; the
+// others are untouched. Any failure puts the old directory back and starts the
+// old space again, so the space is left as it was. The previous directory is
+// returned as replaced when it held content and is kept next to the space
+// (force only: without force the space had to be empty and nothing is kept).
+func (h *host) importSpace(ctx context.Context, name, tmp string, force bool) (replaced string, err error) {
+	if h.base.ReadOnly {
+		return "", api.Errorf(api.CodeReadOnly, "the server is read-only")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock() // also keeps config reloads from running meanwhile
+	old := h.running[name]
+	if old == nil {
+		return "", api.Errorf(api.CodeNotFound, "no space %q", name)
+	}
+	dir := old.spec.Dir
+	if !force {
+		if empty, err := admin.SpaceIsEmpty(ctx, dir); err != nil {
+			return "", err
+		} else if !empty {
+			return "", api.Errorf(api.CodeConflict, "space %q is not empty; import with force to replace it", name)
+		}
+	}
+	served := h.hub.State()
+	setServed := func(sp *spaces.Space) {
+		m := make(map[string]*spaces.Space, len(served.Spaces)+1)
+		for n, s := range served.Spaces {
+			if n != name {
+				m[n] = s
+			}
+		}
+		if sp != nil {
+			m[name] = sp
+		}
+		served = &spaces.State{Auth: h.hub.State().Auth, Spaces: m}
+		h.hub.Swap(served)
+	}
+
+	setServed(nil) // this space stops answering; the others carry on
+	h.stop(old)    // its loop ends and no commit of external edits runs
+	// The space restarts with the configuration it was started with, not the
+	// startup one (a reload may have changed it since).
+	cfg := old.app.cfg
+	restoreOld := func(cause error) (string, error) {
+		nr, serr := h.start(old.spec, cfg)
+		if serr != nil {
+			h.log.Error("import: restarting the previous space failed", "space", name, "err", serr.Error())
+			delete(h.running, name)
+			return "", fmt.Errorf("%w; restarting the previous space also failed: %v", cause, serr)
+		}
+		h.running[name] = nr
+		setServed(nr.space)
+		return "", cause
+	}
+
+	// Nanoseconds in the name: two imports in one second never share it.
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	backup := filepath.Join(filepath.Dir(dir), "."+name+".replaced-"+stamp)
+	// The staging directory was made 0700; a space directory is 0755. Do it
+	// before the first rename, so no failure can leave the swap half done.
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return restoreOld(fmt.Errorf("set the mode of the staged space: %w", err))
+	}
+	swapErr := old.app.store.WithWriteLock(ctx, func() error {
+		if err := os.Rename(dir, backup); err != nil {
+			return fmt.Errorf("move the current space aside: %w", err)
+		}
+		if err := os.Rename(tmp, dir); err != nil {
+			if rerr := os.Rename(backup, dir); rerr != nil {
+				return fmt.Errorf("move the import into place: %w (and putting the old space back failed: %v)", err, rerr)
+			}
+			return fmt.Errorf("move the import into place: %w", err)
+		}
+		return nil
+	})
+	if swapErr != nil {
+		return restoreOld(swapErr)
+	}
+	var startErr error
+	var nr *runner
+	if h.importHook != nil {
+		startErr = h.importHook()
+	}
+	if startErr == nil {
+		nr, startErr = h.start(old.spec, cfg) // git init if needed, index rebuild
+	}
+	if startErr == nil {
+		// A repository that opens is not necessarily one that works: check that
+		// its HEAD resolves (when it has refs) and that status runs, now, while
+		// the old space can still be put back.
+		if perr := probeRepo(ctx, dir); perr != nil {
+			h.stop(nr)
+			nr, startErr = nil, fmt.Errorf("the imported repository does not work: %w", perr)
+		}
+	}
+	if startErr != nil {
+		// Put the old content back: the import goes to a side directory.
+		failed := filepath.Join(filepath.Dir(dir), "."+name+".import-failed-"+stamp)
+		if err := os.Rename(dir, failed); err == nil {
+			if err := os.Rename(backup, dir); err != nil {
+				h.log.Error("import: putting the old space back failed", "space", name, "err", err.Error())
+				return "", fmt.Errorf("start the imported space: %w; the previous content is in %s", startErr, backup)
+			}
+			_ = os.RemoveAll(failed)
+		}
+		return restoreOld(fmt.Errorf("start the imported space: %w", startErr))
+	}
+	h.running[name] = nr
+	setServed(nr.space)
+	// What was replaced is only worth keeping when it held something.
+	if empty, err := admin.SpaceIsEmpty(ctx, backup); err == nil && empty {
+		_ = os.RemoveAll(backup)
+		return "", nil
+	}
+	return backup, nil
 }
 
 // reload re-reads the config file and applies it. A poll skips unchanged
@@ -263,4 +400,73 @@ func (c *Control) Reload() error {
 		return fmt.Errorf("server is not running")
 	}
 	return c.h.reload(true)
+}
+
+// staleStaging is how old a staging directory must be before startup removes
+// it.
+const staleStaging = 5 * time.Minute
+
+// probeRepo checks that the git repository in dir works: when it has any ref,
+// HEAD must resolve to a commit, and status must run.
+func probeRepo(ctx context.Context, dir string) error {
+	g := gitx.New(dir)
+	refs, err := g.Run(ctx, "for-each-ref", "--count=1", "--format=%(refname)")
+	if err != nil {
+		return err
+	}
+	if refs != "" {
+		if _, err := g.Run(ctx, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err != nil {
+			return fmt.Errorf("HEAD does not resolve to a commit: %w", err)
+		}
+	}
+	if _, err := g.Run(ctx, "status", "--porcelain"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// recoverInterruptedImports runs at startup, before the spaces start. An
+// import swaps a directory in with two renames (old aside, staging in); if the
+// process died between them the space directory is missing but its old content
+// sits in a ".<space>.replaced-*" directory next to it: put that back. It also
+// removes staging directories (".<space>.import-*", ".<space>.import-failed-*")
+// that an interrupted import left.
+func recoverInterruptedImports(cfg *config.Config, log *slog.Logger) {
+	if cfg.ReadOnly {
+		return // a read-only server changes nothing on disk
+	}
+	for _, sp := range cfg.SpaceSpecs() {
+		parent := filepath.Dir(sp.Dir)
+		staging, _ := filepath.Glob(filepath.Join(parent, "."+sp.Name+".import-*"))
+		// A missing space directory next to a staging directory and a replaced
+		// one is the signature of a swap that died between its two renames. (A
+		// missing directory alone, or a replaced one alone, is not: a space can
+		// be new, and kept replaced directories are the operator's.)
+		if _, err := os.Stat(sp.Dir); errors.Is(err, os.ErrNotExist) && len(staging) > 0 {
+			// The newest replaced directory is the one the interrupted import moved.
+			olds, _ := filepath.Glob(filepath.Join(parent, "."+sp.Name+".replaced-*"))
+			if len(olds) > 0 {
+				sort.Strings(olds)
+				newest := olds[len(olds)-1]
+				if err := os.Rename(newest, sp.Dir); err != nil {
+					log.Error("could not restore a space after an interrupted import", "space", sp.Name, "from", newest, "err", err.Error())
+				} else {
+					log.Warn("restored a space after an interrupted import", "space", sp.Name, "from", newest)
+				}
+			}
+		}
+		// Staging leftovers are garbage once they are old enough that no import of a
+		// sibling process can still be using them.
+		for _, pat := range []string{".import-*", ".import-failed-*"} {
+			left, _ := filepath.Glob(filepath.Join(parent, "."+sp.Name+pat))
+			for _, p := range left {
+				if st, err := os.Stat(p); err != nil || time.Since(st.ModTime()) < staleStaging {
+					continue
+				}
+				if err := os.RemoveAll(p); err == nil {
+					log.Warn("removed a staging directory left by an interrupted import", "path", p)
+				}
+			}
+		}
+	}
 }

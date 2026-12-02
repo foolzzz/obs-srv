@@ -1,0 +1,12 @@
+# Developer override: build the image from this checkout instead of pulling the
+# release image. Used by `make compose-up`:
+#   OBS_IMAGE=obs-srv:local docker compose \
+#     -f deploy/compose/docker-compose.yaml -f deploy/compose/docker-compose.build.yaml up -d --build
+# (deploy/ in a release archive does not contain this file or the Dockerfile.)
+name: obssrv
+
+services:
+  obs-srv:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile

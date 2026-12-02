@@ -45,6 +45,12 @@ type Deps struct {
 	// Space returns what a backup needs of the running space name; nil or
 	// ok=false means no such space.
 	Space func(name string) (SpaceData, bool)
+	// Import swaps an extracted directory in as the content of a space (see
+	// app.host.importSpace); it returns the directory that kept the previous
+	// content, if any. nil disables import.
+	Import func(ctx context.Context, space, dir string, force bool) (replaced string, err error)
+	// ImportLimits caps one import; zero values mean the defaults.
+	ImportLimits Limits
 	// History records one commit per change; nil = NewHistory(Config.ConfigFile).
 	History *History
 	Metrics *metrics.Metrics
@@ -53,14 +59,15 @@ type Deps struct {
 }
 
 type handler struct {
-	d       Deps
-	log     *slog.Logger
-	now     func() time.Time
-	hist    *History
-	snapMu  sync.Mutex
-	snaps   map[string]int // running backups and archives per space
-	limiter *limiter
-	mux     *http.ServeMux
+	d        Deps
+	log      *slog.Logger
+	now      func() time.Time
+	hist     *History
+	importMu sync.Mutex // one import extraction at a time
+	snapMu   sync.Mutex
+	snaps    map[string]int // running backups and archives per space
+	limiter  *limiter
+	mux      *http.ServeMux
 }
 
 // New returns the admin handler.
@@ -86,7 +93,7 @@ func New(d Deps) http.Handler {
 // reqInfo is filled in by the handlers for the access log and metrics.
 type reqInfo struct {
 	op, admin, result string
-	w                 http.ResponseWriter // for handlers that tune the connection (downloads)
+	w                 http.ResponseWriter // for handlers that tune the connection (uploads and downloads)
 }
 
 type infoKey struct{}
@@ -123,11 +130,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	info := &reqInfo{op: "unknown", admin: "-", result: "ok", w: sw}
 	r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
 	w.Header().Set("Cache-Control", "no-store")
-	if e := h.checkOrigin(r); e != nil {
-		h.fail(sw, r, e, 0)
-	} else {
-		h.mux.ServeHTTP(sw, r)
-	}
+	h.mux.ServeHTTP(sw, r)
 	if sw.status == 0 {
 		sw.status = http.StatusOK
 	}
@@ -135,31 +138,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Never the body, the query string or the Authorization header.
 	h.log.Info("admin request", "op", info.op, "admin", info.admin, "method", r.Method,
 		"status", sw.status, "result", info.result, "duration_ms", float64(h.now().Sub(start).Microseconds())/1000, "remote", clientIP(r))
-}
-
-// checkOrigin allows loopback Host names only (against DNS rebinding) and no
-// Origin header at all: browsers have no business here.
-func (h *handler) checkOrigin(r *http.Request) *api.Error {
-	if !loopbackHost(r.Host) {
-		return api.Errorf(api.CodeForbidden, "host not allowed")
-	}
-	if r.Header.Get("Origin") != "" {
-		return api.Errorf(api.CodeForbidden, "origin not allowed")
-	}
-	return nil
-}
-
-func loopbackHost(hostport string) bool {
-	host := strings.ToLower(strings.TrimSpace(hostport))
-	if hh, _, err := net.SplitHostPort(host); err == nil {
-		host = hh
-	}
-	host = strings.Trim(host, "[]")
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func clientIP(r *http.Request) string {
@@ -171,7 +149,7 @@ func clientIP(r *http.Request) string {
 }
 
 func (h *handler) routes() {
-	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces() })
+	h.route(http.MethodGet, api.PathAdminSpaces, "space.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.spaces(ctx) })
 	h.route(http.MethodGet, api.PathAdminUsers, "user.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.users() })
 	h.route(http.MethodGet, api.PathAdminKeys, "key.list", func(ctx context.Context, _ *http.Request, _ call) (any, error) { return h.keys() })
 	h.route(http.MethodGet, api.PathAdminWhoami, "whoami", func(ctx context.Context, _ *http.Request, c call) (any, error) {
@@ -181,6 +159,9 @@ func (h *handler) routes() {
 	h.route(http.MethodGet, api.PathAdminArchive, "archive", h.audited("space.archive", h.archive))
 	h.route(http.MethodGet, api.PathAdminAudit, "audit", func(ctx context.Context, r *http.Request, _ call) (any, error) {
 		return h.audit(ctx, r)
+	})
+	h.route(http.MethodPost, api.PathAdminImport, "import", func(ctx context.Context, r *http.Request, c call) (any, error) {
+		return h.importSpace(ctx, r, c)
 	})
 	post(h, api.PathAdminSpaceAdd, "space.add", h.spaceAdd)
 	post(h, api.PathAdminSpaceUpdate, "space.update", h.spaceUpdate)
@@ -238,12 +219,11 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 		info := infoFrom(r.Context())
 		info.op = op
 		ip := clientIP(r)
-		if wait, blocked := h.limiter.blocked(ip); blocked {
-			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-			info.result = "rate_limited"
-			h.writeErr(w, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
-			return
-		}
+		// The key is checked first: a valid admin key always gets in, even from
+		// an address that is currently blocked, so an attacker who trips the
+		// block cannot lock the real admin out. Only wrong bearer keys count
+		// toward the block and only they are answered 429 while it lasts; a
+		// request with no credential at all is a plain 401 and counts nothing.
 		var p auth.Principal
 		var err error = &auth.Failure{Reason: auth.ReasonUnknown}
 		tok, hasToken := bearer(r)
@@ -255,15 +235,17 @@ func (h *handler) authed(op string, fn endpoint) http.Handler {
 			h.d.Metrics.AdminAuthFailure()
 			h.log.Warn("admin authentication failed", "reason", reason, "remote", ip)
 			info.result = "unauthorized"
-			// Only a wrong key counts toward the block. A request that carries
-			// no credential at all (any local process, or a web page reaching
-			// the loopback port through a port-forward) must not be able to
-			// lock the real admin out.
-			if hasToken && h.limiter.fail(ip) {
-				info.result = "rate_limited"
-				w.Header().Set("Retry-After", strconv.Itoa(int(blockFor.Seconds())))
-				h.writeErr(w, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
-				return
+			if hasToken {
+				wait, blocked := h.limiter.blocked(ip)
+				if !blocked && h.limiter.fail(ip) {
+					wait, blocked = blockFor, true
+				}
+				if blocked {
+					info.result = "rate_limited"
+					w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+					h.writeErr(w, api.Errorf(api.CodeRateLimited, "too many failed authentication attempts"), 0)
+					return
+				}
 			}
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			h.writeErr(w, api.Errorf(api.CodeUnauthorized, "missing or invalid bearer token"), 0)

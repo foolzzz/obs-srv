@@ -24,6 +24,9 @@ import (
 type SpaceData struct {
 	Dir      string
 	WithLock func(ctx context.Context, fn func() error) error
+	// Status reports whether the space is ready (and why not) and how many
+	// notes its index holds. nil = unknown.
+	Status func() (ready bool, why string, notes int)
 }
 
 // writeStall is how long the client may take to accept one chunk before it is
