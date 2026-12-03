@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,9 +72,10 @@ func TestProfileNameAdminReservationIsCaseInsensitive(t *testing.T) {
 	}
 }
 
-// A profile whose key file is the admin key's file (a hand-edited config)
-// makes `admin login` refuse instead of overwriting that key.
-func TestAdminLoginRefusesAKeyFileUsedByAProfile(t *testing.T) {
+// A profile whose key file is the admin key's old file (a hand-edited config):
+// `admin login` stores its key inline and leaves that file, still in use by
+// the profile, alone.
+func TestAdminLoginKeepsAKeyFileUsedByAProfile(t *testing.T) {
 	adminSrv := adminWhoamiServer(t)
 	home := t.TempDir()
 	dir := filepath.Join(home, ".config", "obs-cli")
@@ -82,13 +84,16 @@ func TestAdminLoginRefusesAKeyFileUsedByAProfile(t *testing.T) {
 	os.WriteFile(keyFile, []byte("obs_profilekey\n"), 0o600)
 	link := filepath.Join(dir, "alias.key")
 	os.Symlink(keyFile, link)
-	os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("profiles:\n  work: {url: \"http://x\", api_key_file: "+link+"}\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("profiles:\n  work: {url: \"http://x\", api_key_file: "+link+"}\nadmin: {url: \"http://127.0.0.1:6066\", api_key_file: "+keyFile+"}\n"), 0o600)
 	r, _ := runLogin(t, loginOpts{home: home, stdin: "obs_adminkey\n"}, "admin", "login", "--url", adminSrv.URL, "--api-key-stdin")
-	if r.code != exitUsage || !strings.Contains(r.stderr, "already uses") {
+	if r.code != exitOK {
 		t.Fatalf("exit %d stderr %q", r.code, r.stderr)
 	}
 	if b, _ := os.ReadFile(keyFile); strings.TrimSpace(string(b)) != "obs_profilekey" {
-		t.Errorf("the profile's key file was overwritten: %q", b)
+		t.Errorf("the profile's key file changed: %q", b)
+	}
+	if got := savedAdminKey(t, dir); got != "obs_adminkey" {
+		t.Errorf("saved admin key = %q", got)
 	}
 }
 
@@ -98,5 +103,33 @@ func TestAdminLoginPromptDefaultsToOBSAdminURL(t *testing.T) {
 	r, _ := runLogin(t, loginOpts{home: t.TempDir(), tty: true, stdin: "\n\n", secret: "obs_k", environ: map[string]string{"OBS_ADMIN_URL": adminSrv.URL}}, "admin", "login")
 	if r.code != exitOK || !strings.Contains(r.stdout, "Admin URL ["+adminSrv.URL+"]") {
 		t.Fatalf("exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+}
+
+// In the admin: section an inline api_key wins over api_key_file, and an entry
+// with only api_key_file (written by an earlier version) still resolves.
+func TestAdminEntryKeyPrecedence(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "obs-cli")
+	os.MkdirAll(dir, 0o700)
+	keyFile := filepath.Join(dir, ".admin.key")
+	os.WriteFile(keyFile, []byte("obs_fromfile\n"), 0o600)
+	cases := []struct{ yaml, want string }{
+		{"admin: {url: \"http://a\", api_key_file: " + keyFile + "}\n", "obs_fromfile"},
+		{"admin: {url: \"http://a\", api_key: obs_inline}\n", "obs_inline"},
+		{"admin: {url: \"http://a\", api_key: obs_inline, api_key_file: " + keyFile + "}\n", "obs_inline"},
+	}
+	for _, c := range cases {
+		os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(c.yaml), 0o600)
+		e := &env{getenv: func(k string) string {
+			if k == "HOME" {
+				return home
+			}
+			return ""
+		}}
+		_, key, err := e.resolveAdmin(context.Background())
+		if err != nil || key != c.want {
+			t.Errorf("%s: key %q err %v, want %q", c.yaml, key, err, c.want)
+		}
 	}
 }

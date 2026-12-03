@@ -88,7 +88,7 @@ Run the login command. It asks for the URL and the API key (typed without echo),
 obs-cli login
 ```
 
-It saves the key to `~/.config/obs-cli/<profile>.key` (mode 0600) and an entry to `~/.config/obs-cli/config.yaml`. Options: `--profile NAME` (entry name, default `default`), `--url URL`, and `--api-key-stdin` to read the key from stdin without any prompt (for scripts: `printf '%s' "$OBS_API_KEY" | obs-cli login --url http://127.0.0.1:8080 --api-key-stdin`). The key is never accepted as an argument and never printed. `obs-cli logout [--profile NAME]` removes an entry and its key file. A command run in a terminal with nothing configured offers to start `login` for you; agents and scripts get an error instead and never a prompt.
+It saves an entry with `url` and the key as `api_key` to `~/.config/obs-cli/config.yaml` (mode 0600); there is no separate key file. Logging in again over an entry made by an earlier version, which pointed at a `<profile>.key` file, moves the key into the config and deletes that file. Options: `--profile NAME` (entry name, default `default`), `--url URL`, and `--api-key-stdin` to read the key from stdin without any prompt (for scripts: `printf '%s' "$OBS_API_KEY" | obs-cli login --url http://127.0.0.1:8080 --api-key-stdin`). The key is never accepted as an argument and never printed. `obs-cli logout [--profile NAME]` removes an entry (and the `<profile>.key` file of an entry made by an earlier version). A command run in a terminal with nothing configured offers to start `login` for you; agents and scripts get an error instead and never a prompt.
 
 Or, with environment variables (`OBS_API_KEY` is the key printed by `gen-token` or by `admin key add`, never the sha256):
 
@@ -104,14 +104,18 @@ default: local            # entry used when --profile is not given
 profiles:
   local:                  # pick another entry with: obs-cli --profile NAME ...
     url: http://127.0.0.1:8080
-    api_key_file: ~/.config/obs-cli/local.key     # file with the API key, chmod 600
+    api_key: obs_...                              # what `obs-cli login` writes
+  # api_key_file reads the key from a file (chmod 600) instead:
+  # shared:
+  #   url: http://127.0.0.1:8080
+  #   api_key_file: ~/.config/obs-cli/shared.key
   # api_key_cmd runs through `sh -c` and prints the key, for example a macOS keychain item:
   # work:
   #   url: https://notes.example.com
   #   api_key_cmd: security find-generic-password -s obs-srv -w
 ```
 
-Each entry takes `url` plus one of `api_key` (plain text, discouraged), `api_key_file`, or `api_key_cmd`. Precedence: command-line flags, then `OBS_URL`/`OBS_API_KEY`, then the config file. `--profile NAME` selects a config entry and wins over the environment. Avoid `--api-key` (it shows in process lists).
+Each entry takes `url` plus one of `api_key` (stored in the file as written by `obs-cli login`), `api_key_file` (the key lives in a separate file), or `api_key_cmd` (a command that prints it, so the key can stay in a keychain). The config file holds secrets: keep it mode 0600 (`login` writes it that way) and out of backups and repositories. Precedence: command-line flags, then `OBS_URL`/`OBS_API_KEY`, then the config file. `--profile NAME` selects a config entry and wins over the environment. Avoid `--api-key` (it shows in process lists).
 
 Renamed settings: this client used to call the key a token. `OBS_TOKEN`, `--token` and the entry keys `token`, `token_file` and `token_cmd` still work; `OBS_API_KEY` wins when both environment variables are set, and an entry that mixes old and new key names is rejected. Config entries used to be called vaults: a config file that has `vaults:` instead of `profiles:` still works (`profiles:` wins when both are present), and `login` and `logout` rewrite it as `profiles:`. `--vault` and `OBS_VAULT` now name the vault to work on, so replace an `OBS_VAULT` that picks an entry with `OBS_PROFILE`.
 
@@ -221,7 +225,7 @@ Give every agent its own key. Commits then name the agent's user and key, each k
    obs-cli login --profile codex --url http://127.0.0.1:8080
    ```
 
-3. Tell each agent which entry to use with `OBS_PROFILE`, set in the environment the agent gives its shell commands. The key stays in its file and never appears in the agent's configuration:
+3. Tell each agent which entry to use with `OBS_PROFILE`, set in the environment the agent gives its shell commands. The key stays in the obs-cli config file and never appears in the agent's configuration:
 
    | Agent | Setting |
    | --- | --- |
@@ -233,7 +237,7 @@ Give every agent its own key. Commits then name the agent's user and key, each k
 
 4. For MCP, put each agent's own key in its MCP entry: `--header "Authorization: Bearer <key>"` for Claude Code, and for Codex `--bearer-token-env-var` naming a variable that holds that agent's key.
 
-Agents that run as the same operating-system user can read each other's key files. Separate keys give attribution, per-agent vaults and independent revocation; they do not isolate agents that share an account.
+Agents that run as the same operating-system user can read each other's config file and so each other's keys. Separate keys give attribution, per-agent vaults and independent revocation; they do not isolate agents that share an account.
 
 ## Using obs-cli
 
@@ -277,7 +281,7 @@ then:
 obs-cli admin login      # asks for the account (default admin) and the password, then for a new password twice
 ```
 
-The new password needs at least 12 characters and must differ from the old (initial) one; it is stored as a bcrypt hash (cost 12). A session token (`obsadm_...`, 12 hours, kept only in the server's memory and lost on a restart) is saved to `~/.config/obs-cli/.admin.key` with mode 0600; when it runs out, `obs-cli admin ...` offers to log in again on a terminal, and exits 2 with a hint elsewhere. While an account must still change its password, its sessions can call only `whoami` and `passwd` (everything else answers 403 `password_change_required`).
+The new password needs at least 12 characters and must differ from the old (initial) one; it is stored as a bcrypt hash (cost 12). A session token (`obsadm_...`, 12 hours, kept only in the server's memory and lost on a restart) is saved as `api_key` in the `admin:` section of `~/.config/obs-cli/config.yaml` (mode 0600; an `api_key_file` entry from an earlier version still works, and `admin login` or `admin logout` deletes the `.admin.key` it pointed at); when it runs out, `obs-cli admin ...` offers to log in again on a terminal, and exits 2 with a hint elsewhere. While an account must still change its password, its sessions can call only `whoami` and `passwd` (everything else answers 403 `password_change_required`).
 
 ```bash
 obs-cli admin passwd                         # old password, then the new one twice; ends the account's other sessions

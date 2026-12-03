@@ -25,10 +25,12 @@ type fileConfig struct {
 	Vaults map[string]profileEntry `yaml:"vaults"`
 }
 
-// adminEntry is the admin interface's address and admin key file, written by
-// `obs-cli admin login`.
+// adminEntry is the admin interface's address and admin key, written by
+// `obs-cli admin login` (api_key inline; api_key_file is read for configs
+// written by earlier versions, and api_key takes precedence).
 type adminEntry struct {
 	URL        string `yaml:"url"`
+	APIKey     string `yaml:"api_key"`
 	APIKeyFile string `yaml:"api_key_file"`
 }
 

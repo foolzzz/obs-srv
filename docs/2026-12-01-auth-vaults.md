@@ -166,7 +166,7 @@ catalog 是唯一的数据来源。种子导入之后，所有改动都经管理
 
 - `pkg/api` 的 `Client` 增加 `Vault` 字段和 `Whoami` 方法。
 - obs-cli：增加全局参数 `--vault`、环境变量 `OBS_VAULT`、配置文件里每个条目的 `vault`。优先级是参数、环境变量、配置文件。新增 `obs-cli whoami`。
-- obs-cli 把凭据统一叫 API key：环境变量 `OBS_API_KEY`、配置项 `api_key`/`api_key_file`/`api_key_cmd`、参数 `--api-key`；旧名 `OBS_TOKEN`、`token*`、`--token` 继续可用。新增 `obs-cli login`（用 `whoami` 校验后保存 key 和配置）和 `obs-cli logout`。没有配置时，终端里提示是否运行 login，非终端报错退出码 2。
+- obs-cli 把凭据统一叫 API key：环境变量 `OBS_API_KEY`、配置项 `api_key`/`api_key_file`/`api_key_cmd`、参数 `--api-key`；旧名 `OBS_TOKEN`、`token*`、`--token` 继续可用。新增 `obs-cli login`（用 `whoami` 校验后把 key 以 `api_key` 写进配置，不再单独写 key 文件）和 `obs-cli logout`。没有配置时，终端里提示是否运行 login，非终端报错退出码 2。
 - 只绑定一个 vault 的 key，客户端什么都不用改。
 
 ## 9. 改动怎么生效
@@ -254,7 +254,7 @@ obs-cli admin import  --vault V [--force] DIR       # 上传一个 vault 目录�
 obs-cli admin catalog-backup [-o FILE]              # catalog 的一致副本（SQLite 文件）
 ```
 
-`login` 默认交互：问地址、账号名（默认 `admin`）和密码（`golang.org/x/term`，不回显），调 `login`，如果返回 `must_change_password` 就提示输入两次新密码并调 `passwd`，再用新密码登录一次；成功后把 session token 存到 `~/.config/obs-cli/.admin.key`（权限 0600，原子写，和以前存 admin key 的位置相同），把 `admin: {url, api_key_file}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`），默认地址 `http://127.0.0.1:6066`；任何一步失败都什么都不写。`--password-stdin` 给脚本用（账号名用 `--name`，默认 `admin`；账号要强制改密时无法在没有终端时回答，报错退出码 2，什么都不存）；`--api-key-stdin` 保留原来的 admin key 路径。session 过期或失效时：终端里问是否重新登录并接着执行原命令，非终端报错加提示（退出码 2）。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没登录时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
+`login` 默认交互：问地址、账号名（默认 `admin`）和密码（`golang.org/x/term`，不回显），调 `login`，如果返回 `must_change_password` 就提示输入两次新密码并调 `passwd`，再用新密码登录一次；成功后把 `admin: {url, api_key}` 写进 obs-cli 的配置（遵循 `XDG_CONFIG_HOME`，权限 0600，原子写；session token 直接存在 `api_key` 里，不再单独写 `.admin.key`；旧配置里的 `api_key_file` 仍可读，同时有 `api_key` 时 `api_key` 优先，重新登录或 logout 时按「仅限配置目录内 `.key` 文件」的规则删除旧文件），默认地址 `http://127.0.0.1:6066`；任何一步失败都什么都不写。`--password-stdin` 给脚本用（账号名用 `--name`，默认 `admin`；账号要强制改密时无法在没有终端时回答，报错退出码 2，什么都不存）；`--api-key-stdin` 保留原来的 admin key 路径。session 过期或失效时：终端里问是否重新登录并接着执行原命令，非终端报错加提示（退出码 2）。环境变量 `OBS_ADMIN_URL`、`OBS_ADMIN_KEY`、`OBS_ADMIN_KEY_FILE` 优先于配置。没登录时：终端里提示是否运行 `login`，非终端报错并给出提示（退出码 2）。明文 http 只允许发往回环地址，其余必须 https。
 
 第一次使用直接 `obs-cli admin login`：新部署的 `admin` 有一个随机的初始密码，写在 `<数据目录>/initial-admin-password` 里，第一次登录就会要求改密，改完文件就删除。风险：改密之前，能读数据目录的本机程序（包括 AI agent）读得到这个文件，所以启动后要立刻改。忘记密码时在服务所在的容器里运行 `obs-srv admin-password reset --name NAME [--data-dir DIR] [--stdin]`：从终端读两次新密码（或用 `--stdin` 读一行），规则和 `passwd` 相同，账号不存在就创建，`must_change_password` 置 false，属主检查与 `admin-key` 相同，写审计 `admin-password.reset`（操作者 `local`），运行中的服务在几秒内接受新密码并使该账号的 session 失效。
 

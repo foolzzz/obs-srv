@@ -224,9 +224,12 @@ adminkey=$(printf '%s\n' "$out" | awk '/^key:/ {print $2}')
 # it out: failed attempts count toward the admin rate limit.
 sleep 3
 admin_forward
-# login verifies the key with the admin whoami call, then saves it (0600).
+# login verifies the key with the admin whoami call, then saves it in the config (0600).
 printf '%s\n' "$adminkey" | adm login --url "$OBS_ADMIN_URL" --api-key-stdin >/dev/null || fail "admin login failed"
-[ "$(stat -c %a "$work/xdg/obs-cli/.admin.key" 2>/dev/null || stat -f %Lp "$work/xdg/obs-cli/.admin.key")" = 600 ] || fail "admin.key is not mode 0600"
+cfgfile="$work/xdg/obs-cli/config.yaml"
+[ "$(stat -c %a "$cfgfile" 2>/dev/null || stat -f %Lp "$cfgfile")" = 600 ] || fail "the obs-cli config is not mode 0600"
+grep -q 'api_key:' "$cfgfile" || fail "admin login did not save the key in the config"
+[ ! -e "$work/xdg/obs-cli/.admin.key" ] || fail "admin login created a key file"
 unset OBS_ADMIN_URL
 
 # --- 5. import -----------------------------------------------------------
@@ -364,6 +367,6 @@ grep -q 'catalog.backup' <<<"$audit" || fail "the audit lacks the catalog backup
 spaces=$(adm space list --vault default)
 grep -q 'imports/' <<<"$spaces" || fail "the space was lost across a pod restart"
 adm logout >/dev/null || fail "admin logout failed"
-[ ! -e "$work/xdg/obs-cli/.admin.key" ] || fail "logout left the admin key file"
+! grep -q 'api_key:' "$work/xdg/obs-cli/config.yaml" || fail "logout left the admin key in the config"
 
 log "all checks passed"

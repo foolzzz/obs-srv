@@ -97,12 +97,8 @@ func TestLoginInteractive(t *testing.T) {
 		t.Errorf("Authorization = %q", got)
 	}
 	dir := filepath.Join(xdg, "obs-cli")
-	keyFile := filepath.Join(dir, "default.key")
-	if b, _ := os.ReadFile(keyFile); strings.TrimSpace(string(b)) != "obs_secret" {
-		t.Errorf("key file = %q", b)
-	}
-	if m := mode(t, keyFile); m != 0o600 {
-		t.Errorf("key mode %o", m)
+	if got := savedProfileKey(t, dir, "default"); got != "obs_secret" {
+		t.Errorf("saved api_key = %q", got)
 	}
 	if m := mode(t, filepath.Join(dir, "config.yaml")); m != 0o600 {
 		t.Errorf("config mode %o", m)
@@ -110,7 +106,7 @@ func TestLoginInteractive(t *testing.T) {
 	if m := mode(t, dir); m != 0o700 {
 		t.Errorf("dir mode %o", m)
 	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 2 {
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
 		t.Errorf("leftover files in config dir: %v", ents)
 	}
 	// The saved config is usable.
@@ -159,13 +155,16 @@ func TestLoginAPIKeyStdin(t *testing.T) {
 	}
 	dir := filepath.Join(home, ".config", "obs-cli")
 	cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
-	for _, want := range []string{"default: work", "url: " + f.URL + "\n", "api_key_file: " + filepath.Join(dir, "work.key")} {
+	for _, want := range []string{"default: work", "url: " + f.URL + "\n", "api_key: obs_piped"} {
 		if !strings.Contains(string(cfg), want) {
 			t.Errorf("config lacks %q:\n%s", want, cfg)
 		}
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "work.key")); strings.TrimSpace(string(b)) != "obs_piped" {
-		t.Errorf("key file = %q", b)
+	if _, err := os.Stat(filepath.Join(dir, "work.key")); !os.IsNotExist(err) {
+		t.Error("a key file was created")
+	}
+	if m := mode(t, filepath.Join(dir, "config.yaml")); m != 0o600 {
+		t.Errorf("config mode %o", m)
 	}
 }
 
@@ -202,7 +201,7 @@ func TestLoginOverwriteAndKeepsOtherEntries(t *testing.T) {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
 	cfg, _ := os.ReadFile(cfgPath)
-	for _, want := range []string{"default: other", "extra: keep", "http://o", "api_key_file:"} {
+	for _, want := range []string{"default: other", "extra: keep", "http://o", "api_key: obs_new"} {
 		if !strings.Contains(string(cfg), want) {
 			t.Errorf("config lacks %q:\n%s", want, cfg)
 		}
@@ -216,8 +215,106 @@ func TestLoginOverwriteAndKeepsOtherEntries(t *testing.T) {
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", "default.key")); strings.TrimSpace(string(b)) != "obs_third" {
-		t.Errorf("key file = %q", b)
+	if got := savedProfileKey(t, filepath.Join(home, ".config", "obs-cli"), "default"); got != "obs_third" {
+		t.Errorf("api_key = %q", got)
+	}
+}
+
+// savedProfileKey reads the inline api_key of a profile entry from the config file.
+func savedProfileKey(t *testing.T, dir, profile string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Profiles map[string]map[string]any `yaml:"profiles"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := doc.Profiles[profile]["api_key"].(string)
+	return s
+}
+
+// Re-login over an entry that points at a key file written by an earlier
+// version stores the key inline, deletes that file and keeps the entry's
+// other keys; a key file elsewhere, or still used by another profile, stays.
+func TestLoginOverOldKeyFileEntryRemovesTheFile(t *testing.T) {
+	f := whoamiServer(t)
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "obs-cli")
+	os.MkdirAll(dir, 0o700)
+	old := filepath.Join(dir, "default.key")
+	shared := filepath.Join(dir, "shared.key")
+	outside := filepath.Join(home, "elsewhere.key")
+	for _, p := range []string{old, shared, outside} {
+		os.WriteFile(p, []byte("obs_old\n"), 0o600)
+	}
+	writeConfig(t, home, "default: default\nprofiles:\n  default: {url: \"http://old\", api_key_file: "+old+", vault: work}\n"+
+		"  uses-shared: {url: \"http://s\", api_key_file: "+shared+"}\n  s2: {url: \"http://s2\", token_file: "+shared+"}\n  ext: {url: \"http://e\", api_key_file: "+outside+"}\n")
+
+	r, _ := runLogin(t, loginOpts{home: home, stdin: "obs_new\n"}, "login", "--url", f.URL, "--api-key-stdin")
+	if r.code != exitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("the old key file still exists")
+	}
+	cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	for _, want := range []string{"api_key: obs_new", "vault: work", "http://s2", "http://e"} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("config lacks %q:\n%s", want, cfg)
+		}
+	}
+	if strings.Contains(string(cfg), old) {
+		t.Errorf("config still points at the old key file:\n%s", cfg)
+	}
+	if m := mode(t, filepath.Join(dir, "config.yaml")); m != 0o600 {
+		t.Errorf("config mode %o", m)
+	}
+	// Another profile's file is not touched, and a login over it keeps it.
+	r, _ = runLogin(t, loginOpts{home: home, stdin: "obs_new2\n"}, "login", "--profile", "uses-shared", "--url", f.URL, "--api-key-stdin")
+	if r.code != exitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	if _, err := os.Stat(shared); err != nil {
+		t.Error("a key file still used by another profile was removed")
+	}
+	r, _ = runLogin(t, loginOpts{home: home, stdin: "obs_new3\n"}, "login", "--profile", "ext", "--url", f.URL, "--api-key-stdin")
+	if r.code != exitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Error("a key file outside the config dir was removed")
+	}
+	if strings.Contains(r.stdout+r.stderr, "obs_new") {
+		t.Error("a key was printed")
+	}
+}
+
+// Entries written by earlier versions (key file, command, old names) still resolve.
+func TestOldKeyFileEntriesStillResolve(t *testing.T) {
+	f := whoamiServer(t)
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "obs-cli")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "a.key"), []byte("obs_a\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "b.key"), []byte("obs_b\n"), 0o600)
+	writeConfig(t, home, "default: a\nprofiles:\n  a: {url: \""+f.URL+"\", api_key_file: "+filepath.Join(dir, "a.key")+"}\n"+
+		"vaults: {}\n")
+	if r, _ := runLogin(t, loginOpts{home: home}, "whoami"); r.code != exitOK {
+		t.Fatalf("api_key_file: exit %d %s", r.code, r.stderr)
+	}
+	if got := f.last.Header.Get("Authorization"); got != "Bearer obs_a" {
+		t.Errorf("Authorization = %q", got)
+	}
+	writeConfig(t, home, "default: b\nvaults:\n  b: {url: \""+f.URL+"\", token_file: "+filepath.Join(dir, "b.key")+"}\n")
+	if r, _ := runLogin(t, loginOpts{home: home}, "whoami"); r.code != exitOK {
+		t.Fatalf("token_file: exit %d %s", r.code, r.stderr)
+	}
+	if got := f.last.Header.Get("Authorization"); got != "Bearer obs_b" {
+		t.Errorf("Authorization = %q", got)
 	}
 }
 
@@ -270,21 +367,25 @@ func TestLogout(t *testing.T) {
 	}
 	cfgPath := filepath.Join(dir, "config.yaml")
 	cur, _ := os.ReadFile(cfgPath)
-	os.WriteFile(cfgPath, append(cur, []byte("    ext: {url: \"http://e\", api_key_file: "+outside+"}\n")...), 0o600)
+	os.WriteFile(filepath.Join(dir, "old.key"), []byte("obs_old\n"), 0o600)
+	os.WriteFile(cfgPath, append(cur, []byte("    ext: {url: \"http://e\", api_key_file: "+outside+"}\n    old: {url: \"http://o\", api_key_file: "+filepath.Join(dir, "old.key")+"}\n")...), 0o600)
 
 	r, _ := runLogin(t, loginOpts{home: home}, "logout", "--profile", "a")
 	if r.code != exitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "a.key")); !os.IsNotExist(err) {
-		t.Error("a.key still exists")
-	}
 	cfg, _ := os.ReadFile(cfgPath)
-	if strings.Contains(string(cfg), "a.key") || !strings.Contains(string(cfg), "b.key") || strings.Contains(string(cfg), "default: a") {
+	if strings.Contains(string(cfg), "obs_a") || !strings.Contains(string(cfg), "obs_b") || strings.Contains(string(cfg), "default: a") {
 		t.Errorf("config after logout:\n%s", cfg)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "b.key")); err != nil {
-		t.Error("b.key was removed")
+
+	// An old entry with a key file made by login: the file goes with it.
+	r, _ = runLogin(t, loginOpts{home: home}, "logout", "--profile", "old")
+	if r.code != exitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "old.key")); !os.IsNotExist(err) {
+		t.Error("old.key still exists")
 	}
 
 	// A key file outside the config dir is never deleted.
