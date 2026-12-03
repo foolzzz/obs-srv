@@ -28,6 +28,9 @@ type fakeSvc struct {
 	caller string
 	err    error
 	last   any
+
+	searchTotal int // Total of the fake search response
+	grepMatches int // number of matches of the fake grep response
 }
 
 func (f *fakeSvc) record(ctx context.Context, name string, req any) error {
@@ -47,10 +50,18 @@ func (f *fakeSvc) Status(ctx context.Context) (api.StatusResponse, error) {
 	return api.StatusResponse{Version: "t"}, f.record(ctx, "Status", nil)
 }
 func (f *fakeSvc) Search(ctx context.Context, r api.SearchRequest) (api.SearchResponse, error) {
-	return api.SearchResponse{}, f.record(ctx, "Search", r)
+	err := f.record(ctx, "Search", r)
+	if err != nil {
+		return api.SearchResponse{}, err
+	}
+	return api.SearchResponse{Total: f.searchTotal, Hits: []api.SearchHit{}}, nil
 }
 func (f *fakeSvc) Grep(ctx context.Context, r api.GrepRequest) (api.GrepResponse, error) {
-	return api.GrepResponse{}, f.record(ctx, "Grep", r)
+	err := f.record(ctx, "Grep", r)
+	if err != nil {
+		return api.GrepResponse{}, err
+	}
+	return api.GrepResponse{Matches: make([]api.GrepMatch, f.grepMatches)}, nil
 }
 func (f *fakeSvc) Ls(ctx context.Context, r api.LsRequest) (api.LsResponse, error) {
 	return api.LsResponse{}, f.record(ctx, "Ls", r)
@@ -102,9 +113,10 @@ func (a testAuth) Authenticate(token string) (auth.Principal, error) {
 }
 
 type harness struct {
-	h   http.Handler
-	svc *fakeSvc
-	clk *clock
+	h    http.Handler
+	svc  *fakeSvc
+	clk  *clock
+	opts Options
 }
 
 func newHarness(t *testing.T, mutate func(*Options)) *harness {
@@ -123,7 +135,7 @@ func newHarness(t *testing.T, mutate func(*Options)) *harness {
 	if mutate != nil {
 		mutate(&opts)
 	}
-	return &harness{h: New(svc, opts), svc: svc, clk: clk}
+	return &harness{h: New(svc, opts), svc: svc, clk: clk, opts: opts}
 }
 
 type reqOpt func(*http.Request)
@@ -508,9 +520,9 @@ func TestMetricsExposeRequestCounters(t *testing.T) {
 func TestAccessLogHasNoSecrets(t *testing.T) {
 	var buf strings.Builder
 	h := newHarness(t, func(o *Options) { o.Logger = slog.New(slog.NewJSONHandler(&buf, nil)) })
-	h.do("POST", api.PathSearch, `{"query":"super-secret-body"}`, withToken(testToken), withHeader("X-Request-Id", "req-1"))
+	h.do("POST", api.PathSearch, `{"query":"visible-query","where":{"k":"super-secret-body"}}`, withToken(testToken), withHeader("X-Request-Id", "req-1"))
 	line := buf.String()
-	for _, want := range []string{`"id":"req-1"`, `"user":"alice"`, `"op":"search"`, `"status":200`, `"duration_ms"`} {
+	for _, want := range []string{`"id":"req-1"`, `"user":"alice"`, `"op":"search"`, `"status":200`, `"duration_ms"`, `"query":"visible-query"`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line lacks %s: %s", want, line)
 		}

@@ -89,7 +89,8 @@ func newRequestID() string {
 }
 
 // observe is the outermost middleware: request id, access log, metrics.
-// It never logs bodies, query strings or the Authorization header.
+// It never logs bodies, URL query strings or the Authorization header. The one
+// client-supplied text it logs is the query or pattern of a search or grep.
 func (s *server) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -111,9 +112,26 @@ func (s *server) observe(next http.Handler) http.Handler {
 			vault = "-"
 		}
 		s.metrics.Request(info.op, info.caller, vault, strconv.Itoa(sw.status), dur.Seconds())
-		s.log.Info("request",
-			"id", id, "user", info.caller, "key", info.key, "vault", vault, "op", info.op, "method", r.Method,
-			"status", sw.status, "duration_ms", float64(dur.Microseconds())/1000, "remote", clientIP(r))
+		logLine := func(op string, extra ...any) {
+			s.log.Info("request", append([]any{
+				"id", id, "user", info.caller, "key", info.key, "vault", vault, "op", op, "method", r.Method,
+				"status", sw.status, "duration_ms", float64(dur.Microseconds()) / 1000, "remote", clientIP(r)}, extra...)...)
+		}
+		// Search-type calls add results and query; a failed call recorded nothing.
+		// One MCP request can carry several tool calls (a JSON-RPC batch), so
+		// each gets its own line, sharing the request id; op is then the tool's
+		// operation (search, grep) instead of mcp.
+		var searches []vaults.SearchEvent
+		if sw.status/100 == 2 {
+			searches = info.rec.Searches()
+		}
+		if len(searches) == 0 {
+			logLine(info.op)
+		}
+		for _, e := range searches {
+			s.metrics.Search(e.Op, info.caller, e.Results)
+			logLine(e.Op, "results", e.Results, "query", e.Query)
+		}
 	})
 }
 

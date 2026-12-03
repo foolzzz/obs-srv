@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -113,7 +114,38 @@ func requestedFrom(ctx context.Context) string {
 
 // Recorder lets the outermost HTTP middleware learn which vault a request
 // ended up on, for logs and metrics.
-type Recorder struct{ vault atomic.Pointer[string] }
+type Recorder struct {
+	vault atomic.Pointer[string]
+
+	mu       sync.Mutex
+	searches []SearchEvent
+}
+
+// SearchEvent is one successful search or grep: the operation, the query or
+// pattern as the client sent it, and the number of matches (the total when the
+// service knows it, else the number returned).
+type SearchEvent struct {
+	Op      string
+	Query   string
+	Results int
+}
+
+// Searches returns the searches recorded so far. An MCP request can carry
+// several tool calls, so there can be more than one.
+func (r *Recorder) Searches() []SearchEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]SearchEvent(nil), r.searches...)
+}
+
+// RecordSearch reports a successful search-type call to the request's recorder.
+func RecordSearch(ctx context.Context, op, query string, results int) {
+	if r, _ := ctx.Value(recorderKey{}).(*Recorder); r != nil {
+		r.mu.Lock()
+		r.searches = append(r.searches, SearchEvent{Op: op, Query: query, Results: results})
+		r.mu.Unlock()
+	}
+}
 
 // Vault returns the recorded vault ("*" for a fan-out, "" if none).
 func (r *Recorder) Vault() string {

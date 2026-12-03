@@ -31,6 +31,7 @@ type Metrics struct {
 	adminAuthFails  prometheus.Counter
 	gitErrors       *prometheus.CounterVec
 	writePhase      *prometheus.HistogramVec
+	searches        *prometheus.CounterVec
 }
 
 // New creates a Metrics with its own registry (plus Go runtime and process
@@ -85,7 +86,10 @@ func New() *Metrics {
 		Name: "obs_srv_write_phase_seconds", Help: "Time spent per write phase (lock_wait, external_precommit, write_files, git_commit, index_refresh, index_scan).",
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}},
 		[]string{"phase"})
-	m.reg.MustRegister(m.writePhase, m.requests, m.duration, m.denied, m.writes, m.externalCommits,
+	m.searches = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "obs_srv_search_total", Help: "Successful search-type calls (search, grep, over REST or MCP) by operation, caller and outcome (hit, empty)."},
+		[]string{"op", "caller", "outcome"})
+	m.reg.MustRegister(m.searches, m.writePhase, m.requests, m.duration, m.denied, m.writes, m.externalCommits,
 		m.indexNotes, m.unresolved, m.indexLag, m.rebuildSeconds, m.gitErrors, m.authFailures, m.catalogChanges, m.catalogRefresh, m.adminRequests, m.adminAuthFails,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
@@ -106,6 +110,18 @@ func (m *Metrics) Request(op, caller, vault, code string, seconds float64) {
 	}
 	m.requests.WithLabelValues(op, caller, vault, code).Inc()
 	m.duration.WithLabelValues(op, vault).Observe(seconds)
+}
+
+// Search counts one successful search-type call as a hit or an empty result.
+func (m *Metrics) Search(op, caller string, results int) {
+	if m == nil {
+		return
+	}
+	outcome := "hit"
+	if results == 0 {
+		outcome = "empty"
+	}
+	m.searches.WithLabelValues(op, caller, outcome).Inc()
 }
 
 // Denied records a request rejected by space rules or path validation.
