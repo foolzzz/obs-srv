@@ -17,7 +17,7 @@ type runFunc = func(ctx context.Context, c *runCtx, args []string) error
 
 var commands = []command{
 	{name: "login", usage: "login [--profile NAME] [--url URL] [--api-key-stdin]", help: "Ask for the server URL and API key, check them with the server and save them to the config file. With --url and --api-key-stdin nothing is asked and the key is read from stdin. The key is never taken from an argument.", setup: setupLogin, local: true},
-	{name: "logout", usage: "logout [--profile NAME]", help: "Remove a config entry and its key file (only a key file inside the obs-cli config directory).", setup: setupLogout, local: true},
+	{name: "logout", usage: "logout [--profile NAME]", help: "Remove a config entry, and the key file of an entry made by an earlier version (only a .key file inside the obs-cli config directory).", setup: setupLogout, local: true},
 	{name: "status", usage: "status", help: "Show server version, note counts and the authenticated caller.", setup: setupStatus},
 	{name: "whoami", usage: "whoami", help: "Show the user and key in use, its expiry and the vaults it can use, with what each vault is for.", setup: setupWhoami},
 	{name: "search", usage: "search <query...> [--obsidian] [--limit N] [--space S]... [--tag T]... [--where k=v]...", help: "Keyword search. Words are matched as case-insensitive substrings; more matched words rank higher. With --obsidian the query uses Obsidian search syntax (operators, \"phrases\", OR, -negation, (groups), /regex/); results are sorted by path.", setup: setupSearch},
