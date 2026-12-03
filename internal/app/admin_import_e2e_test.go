@@ -176,7 +176,10 @@ func TestAdminImportHappyPath(t *testing.T) {
 	if !strings.Contains(m, `obs_admin_requests_total{op="import",result="ok"} 1`) {
 		t.Errorf("metrics lack the import:\n%s", grepLines(m, "obs_admin"))
 	}
-	if log := e.logs.String(); !strings.Contains(log, `"admin import"`) || strings.Contains(log, adminTok) || strings.Contains(log, "xylophone") {
+	// The search above logs its own query, so that one field is taken out
+	// before checking that no imported content reached the log.
+	if log := e.logs.String(); !strings.Contains(log, `"admin import"`) || strings.Contains(log, adminTok) ||
+		strings.Contains(strings.ReplaceAll(log, `"query":"xylophone-import-words"`, ""), "xylophone") {
 		t.Errorf("log: %s", log)
 	}
 	// The import is audited: who, which vault, how much.
