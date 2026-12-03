@@ -131,6 +131,11 @@ earlier four-space layout has:
 - `generated/` accepts writes only in registered directories.
 - Hidden directories (names starting with `.`) are not accessible.
 
+A key can be limited to some spaces. `obs-cli whoami` then shows `write_spaces`
+for that vault (`write: none (read-only)` for a read-only key). A 403 saying
+"this key may not write space" means the key's scope forbids it: do not retry
+with flags; write inside an allowed space or ask the user.
+
 ## Output
 
 Output is plain text for reading. Add `--json` (a global flag, accepted before

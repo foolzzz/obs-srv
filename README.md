@@ -206,9 +206,13 @@ Any other MCP client needs only the URL and that header. The tools:
 | `obs_bases`, `obs_base_views`, `obs_base_query` | List `.base` files and their views, evaluate a view |
 | `obs_whoami` | The key's user, name, expiry and the vaults it can use, with each vault's description and spaces (prefix, description, rules) |
 
+### Option 3: the REST API
+
+A program can call the REST API directly. Every operation is `POST /v1/<op>` with a JSON body (the request and response types are in [`pkg/api`](pkg/api)), except `GET /v1/status`. It uses the same bearer key as the other options, and an `Obs-Vault` header names the vault when the key is bound to several.
+
 ### One API key per agent
 
-Give every agent its own key. Commits then name the agent's user and key, each key is bound only to the vaults that agent needs, and one key can be revoked without touching the others.
+Give every agent its own key. Commits then name the agent's user and key, each key is bound only to the vaults that agent needs, and one key can be revoked without touching the others. For an agent that runs unattended, also limit the spaces its key may write (see [Limiting what a key may write](#limiting-what-a-key-may-write)).
 
 1. Create a key per agent (each command prints its key once; see [Administration](#administration) for the admin key):
 
@@ -314,7 +318,7 @@ obs-cli admin key revoke --user bot --name main                  # the key stops
 obs-cli admin audit                                              # who changed what, when, from where
 ```
 
-The commands are `login`, `logout`, `passwd`, `whoami`, `vault add|update|remove|list`, `space list|add|update|remove`, `user add|disable|enable|list`, `key add|bind|unbind|revoke|list`, `audit`, `import`, `backup`, `archive` and `catalog-backup` (`obs-cli admin help`). Each change is one SQLite transaction together with its audit row. What can fail (creating a vault directory, `git init`, building the index) is prepared before the commit and the new state goes live only after it, so a failure changes nothing. Changes made by a local command (another process) reach the running server within about a second. `vault list` shows, per vault, whether it is ready, its notes, its size on disk and its newest commit. Removing a vault removes it and its spaces from the catalog and stops serving it; its data stays on disk, and the audit entry keeps the removed definition. Zero vaults are allowed. Users that came from `callers` in an old seed are ordinary users.
+The commands are `login`, `logout`, `passwd`, `whoami`, `vault add|update|remove|list`, `space list|add|update|remove`, `user add|disable|enable|list`, `key add|bind|unbind|scope|revoke|list`, `audit`, `import`, `backup`, `archive` and `catalog-backup` (`obs-cli admin help`). Each change is one SQLite transaction together with its audit row. What can fail (creating a vault directory, `git init`, building the index) is prepared before the commit and the new state goes live only after it, so a failure changes nothing. Changes made by a local command (another process) reach the running server within about a second. `vault list` shows, per vault, whether it is ready, its notes, its size on disk and its newest commit. Removing a vault removes it and its spaces from the catalog and stops serving it; its data stays on disk, and the audit entry keeps the removed definition. Zero vaults are allowed. Users that came from `callers` in an old seed are ordinary users.
 
 **Spaces.** A vault created with `obs-cli admin vault add` has no spaces: the whole vault is one area (writable, in git, searched, trusted). A space is a partition of a vault by path prefix with its own rules. Add and change them at runtime:
 
@@ -328,6 +332,22 @@ obs-cli admin space remove --vault default notes                   # notes stay;
 ```
 
 A space change applies at once and reindexes only that vault. `whoami` and the MCP connection instructions list each bound vault's spaces with prefix, description and rules. The four-space layout of earlier versions (codex-mem, mine, inbox, generated) is now only an example, in [`deploy/config.example.yaml`](deploy/config.example.yaml).
+
+**Limiting what a key may write.** By default a key may write every space of the vaults it is bound to, within the space rules. A key can instead carry a write scope per vault: the spaces it may write there. The server enforces it for REST and MCP alike, so an unattended agent's key can be limited to one space without trusting the client.
+
+```bash
+obs-cli admin key scope --user bot --name main --vault default --write notes [--write other]...   # only these spaces
+obs-cli admin key scope --user bot --name main --vault default --read-only                        # no writes in this vault
+obs-cli admin key scope --user bot --name main --vault default --any                              # lift the limit
+obs-cli admin key add --user bot --name main --vault default --write notes                        # limited from the start
+```
+
+Space names are those of `admin space list`; `root` names the part of the vault outside every prefix (unless a space with an empty prefix replaces it). `key list` and `whoami` show the scope per vault, and a change applies to the next request, including in an open MCP session. A write outside the scope is answered 403 (`this key may not write space "root"; it may write: notes`), the whole batch is rejected and nothing is written, and `obs_srv_denied_total{reason="key_scope"}` counts it. Details:
+
+- Space rules still apply on top: a scope that includes a `flag` space still needs its flag, and a `deny` space stays closed.
+- `mv` needs both ends inside the scope. Links that a move rewrites in notes outside the scope are still rewritten, as the space rules allow today.
+- A key without a scope is unrestricted, so existing keys behave as before. An empty scope is read-only.
+- `key unbind` drops the vault's scope, so binding the vault again is unrestricted. Removing a space does not edit scopes: a scope naming a space that no longer exists matches nothing (it fails closed).
 
 **Backups.** `obs-cli admin backup --vault default` downloads a git bundle of every ref of that vault (`obs-srv-default-YYYY-MM-DD.bundle` in the current directory, or `-o FILE`), and `obs-cli admin archive --vault default` a tar.gz of its directory, including the files git does not track (for example an untracked `inbox/`). Both are consistent: the server takes the vault's write lock, writes the snapshot to a temporary file, releases the lock and then sends the file, so a slow download never blocks writers. Together they are a complete backup of the vault data; copy them off the machine. Each successful call is logged, counted (`obs_admin_requests_total{op="backup"}`, `op="archive"`) and audited (`vault.backup`, `vault.archive`, with the source address); if that record cannot be written the call fails before any data is sent. An admin credential can read every vault through these two calls, so treat it like the keys it can create. At most two backups or archives run per vault at once (a third gets 429), and a download that stalls for 30 seconds is dropped.
 

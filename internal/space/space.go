@@ -1,5 +1,7 @@
 // Package space classifies vault paths into spaces and enforces the per-space
-// rules that apply to every caller alike (there are no per-caller privileges).
+// rules that apply to every caller alike (there are no per-caller privileges
+// here; a key's write scope, enforced by the service, only narrows which spaces
+// that key may write).
 package space
 
 import (
