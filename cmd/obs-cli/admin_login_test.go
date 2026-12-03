@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
@@ -26,6 +28,23 @@ func adminWhoamiServer(t *testing.T) *fakeServer {
 }
 
 func adminDir(xdg string) string { return filepath.Join(xdg, "obs-cli") }
+
+// savedAdminKey reads the inline api_key of the admin: section of the config file.
+func savedAdminKey(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Admin map[string]any `yaml:"admin"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := doc.Admin["api_key"].(string)
+	return s
+}
 
 func adminLoginServer(t *testing.T, mustChange bool) *fakeServer {
 	t.Helper()
@@ -57,12 +76,11 @@ func TestAdminLoginInteractive(t *testing.T) {
 	if f.last.Header.Get("Authorization") != "Bearer obsadm_session1" || f.last.URL.Path != api.PathAdminWhoami {
 		t.Errorf("verified with %s %q", f.last.URL.Path, f.last.Header.Get("Authorization"))
 	}
-	keyFile := filepath.Join(adminDir(xdg), ".admin.key")
-	if b, _ := os.ReadFile(keyFile); strings.TrimSpace(string(b)) != "obsadm_session1" {
-		t.Errorf("token file = %q", b)
+	if got := savedAdminKey(t, adminDir(xdg)); got != "obsadm_session1" {
+		t.Errorf("saved admin api_key = %q", got)
 	}
-	if m := mode(t, keyFile); m != 0o600 {
-		t.Errorf("token file mode %o", m)
+	if _, err := os.Stat(filepath.Join(adminDir(xdg), ".admin.key")); !os.IsNotExist(err) {
+		t.Error("a key file was created")
 	}
 	if m := mode(t, filepath.Join(adminDir(xdg), "config.yaml")); m != 0o600 {
 		t.Errorf("config mode %o", m)
@@ -71,10 +89,10 @@ func TestAdminLoginInteractive(t *testing.T) {
 		t.Errorf("dir mode %o", m)
 	}
 	cfg, _ := os.ReadFile(filepath.Join(adminDir(xdg), "config.yaml"))
-	if !strings.Contains(string(cfg), "admin:") || !strings.Contains(string(cfg), f.URL) || !strings.Contains(string(cfg), keyFile) || strings.Contains(string(cfg), "obsadm_session1") || strings.Contains(string(cfg), "a-long-password-1") {
+	if !strings.Contains(string(cfg), "admin:") || !strings.Contains(string(cfg), f.URL) || !strings.Contains(string(cfg), "api_key: obsadm_session1") || strings.Contains(string(cfg), "a-long-password-1") {
 		t.Errorf("config:\n%s", cfg)
 	}
-	if ents, _ := os.ReadDir(adminDir(xdg)); len(ents) != 2 {
+	if ents, _ := os.ReadDir(adminDir(xdg)); len(ents) != 1 {
 		t.Errorf("leftover files: %v", ents)
 	}
 	// The saved entry is what the next admin command uses, and whoami says how.
@@ -128,8 +146,8 @@ func TestAdminLoginForcedPasswordChange(t *testing.T) {
 	if !strings.Contains(bodies[0], `"name":"admin"`) || !strings.Contains(bodies[1], `"old":"initial-password-1"`) || !strings.Contains(bodies[1], `"new":"brand-new-password"`) || !strings.Contains(bodies[2], "brand-new-password") {
 		t.Errorf("bodies: %q", bodies)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", ".admin.key")); strings.TrimSpace(string(b)) != "obsadm_second" {
-		t.Errorf("saved token = %q", b)
+	if got := savedAdminKey(t, filepath.Join(home, ".config", "obs-cli")); got != "obsadm_second" {
+		t.Errorf("saved token = %q", got)
 	}
 	if strings.Contains(r.stdout+r.stderr, "brand-new-password") || strings.Contains(r.stdout+r.stderr, "initial-password-1") {
 		t.Error("a password was printed")
@@ -156,8 +174,8 @@ func TestAdminLoginPasswordStdin(t *testing.T) {
 	if r.code != exitOK || *asked {
 		t.Fatalf("exit %d asked=%v: %s", r.code, *asked, r.stderr)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", ".admin.key")); strings.TrimSpace(string(b)) != "obsadm_session1" {
-		t.Errorf("token file = %q", b)
+	if got := savedAdminKey(t, filepath.Join(home, ".config", "obs-cli")); got != "obsadm_session1" {
+		t.Errorf("saved token = %q", got)
 	}
 	if strings.Contains(r.stdout+r.stderr, "script-password-123") {
 		t.Error("the password was printed")
@@ -249,8 +267,11 @@ func TestAdminExpiredSession(t *testing.T) {
 	if len(vaultCalls) != 2 || vaultCalls[0] != "Bearer obsadm_stale" || vaultCalls[1] != "Bearer obsadm_fresh" {
 		t.Errorf("vault calls: %v", vaultCalls)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", ".admin.key")); strings.TrimSpace(string(b)) != "obsadm_fresh" {
-		t.Errorf("saved token = %q", b)
+	if got := savedAdminKey(t, filepath.Join(home, ".config", "obs-cli")); got != "obsadm_fresh" {
+		t.Errorf("saved token = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "obs-cli", ".admin.key")); !os.IsNotExist(err) {
+		t.Error("the old key file was not removed")
 	}
 	// Declining leaves the saved token alone.
 	home = setup()
@@ -292,8 +313,8 @@ func TestAdminLoginStdinAndDefaults(t *testing.T) {
 	if r.code != exitOK || *asked {
 		t.Fatalf("exit %d asked=%v: %s", r.code, *asked, r.stderr)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".config", "obs-cli", ".admin.key")); strings.TrimSpace(string(b)) != "obs_fromstdin" {
-		t.Errorf("key file = %q", b)
+	if got := savedAdminKey(t, filepath.Join(home, ".config", "obs-cli")); got != "obs_fromstdin" {
+		t.Errorf("saved key = %q", got)
 	}
 	// Without --url, OBS_ADMIN_URL and then the default (port 6066) apply.
 	home2 := t.TempDir()
@@ -345,8 +366,8 @@ func TestAdminLoginOverwriteKeepsOtherEntriesAndProfileNameAdminIsReserved(t *te
 	if r.code != exitError || !strings.Contains(r.stdout, "Overwrite?") {
 		t.Fatalf("exit %d %q", r.code, r.stdout)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, ".admin.key")); strings.TrimSpace(string(b)) != "obs_one" {
-		t.Errorf("key file changed: %q", b)
+	if got := savedAdminKey(t, dir); got != "obs_one" {
+		t.Errorf("key changed: %q", got)
 	}
 	// .admin.key is the admin key's file, so no profile may be called admin.
 	r, _ = runLogin(t, loginOpts{home: home, stdin: "obs_k\n"}, "login", "--profile", "admin", "--url", f.URL, "--api-key-stdin")
@@ -366,11 +387,17 @@ func TestAdminLogout(t *testing.T) {
 	if r.code != exitOK {
 		t.Fatalf("exit %d %s", r.code, r.stderr)
 	}
+	if cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml")); strings.Contains(string(cfg), "admin") || strings.Contains(string(cfg), "obs_k") {
+		t.Errorf("config still has the admin entry:\n%s", cfg)
+	}
+	// An entry written by an earlier version: its .admin.key goes too.
+	os.WriteFile(filepath.Join(dir, ".admin.key"), []byte("obs_k\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("admin: {url: \"http://127.0.0.1:6066\", api_key_file: "+filepath.Join(dir, ".admin.key")+"}\n"), 0o600)
+	if r, _ = runLogin(t, loginOpts{home: home}, "admin", "logout"); r.code != exitOK {
+		t.Fatalf("exit %d %s", r.code, r.stderr)
+	}
 	if _, err := os.Stat(filepath.Join(dir, ".admin.key")); !os.IsNotExist(err) {
 		t.Error(".admin.key still exists")
-	}
-	if cfg, _ := os.ReadFile(filepath.Join(dir, "config.yaml")); strings.Contains(string(cfg), "admin") {
-		t.Errorf("config still has the admin entry:\n%s", cfg)
 	}
 	r, _ = runLogin(t, loginOpts{home: home}, "admin", "logout")
 	if r.code != exitNotFound {

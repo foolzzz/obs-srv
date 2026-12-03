@@ -19,10 +19,6 @@ import (
 	"github.com/foolzzz/obs-srv/pkg/api"
 )
 
-// adminKeyFileName starts with a dot: a profile entry is named from a
-// letter or digit, so no entry can ever own this file.
-const adminKeyFileName = ".admin.key"
-
 // errAdminNotConfigured means neither the environment nor the config file
 // holds an admin key.
 var errAdminNotConfigured = errors.New("no admin key configured")
@@ -52,7 +48,9 @@ func (e *env) resolveAdmin(ctx context.Context) (adminURL, key string, err error
 		if adminURL == "" {
 			adminURL = cfg.Admin.URL
 		}
-		if key == "" && cfg.Admin.APIKeyFile != "" {
+		if key == "" && strings.TrimSpace(cfg.Admin.APIKey) != "" {
+			key = strings.TrimSpace(cfg.Admin.APIKey)
+		} else if key == "" && cfg.Admin.APIKeyFile != "" {
 			data, rerr := os.ReadFile(e.expandHome(cfg.Admin.APIKeyFile))
 			if rerr != nil {
 				return "", "", fmt.Errorf("read the admin key file %s: %w", cfg.Admin.APIKeyFile, rerr)
@@ -208,21 +206,18 @@ func (e *env) adminLogin(ctx context.Context, o adminLoginOpts) error {
 		fmt.Fprintf(e.stdout, "Connected: admin key=%s, expires %s\n", who.Key, exp)
 	}
 
-	keyPath := filepath.Join(e.configDir(), adminKeyFileName)
-	if clash := e.profileUsingFile(keyPath); clash != "" {
-		return usageErrorf("the profile %q already uses %s as its key file; logging in would overwrite that key (nothing was saved)", clash, keyPath)
-	}
-	doc["admin"] = map[string]any{"url": adminURL, "api_key_file": keyPath}
+	oldEntry, _ := doc["admin"].(map[string]any)
+	oldKeyFile := entryKeyFile(e, oldEntry)
+	doc["admin"] = withInlineKey(oldEntry, adminURL, secret)
 	cfgBytes, err := yaml.Marshal(doc)
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	if err := writeFilesAtomic(e.configDir(),
-		fileWrite{keyPath, []byte(secret + "\n")},
-		fileWrite{e.configPath(), cfgBytes}); err != nil {
+	if err := writeFilesAtomic(e.configDir(), fileWrite{e.configPath(), cfgBytes}); err != nil {
 		return fmt.Errorf("save: %w", err)
 	}
 	fmt.Fprintf(e.stdout, "Saved to %s\n", e.configPath())
+	e.removeSupersededKeyFile(oldKeyFile)
 	return nil
 }
 
@@ -393,7 +388,7 @@ func setupAdminPasswd(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 const adminSessionPrefix = "obsadm_"
 
 // adminLogout forgets the saved admin key and address. The key file is only
-// removed when it is the .admin.key inside the obs-cli config directory.
+// removed (a file written by an earlier version) when it is a .key file inside the obs-cli config directory.
 func (e *env) adminLogout() error {
 	doc, err := e.loadConfigDoc()
 	if err != nil {
@@ -405,12 +400,8 @@ func (e *env) adminLogout() error {
 	}
 	var keyFile string
 	if ok {
-		if s, _ := entry["api_key_file"].(string); s != "" {
-			keyFile = e.expandHome(s)
-		}
-	}
-	if keyFile != "" && ok {
-		e.endServerSession(keyFile, entry)
+		keyFile = entryKeyFile(e, entry)
+		e.endServerSession(e.adminEntryKey(entry), entry)
 	}
 	delete(doc, "admin")
 	cfgBytes, err := yaml.Marshal(doc)
@@ -433,10 +424,22 @@ func (e *env) adminLogout() error {
 // endServerSession ends the saved session on the server, best effort: the
 // local entry is removed either way, and an admin key (no session) is left
 // alone.
-func (e *env) endServerSession(keyFile string, entry map[string]any) {
-	data, err := os.ReadFile(keyFile)
-	tok := strings.TrimSpace(string(data))
-	if err != nil || !strings.HasPrefix(tok, adminSessionPrefix) {
+// adminEntryKey reads the key of a raw admin entry: the inline api_key, else
+// the content of its key file; "" when neither is usable.
+func (e *env) adminEntryKey(entry map[string]any) string {
+	if s, _ := entry["api_key"].(string); strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	if f := entryKeyFile(e, entry); f != "" {
+		if data, err := os.ReadFile(f); err == nil {
+			return strings.TrimSpace(string(data))
+		}
+	}
+	return ""
+}
+
+func (e *env) endServerSession(tok string, entry map[string]any) {
+	if !strings.HasPrefix(tok, adminSessionPrefix) {
 		return
 	}
 	u, _ := entry["url"].(string)

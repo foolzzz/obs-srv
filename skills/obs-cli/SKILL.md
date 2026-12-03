@@ -22,9 +22,10 @@ ask for the API key in the chat. Other ways to configure it:
 
 - Environment: `OBS_URL` (for example `http://127.0.0.1:8080`) and `OBS_API_KEY`.
 - Config file `~/.config/obs-cli/config.yaml`: `default: <entry>` and
-  `profiles: {<entry>: {url, api_key_file | api_key_cmd | api_key}}`. `api_key_file`
-  is a chmod 600 file holding the key; `api_key_cmd` is a shell command that
-  prints it. Use `--profile <entry>` to pick an entry. `OBS_PROFILE`, if your environment sets it, picks your own entry and key: leave it as it is.
+  `profiles: {<entry>: {url, api_key | api_key_file | api_key_cmd}}`. `api_key` is
+  what `obs-cli login` writes (the file is mode 0600 and holds secrets);
+  `api_key_file` is a chmod 600 file holding the key; `api_key_cmd` is a shell
+  command that prints it. Use `--profile <entry>` to pick an entry. `OBS_PROFILE`, if your environment sets it, picks your own entry and key: leave it as it is.
 
 Precedence: flags, then environment, then the config file. Do not pass `--api-key`
 on the command line. Setup steps: the README in the obs-srv repository.

@@ -93,7 +93,7 @@ func setupLogout(fs *flag.FlagSet) runFunc {
 }
 
 // login asks for (or takes) the URL and API key, checks them with whoami and
-// only then writes the key file and the config entry.
+// only then writes the config entry with the key inline (api_key).
 func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
 	profile := g.profile
 	if profile == "" {
@@ -193,8 +193,11 @@ func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
 		}
 	}
 
-	keyPath := filepath.Join(e.configDir(), profile+".key")
-	profiles[profile] = map[string]any{"url": serverURL, "api_key_file": keyPath}
+	// The key goes into the entry itself. Other keys of the entry (vault, ...)
+	// stay; any former way of giving the key is replaced.
+	entry, _ := profiles[profile].(map[string]any)
+	oldKeyFile := entryKeyFile(e, entry)
+	profiles[profile] = withInlineKey(entry, serverURL, key)
 	setDocProfiles(doc, profiles)
 	if d, _ := doc["default"].(string); d == "" {
 		doc["default"] = profile
@@ -203,13 +206,55 @@ func (e *env) login(ctx context.Context, g *globalFlags, keyStdin bool) error {
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	if err := writeFilesAtomic(e.configDir(),
-		fileWrite{keyPath, []byte(key + "\n")},
-		fileWrite{e.configPath(), cfgBytes}); err != nil {
+	if err := writeFilesAtomic(e.configDir(), fileWrite{e.configPath(), cfgBytes}); err != nil {
 		return fmt.Errorf("save: %w", err)
 	}
 	fmt.Fprintf(e.stdout, "Saved to %s\n", e.configPath())
+	e.removeSupersededKeyFile(oldKeyFile)
 	return nil
+}
+
+// credentialKeys are the config keys that give an entry its API key.
+var credentialKeys = []string{"api_key", "api_key_file", "api_key_cmd", "token", "token_file", "token_cmd"}
+
+// withInlineKey returns a copy of entry with url and api_key set and every
+// other way of giving the key dropped; unrelated keys are kept.
+func withInlineKey(entry map[string]any, serverURL, key string) map[string]any {
+	out := make(map[string]any, len(entry)+2)
+	for k, v := range entry {
+		out[k] = v
+	}
+	for _, k := range credentialKeys {
+		delete(out, k)
+	}
+	out["url"] = serverURL
+	out["api_key"] = key
+	return out
+}
+
+// entryKeyFile is the key file an entry points at, with ~ expanded, or "".
+func entryKeyFile(e *env, entry map[string]any) string {
+	for _, k := range []string{"api_key_file", "token_file"} {
+		if s, _ := entry[k].(string); s != "" {
+			return e.expandHome(s)
+		}
+	}
+	return ""
+}
+
+// removeSupersededKeyFile deletes the key file an entry used before a login
+// moved the key into the config, if it is a .key file directly in the config
+// directory and no remaining profile still uses it. Best effort: the new
+// config is already saved, so a failure only leaves a stale file and a warning.
+func (e *env) removeSupersededKeyFile(path string) {
+	if path == "" || !e.ownsKeyFile(path) || e.profileUsingFile(path) != "" {
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(e.stderr, "warning: could not remove the old key file %s: %v\n", path, err)
+		return
+	}
+	fmt.Fprintf(e.stdout, "Removed %s\n", path)
 }
 
 // logout removes a config entry and, when it points at a .key file inside the
@@ -233,13 +278,7 @@ func (e *env) logout(g *globalFlags) error {
 			return &exitErr{exitNotFound, fmt.Sprintf("profile %q not found in %s", profile, e.configPath())}
 		}
 	}
-	var keyFile string
-	for _, k := range []string{"api_key_file", "token_file"} {
-		if s, _ := entry[k].(string); s != "" {
-			keyFile = e.expandHome(s)
-			break
-		}
-	}
+	keyFile := entryKeyFile(e, entry)
 	delete(profiles, profile)
 	setDocProfiles(doc, profiles)
 	if d, _ := doc["default"].(string); d == profile {
