@@ -325,21 +325,29 @@ func TestAdminPasswdRules(t *testing.T) {
 	ctx := context.Background()
 	s := e.login(t, "admin", ini)
 	c := e.as(s.Token)
+	// Each case must be refused by its own rule, so the message is checked, not
+	// only the code (every rule is a bad request).
+	refused := func(c *api.AdminClient, name, old, pw, wantMsg string) {
+		t.Helper()
+		_, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: old, New: pw})
+		wantCode(t, err, api.CodeBadRequest)
+		if !strings.Contains(err.Error(), wantMsg) {
+			t.Errorf("%s: err = %v, want a message containing %q", name, err, wantMsg)
+		}
+	}
 	tests := []struct {
 		name     string
 		old, new string
-		want     api.ErrorCode
+		wantMsg  string
 	}{
-		{"too short", ini, "short-pass1", api.CodeBadRequest},
-		{"eleven characters", ini, "elevenchars", api.CodeBadRequest},
-		{"same as the initial", ini, ini, api.CodeBadRequest},
-		{"same as old", goodPassword, goodPassword, api.CodeBadRequest},
-		{"wrong old", "not the old one", "another long password", api.CodeBadRequest},
-		{"too long for bcrypt", ini, strings.Repeat("x", 73), api.CodeBadRequest},
+		{"too short", ini, "short-pass1", "at least 12 characters"},
+		{"eleven characters", ini, "elevenchars", "at least 12 characters"},
+		{"same as the initial", ini, ini, "must differ from the old one"},
+		{"wrong old", "not the old one", "another long password", "old password is wrong"},
+		{"too long for bcrypt", ini, strings.Repeat("x", 73), "at most 72 bytes"},
 	}
 	for _, tc := range tests {
-		_, err := c.Passwd(ctx, api.AdminPasswdRequest{Old: tc.old, New: tc.new})
-		wantCode(t, err, tc.want)
+		refused(c, tc.name, tc.old, tc.new, tc.wantMsg)
 	}
 	ops := func() string {
 		a, _ := external(t, e.root, nil).ListAudit(ctx, 100, 0)
@@ -358,6 +366,9 @@ func TestAdminPasswdRules(t *testing.T) {
 	if got := ops(); !strings.Contains(got, "admin|admin.passwd admin") {
 		t.Errorf("audit lacks admin.passwd:\n%s", got)
 	}
+	// The current password is now goodPassword, so this one is refused only
+	// because the new password equals the (correct) old one.
+	refused(c, "same as old", goodPassword, goodPassword, "must differ from the old one")
 	// An admin key has no password.
 	if _, err := external(t, e.root, nil).PutAdminKey(context.Background(), catalogLocal, "root", auth.HashToken(adminTok), time.Now().AddDate(0, 0, 30)); err != nil {
 		t.Fatal(err)
