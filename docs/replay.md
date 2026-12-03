@@ -20,7 +20,7 @@ go run ./tools/replay \
 |---|---|
 | `--tasks` | tasks YAML (required) |
 | `--vault` | pristine vault, a git repository with at least one commit; never modified (required) |
-| `--obs-srv-bin`, `--obs-cli-bin`, `--config`, `--token-file`, `--skill` | needed for mode `obs`; the config must list the caller whose token is in `--token-file` |
+| `--obs-srv-bin`, `--obs-cli-bin`, `--config`, `--token-file`, `--skill` | needed for mode `obs`; `--config` is a seed in the old config format (see `deploy/config.example.yaml`) that lists the caller whose token is in `--token-file`; it must not set `dir:` on the vault `default`, because the harness places the copy at that vault's default location |
 | `--model` | default `sonnet` |
 | `--modes` | `obs,files` (default) |
 | `--only` | comma-separated task ids |
@@ -51,7 +51,7 @@ A file check with `contains` requires the file to exist unless `exists: false` i
 ## One run
 
 1. `rsync -a --delete` the pristine vault into a temp dir.
-2. The copy lives under a temp dir named `obsreplay-vault-*`. Mode `obs`: start obs-srv on a free 127.0.0.1 port over the copy and wait for `/readyz`. The agent runs in an empty temp dir with `OBS_URL`, `OBS_TOKEN` and `PATH` containing obs-cli, and gets the skill text plus "The knowledge vault is only reachable through obs-cli." appended to its system prompt. Only the Bash tool is available (`--tools Bash`), and the agent is audited to use only obs-cli (see Purity audit).
+2. The copy lives under a temp dir named `obsreplay-vault-*`, at `data/vaults/default`, the place where a data directory keeps its vault `default`. Mode `obs`: start obs-srv on a free 127.0.0.1 port with `OBS_DATA_DIR` set to that run's own `data/` directory (a fresh catalog every run) and `--config` as `OBS_SEED`, and wait for `/readyz`; the seed is imported on that first start and the server serves the copy as vault `default`. The agent runs in an empty temp dir with `OBS_URL`, `OBS_TOKEN` and `PATH` containing obs-cli, and gets the skill text plus "The knowledge vault is only reachable through obs-cli." appended to its system prompt. Only the Bash tool is available (`--tools Bash`), and the agent is audited to use only obs-cli (see Purity audit).
    Mode `files`: the agent runs in the copy with Read, Grep, Glob, Edit, Write and Bash (`--tools`); obs-cli and the web tools are denied.
 3. Parse the `stream-json` output: tool calls by name, bytes of tool results, assistant turns, final answer, cost, duration, token usage.
 4. Stop obs-srv, count commits since the pristine HEAD, evaluate the checks, delete the temp dirs.
