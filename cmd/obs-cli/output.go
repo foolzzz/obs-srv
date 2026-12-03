@@ -267,6 +267,13 @@ func formatWhoami(r api.WhoamiResponse) string {
 		} else {
 			fmt.Fprintf(&b, "  %s\n", s.Name)
 		}
+		if s.WriteSpaces != nil {
+			if len(*s.WriteSpaces) == 0 {
+				b.WriteString("    write: none (read-only)\n")
+			} else {
+				fmt.Fprintf(&b, "    write: %s\n", strings.Join(*s.WriteSpaces, ", "))
+			}
+		}
 	}
 	return b.String()
 }

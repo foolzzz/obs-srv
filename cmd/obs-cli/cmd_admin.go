@@ -60,9 +60,10 @@ var adminCommands = []adminCommand{
 	{name: "user disable", usage: "admin user disable <name>", help: "Disable a user: its keys stop working at once.", setup: setupAdminUserSet(true)},
 	{name: "user enable", usage: "admin user enable <name>", help: "Enable a disabled user.", setup: setupAdminUserSet(false)},
 	{name: "user list", usage: "admin user list", help: "List the users.", setup: setupAdminUserList},
-	{name: "key add", usage: "admin key add --user U --name N --vault V [--vault V]... [--expires YYYY-MM-DD]", help: "Create an API key for a user. The key is printed once.", setup: setupAdminKeyAdd},
+	{name: "key add", usage: "admin key add --user U --name N --vault V [--vault V]... [--expires YYYY-MM-DD] [--write SPACE]... [--read-only]", help: "Create an API key for a user. The key is printed once. --write (repeatable) limits the spaces the key may write in every --vault; --read-only makes it read-only there.", setup: setupAdminKeyAdd},
 	{name: "key bind", usage: "admin key bind --user U --name N --vault V", help: "Bind a key to one more vault.", setup: setupAdminKeyBind(true)},
 	{name: "key unbind", usage: "admin key unbind --user U --name N --vault V", help: "Remove a vault from a key (it keeps at least one).", setup: setupAdminKeyBind(false)},
+	{name: "key scope", usage: "admin key scope --user U --name N --vault V (--write SPACE [--write SPACE]... | --read-only | --any)", help: "Limit the spaces a key may write in a vault (--write, repeatable), make it read-only there, or lift the limit (--any). Space rules still apply on top.", setup: setupAdminKeyScope},
 	{name: "key revoke", usage: "admin key revoke --user U --name N", help: "Delete a key: it stops working at once.", setup: setupAdminKeyRevoke},
 	{name: "key list", usage: "admin key list", help: "List the keys (never the keys themselves or their hashes).", setup: setupAdminKeyList},
 	{name: "audit", usage: "admin audit [--limit N] [--before ID]", help: "List the audit log, newest first: every change of the catalog (through this interface, a local obs-srv command or the seed import), logins, backups, archives and imports.", setup: setupAdminAudit},
@@ -424,6 +425,9 @@ func setupAdminKeyAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 	var vaults stringList
 	fs.Var(&vaults, "vault", "vault the key is bound to (repeatable, at least one)")
 	expires := fs.String("expires", "", "expiry, YYYY-MM-DD (default: never)")
+	var write stringList
+	fs.Var(&write, "write", "space the key may write in every --vault (repeatable; default: all)")
+	readOnly := fs.Bool("read-only", false, "make the key read-only in every --vault")
 	return func(ctx context.Context, c *adminCtx, args []string) error {
 		if err := needArgs(args, 0, 0, "no positional arguments"); err != nil {
 			return err
@@ -434,7 +438,18 @@ func setupAdminKeyAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 		if len(vaults) == 0 {
 			return usageErrorf("at least one --vault is required")
 		}
-		resp, err := c.client.KeyAdd(ctx, api.AdminKeyAddRequest{User: *kf.user, Name: *kf.name, Vaults: vaults, Expires: *expires})
+		if len(write) > 0 && *readOnly {
+			return usageErrorf("--write and --read-only are mutually exclusive")
+		}
+		var scope *[]string
+		switch {
+		case *readOnly:
+			scope = &[]string{}
+		case len(write) > 0:
+			w := []string(write)
+			scope = &w
+		}
+		resp, err := c.client.KeyAdd(ctx, api.AdminKeyAddRequest{User: *kf.user, Name: *kf.name, Vaults: vaults, Expires: *expires, WriteSpaces: scope})
 		if err != nil {
 			return err
 		}
@@ -444,7 +459,7 @@ func setupAdminKeyAdd(fs *flag.FlagSet) func(context.Context, *adminCtx, []strin
 			}
 		} else {
 			fmt.Fprintf(c.out, "key:     %s\nuser:    %s\nname:    %s\nvaults:  %s\nexpires: %s\n",
-				resp.Token, resp.User, resp.Name, strings.Join(resp.Vaults, ","), fmtTime(resp.Expires))
+				resp.Token, resp.User, resp.Name, keyVaultsLabel(resp.AdminKey), fmtTime(resp.Expires))
 		}
 		fmt.Fprintln(c.env.stderr, "warning: this key is shown once. The server keeps only its hash and cannot show it again; store it now.")
 		return nil
@@ -479,9 +494,72 @@ func setupAdminKeyBind(bind bool) func(*flag.FlagSet) func(context.Context, *adm
 			if c.json {
 				return printJSON(c.out, resp)
 			}
-			fmt.Fprintf(c.out, "key %s/%s: vaults %s\n", resp.User, resp.Name, strings.Join(resp.Vaults, ","))
+			fmt.Fprintf(c.out, "key %s/%s: vaults %s\n", resp.User, resp.Name, keyVaultsLabel(resp))
 			return nil
 		}
+	}
+}
+
+// keyVaultsLabel lists a key's vaults, each with its write scope when limited:
+// "a (write: x,y),b (read-only),c".
+func keyVaultsLabel(k api.AdminKey) string {
+	parts := make([]string, len(k.Vaults))
+	for i, v := range k.Vaults {
+		parts[i] = v
+		if ws, ok := k.WriteSpaces[v]; ok {
+			if len(ws) == 0 {
+				parts[i] += " (read-only)"
+			} else {
+				parts[i] += " (write: " + strings.Join(ws, ",") + ")"
+			}
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func setupAdminKeyScope(fs *flag.FlagSet) func(context.Context, *adminCtx, []string) error {
+	kf := registerKeyFlags(fs)
+	vault := fs.String("vault", "", "vault the limit applies to")
+	var write stringList
+	fs.Var(&write, "write", "space the key may write (repeatable)")
+	readOnly := fs.Bool("read-only", false, "make the key read-only in the vault")
+	anySpace := fs.Bool("any", false, "lift the limit: the key may write every space the rules allow")
+	return func(ctx context.Context, c *adminCtx, args []string) error {
+		if err := needArgs(args, 0, 0, "no positional arguments"); err != nil {
+			return err
+		}
+		if err := kf.check(); err != nil {
+			return err
+		}
+		if *vault == "" {
+			return usageErrorf("--vault is required")
+		}
+		forms := 0
+		for _, set := range []bool{len(write) > 0, *readOnly, *anySpace} {
+			if set {
+				forms++
+			}
+		}
+		if forms != 1 {
+			return usageErrorf("give exactly one of --write SPACE (repeatable), --read-only, --any")
+		}
+		var scope *[]string
+		switch {
+		case *readOnly:
+			scope = &[]string{}
+		case len(write) > 0:
+			w := []string(write)
+			scope = &w
+		}
+		resp, err := c.client.KeyScope(ctx, api.AdminKeyScopeRequest{User: *kf.user, Name: *kf.name, Vault: *vault, WriteSpaces: scope})
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return printJSON(c.out, resp)
+		}
+		fmt.Fprintf(c.out, "key %s/%s: vaults %s\n", resp.User, resp.Name, keyVaultsLabel(resp))
+		return nil
 	}
 }
 
@@ -528,7 +606,7 @@ func setupAdminKeyList(fs *flag.FlagSet) func(context.Context, *adminCtx, []stri
 			case k.UserDisabled:
 				status = "user disabled"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", k.User, k.Name, strings.Join(k.Vaults, ","), fmtTime(k.Expires), status)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", k.User, k.Name, keyVaultsLabel(k), fmtTime(k.Expires), status)
 		}
 		return tw.Flush()
 	}
