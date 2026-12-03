@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/foolzzz/obs-srv/internal/space"
 )
 
 // Tx is the write transaction of one Change. Its methods validate, change the
@@ -474,6 +477,9 @@ type KeyInput struct {
 	SHA256     string   // of the key; the key itself is never stored
 	Vaults     []string // at least one
 	ExpiresAt  *time.Time
+	// WriteSpaces limits the spaces the key may write in every vault of
+	// Vaults; nil = unrestricted, empty = read-only.
+	WriteSpaces *[]string
 }
 
 func (t *Tx) keyID(user, name string) (int64, error) {
@@ -540,6 +546,12 @@ func (t *Tx) AddKey(in KeyInput) (APIKey, error) {
 		}
 		vids = append(vids, id)
 	}
+	scopes := make([]any, len(vids))
+	for i, vid := range vids {
+		if scopes[i], err = t.scopeValue(vid, in.Vaults[i], in.WriteSpaces); err != nil {
+			return APIKey{}, err
+		}
+	}
 	var exp any
 	if in.ExpiresAt != nil {
 		exp = fmtTime(*in.ExpiresAt)
@@ -552,8 +564,8 @@ func (t *Tx) AddKey(in KeyInput) (APIKey, error) {
 	if err != nil {
 		return APIKey{}, fmt.Errorf("catalog: %w", err)
 	}
-	for _, vid := range vids {
-		if _, err := t.exec(`INSERT INTO key_vaults (key_id, vault_id) VALUES (?, ?)`, kid, vid); err != nil {
+	for i, vid := range vids {
+		if _, err := t.exec(`INSERT INTO key_vaults (key_id, vault_id, write_spaces) VALUES (?, ?, ?)`, kid, vid, scopes[i]); err != nil {
 			return APIKey{}, err
 		}
 	}
@@ -614,6 +626,71 @@ func (t *Tx) UnbindKey(user, name, vault string) (APIKey, error) {
 		return APIKey{}, errf(Invalid, "key %s/%s is bound to %q only; a key keeps at least one vault (revoke it instead)", user, name, vault)
 	}
 	if _, err := t.exec(`DELETE FROM key_vaults WHERE key_id = ? AND vault_id = ?`, kid, vid); err != nil {
+		return APIKey{}, err
+	}
+	return t.key(user, name)
+}
+
+// scopeValue validates a write scope against the spaces of vault vid and
+// returns the column value: nil (NULL) for no limit, else sorted JSON.
+func (t *Tx) scopeValue(vid int64, vault string, spaces *[]string) (any, error) {
+	if spaces == nil {
+		return nil, nil
+	}
+	names, err := t.strings(`SELECT name FROM spaces WHERE vault_id = ?`, vid)
+	if err != nil {
+		return nil, err
+	}
+	// Same space set the running vault builds: the root fallback exists unless
+	// a space with an empty prefix replaces it (then that space's name counts).
+	hasRootSpace, err := t.count(`SELECT count(*) FROM spaces WHERE vault_id = ? AND prefix = ''`, vid)
+	if err != nil {
+		return nil, err
+	}
+	if hasRootSpace == 0 {
+		names = append(names, space.RootName)
+	}
+	sort.Strings(names)
+	got := make([]string, 0, len(*spaces))
+	seen := map[string]bool{}
+	for _, n := range *spaces {
+		if seen[n] {
+			return nil, errf(Invalid, "write scope names space %q twice", n)
+		}
+		seen[n] = true
+		if !slices.Contains(names, n) {
+			return nil, errf(Invalid, "vault %q has no space %q; its spaces are: %s", vault, n, strings.Join(names, ", "))
+		}
+		got = append(got, n)
+	}
+	sort.Strings(got)
+	return marshalList(got), nil
+}
+
+// SetKeyWriteSpaces sets the spaces a key may write in a vault it is bound to:
+// nil lifts the limit, an empty list makes the key read-only there. Removing a
+// space later does not edit the scope; a scope naming a space that no longer
+// exists matches nothing. Unbinding a vault drops its scope, so binding it
+// again is unrestricted.
+func (t *Tx) SetKeyWriteSpaces(user, name, vault string, spaces *[]string) (APIKey, error) {
+	kid, err := t.keyID(user, name)
+	if err != nil {
+		return APIKey{}, err
+	}
+	vid, err := t.vaultID(vault)
+	if err != nil {
+		return APIKey{}, err
+	}
+	if n, err := t.count(`SELECT count(*) FROM key_vaults WHERE key_id = ? AND vault_id = ?`, kid, vid); err != nil {
+		return APIKey{}, err
+	} else if n == 0 {
+		return APIKey{}, errf(NotFound, "key %s/%s is not bound to %q", user, name, vault)
+	}
+	val, err := t.scopeValue(vid, vault, spaces)
+	if err != nil {
+		return APIKey{}, err
+	}
+	if _, err := t.exec(`UPDATE key_vaults SET write_spaces = ? WHERE key_id = ? AND vault_id = ?`, val, kid, vid); err != nil {
 		return APIKey{}, err
 	}
 	return t.key(user, name)
@@ -871,6 +948,22 @@ func (c *Catalog) BindKey(ctx context.Context, a Actor, user, name, vault string
 		var err error
 		out, err = t.BindKey(user, name, vault)
 		return keyDetail(out), err
+	})
+	return out, err
+}
+
+// SetKeyWriteSpaces limits the spaces a key may write in a vault (op
+// key.scope, target user/key:vault); nil lifts the limit.
+func (c *Catalog) SetKeyWriteSpaces(ctx context.Context, a Actor, user, name, vault string, spaces *[]string) (APIKey, error) {
+	var out APIKey
+	_, err := c.Change(ctx, a, "key.scope", user+"/"+name+":"+vault, func(t *Tx) (any, error) {
+		var err error
+		out, err = t.SetKeyWriteSpaces(user, name, vault, spaces)
+		d := map[string]any{"vault": vault, "write_spaces": nil}
+		if ws, ok := out.WriteSpaces[vault]; ok {
+			d["write_spaces"] = ws
+		}
+		return d, err
 	})
 	return out, err
 }

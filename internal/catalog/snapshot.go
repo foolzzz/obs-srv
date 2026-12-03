@@ -181,15 +181,29 @@ func loadSnapshot(ctx context.Context, q querier) (*Snapshot, error) {
 	if err != nil {
 		return fail("keys", err)
 	}
-	err = scanRows(ctx, q, `SELECT kv.key_id, v.name FROM key_vaults kv JOIN vaults v ON v.id = kv.vault_id ORDER BY v.name`, func(r *sql.Rows) error {
+	err = scanRows(ctx, q, `SELECT kv.key_id, v.name, kv.write_spaces FROM key_vaults kv JOIN vaults v ON v.id = kv.vault_id ORDER BY v.name`, func(r *sql.Rows) error {
 		var id int64
 		var name string
-		if err := r.Scan(&id, &name); err != nil {
+		var ws sql.NullString
+		if err := r.Scan(&id, &name, &ws); err != nil {
 			return err
 		}
 		i, ok := keyByID[id]
 		if !ok {
 			return fmt.Errorf("binding of unknown key %d", id)
+		}
+		if ws.Valid {
+			var spaces []string
+			if err := json.Unmarshal([]byte(ws.String), &spaces); err != nil {
+				return fmt.Errorf("bad write scope %q: %w", ws.String, err)
+			}
+			if spaces == nil {
+				spaces = []string{}
+			}
+			if s.Keys[i].WriteSpaces == nil {
+				s.Keys[i].WriteSpaces = map[string][]string{}
+			}
+			s.Keys[i].WriteSpaces[name] = spaces
 		}
 		s.Keys[i].Vaults = append(s.Keys[i].Vaults, name)
 		return nil

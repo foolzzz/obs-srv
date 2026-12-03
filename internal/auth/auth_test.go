@@ -64,3 +64,38 @@ func TestContext(t *testing.T) {
 		t.Errorf("PrincipalFrom = %v, %v", p, ok)
 	}
 }
+
+func TestWriteScope(t *testing.T) {
+	scopes := map[string][]string{"a": {"notes"}, "b": {}}
+	r := NewRegistry([]Entry{{User: "u", Key: "k", SHA256: HashToken("t"), Vaults: []string{"a", "b", "c"}, WriteSpaces: scopes}})
+	scopes["a"][0] = "changed" // the registry must hold its own copy
+	p, err := r.Verify("t", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		vault   string
+		want    []string
+		limited bool
+	}{{"a", []string{"notes"}, true}, {"b", []string{}, true}, {"c", nil, false}} {
+		got, limited := p.WriteScope(tc.vault)
+		if limited != tc.limited || len(got) != len(tc.want) || (len(got) > 0 && got[0] != tc.want[0]) {
+			t.Errorf("WriteScope(%s) = %v, %v; want %v, %v", tc.vault, got, limited, tc.want, tc.limited)
+		}
+	}
+	got, _ := p.WriteScope("a")
+	got[0] = "x" // nor may a caller edit it through the result
+	if again, _ := p.WriteScope("a"); again[0] != "notes" {
+		t.Error("WriteScope leaks the stored slice")
+	}
+}
+
+func TestWriteScopeContext(t *testing.T) {
+	if _, limited := WriteScopeFrom(context.Background()); limited {
+		t.Error("a plain context is limited")
+	}
+	s, limited := WriteScopeFrom(WithWriteScope(context.Background(), nil))
+	if !limited || len(s) != 0 {
+		t.Errorf("empty scope = %v, %v; want limited and empty", s, limited)
+	}
+}

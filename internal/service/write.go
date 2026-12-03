@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/foolzzz/obs-srv/internal/auth"
 	"github.com/foolzzz/obs-srv/internal/gitx"
 	"github.com/foolzzz/obs-srv/internal/vault"
 	"github.com/foolzzz/obs-srv/pkg/api"
@@ -14,14 +17,16 @@ const scanAfterApplyTimeout = 30 * time.Second
 
 // checkApply validates every op and returns a copy of req with clean paths.
 // The space write policy is enforced on both ends of a move. A rejected op is
-// reported to onDeny with the space, op and a short reason.
-func (s *Service) checkApply(req api.ApplyRequest, onDeny func(space, op, reason string)) (api.ApplyRequest, error) {
+// reported to onDeny with the space, op and a short reason. A write scope in
+// ctx (the key's allowed spaces) is checked first, on both ends of a move.
+func (s *Service) checkApply(ctx context.Context, req api.ApplyRequest, onDeny func(space, op, reason string)) (api.ApplyRequest, error) {
 	if len(req.Ops) == 0 {
 		return req, api.Errorf(api.CodeBadRequest, "ops must not be empty")
 	}
 	if len(req.Ops) > maxApplyOps {
 		return req, api.Errorf(api.CodeBadRequest, "at most %d ops per request", maxApplyOps)
 	}
+	scope, limited := auth.WriteScopeFrom(ctx)
 	out := req
 	out.Ops = make([]api.Op, len(req.Ops))
 	for i, op := range req.Ops {
@@ -36,6 +41,14 @@ func (s *Service) checkApply(req api.ApplyRequest, onDeny func(space, op, reason
 			if err != nil {
 				onDeny("", op.Op, "path")
 				return "", err
+			}
+			if z := s.Spaces.Of(p); limited && !slices.Contains(scope, z.Name) {
+				onDeny(z.Name, op.Op, "key_scope")
+				allowed := "nothing (read-only)"
+				if len(scope) > 0 {
+					allowed = strings.Join(scope, ", ")
+				}
+				return "", api.Errorf(api.CodeForbidden, "this key may not write space %q; it may write: %s", z.Name, allowed)
 			}
 			if err := s.Spaces.CheckWrite(p, req.Flags); err != nil {
 				onDeny(s.Spaces.Of(p).Name, op.Op, "space_policy")
@@ -83,7 +96,7 @@ func (s *Service) Apply(ctx context.Context, req api.ApplyRequest) (api.ApplyRes
 	if s.ReadOnly {
 		return api.ApplyResponse{}, api.Errorf(api.CodeReadOnly, "server is in read-only mode")
 	}
-	checked, err := s.checkApply(req, func(space, op, reason string) {
+	checked, err := s.checkApply(ctx, req, func(space, op, reason string) {
 		s.Metrics.Denied(c.Name, space, op, reason)
 	})
 	if err != nil {

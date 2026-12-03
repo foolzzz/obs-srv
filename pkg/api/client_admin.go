@@ -97,6 +97,13 @@ func (c *AdminClient) KeyUnbind(ctx context.Context, req AdminKeyBindRequest) (A
 	return out, err
 }
 
+// KeyScope calls PathAdminKeyScope.
+func (c *AdminClient) KeyScope(ctx context.Context, req AdminKeyScopeRequest) (AdminKey, error) {
+	var out AdminKey
+	err := c.c().do(ctx, http.MethodPost, PathAdminKeyScope, req, &out)
+	return out, err
+}
+
 // KeyRevoke calls PathAdminKeyRevoke.
 func (c *AdminClient) KeyRevoke(ctx context.Context, req AdminKeyRevokeRequest) (AdminKey, error) {
 	var out AdminKey

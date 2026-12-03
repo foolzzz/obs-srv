@@ -56,13 +56,17 @@ type User struct {
 
 // APIKey is one key of a user. Only its SHA-256 is stored.
 type APIKey struct {
-	User         string     `json:"user"`
-	Name         string     `json:"name"`
-	SHA256       string     `json:"sha256"`
-	Vaults       []string   `json:"vaults"` // sorted
-	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
-	UserDisabled bool       `json:"user_disabled"`
-	CreatedAt    time.Time  `json:"created_at"`
+	User   string   `json:"user"`
+	Name   string   `json:"name"`
+	SHA256 string   `json:"sha256"`
+	Vaults []string `json:"vaults"` // sorted
+	// WriteSpaces limits the spaces the key may write, per vault: vault name ->
+	// sorted space names. A vault absent from the map is unrestricted; an empty
+	// (non-nil) list makes the key read-only there.
+	WriteSpaces  map[string][]string `json:"write_spaces,omitempty"`
+	ExpiresAt    *time.Time          `json:"expires_at,omitempty"`
+	UserDisabled bool                `json:"user_disabled"`
+	CreatedAt    time.Time           `json:"created_at"`
 }
 
 // AdminKey authenticates on the admin listener only.

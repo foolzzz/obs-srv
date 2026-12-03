@@ -241,6 +241,7 @@ func (h *handler) adminKey(k catalog.APIKey) api.AdminKey {
 		User: k.User, Name: k.Name, Vaults: k.Vaults, Expires: k.ExpiresAt,
 		Expired:      k.ExpiresAt != nil && !h.now().Before(*k.ExpiresAt),
 		UserDisabled: k.UserDisabled,
+		WriteSpaces:  k.WriteSpaces,
 	}
 }
 
@@ -265,7 +266,7 @@ func (h *handler) keyAdd(ctx context.Context, c call, req api.AdminKeyAddRequest
 	if err != nil {
 		return nil, api.Errorf(api.CodeInternal, "generate key: %v", err)
 	}
-	k, err := h.d.Catalog.AddKey(ctx, c.actor(), catalog.KeyInput{User: req.User, Name: req.Name, SHA256: hash, Vaults: req.Vaults, ExpiresAt: exp})
+	k, err := h.d.Catalog.AddKey(ctx, c.actor(), catalog.KeyInput{User: req.User, Name: req.Name, SHA256: hash, Vaults: req.Vaults, ExpiresAt: exp, WriteSpaces: req.WriteSpaces})
 	if err != nil {
 		return nil, h.catErr("key.add", err)
 	}
@@ -286,6 +287,14 @@ func (h *handler) keyBind(bind bool) func(context.Context, call, api.AdminKeyBin
 		}
 		return h.adminKey(k), nil
 	}
+}
+
+func (h *handler) keyScope(ctx context.Context, c call, req api.AdminKeyScopeRequest) (any, error) {
+	k, err := h.d.Catalog.SetKeyWriteSpaces(ctx, c.actor(), req.User, req.Name, req.Vault, req.WriteSpaces)
+	if err != nil {
+		return nil, h.catErr("key.scope", err)
+	}
+	return h.adminKey(k), nil
 }
 
 func (h *handler) keyRevoke(ctx context.Context, c call, req api.AdminKeyRevokeRequest) (any, error) {

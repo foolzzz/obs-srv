@@ -77,6 +77,9 @@ type Entry struct {
 	Vaults    []string
 	Expires   *time.Time
 	Disabled  bool // the owning user is disabled
+	// WriteSpaces limits the spaces the key may write, per vault. A vault that
+	// is absent is unrestricted; an empty list is read-only.
+	WriteSpaces map[string][]string
 }
 
 // Principal is an authenticated key with its bindings as of the lookup.
@@ -84,6 +87,19 @@ type Principal struct {
 	User, Key string
 	Vaults    []string // bound vaults, sorted
 	Expires   *time.Time
+	// WriteSpaces is Entry.WriteSpaces; use WriteScope to read it.
+	WriteSpaces map[string][]string
+}
+
+// WriteScope returns the spaces the key may write in vault. limited is false
+// when the key has no limit there; an empty list with limited true means
+// read-only.
+func (p Principal) WriteScope(vault string) (spaces []string, limited bool) {
+	s, ok := p.WriteSpaces[vault]
+	if !ok {
+		return nil, false
+	}
+	return append([]string{}, s...), true
 }
 
 // Caller converts p to the identity the service layer uses.
@@ -108,6 +124,7 @@ func NewRegistry(entries []Entry) *Registry {
 		e.SHA256 = strings.ToLower(e.SHA256)
 		e.Vaults = append([]string(nil), e.Vaults...)
 		sort.Strings(e.Vaults)
+		e.WriteSpaces = copyScopes(e.WriteSpaces)
 		r.entries[i] = e
 		r.byID[[2]string{e.User, e.Key}] = i
 	}
@@ -150,7 +167,18 @@ func (r *Registry) principal(e Entry, now time.Time) (Principal, error) {
 	case e.Expires != nil && !now.Before(*e.Expires):
 		return Principal{}, &Failure{Reason: ReasonExpired}
 	}
-	return Principal{User: e.User, Key: e.Key, Vaults: e.Vaults, Expires: e.Expires}, nil
+	return Principal{User: e.User, Key: e.Key, Vaults: e.Vaults, Expires: e.Expires, WriteSpaces: copyScopes(e.WriteSpaces)}, nil
+}
+
+func copyScopes(m map[string][]string) map[string][]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(m))
+	for v, s := range m {
+		out[v] = append([]string{}, s...)
+	}
+	return out
 }
 
 // FailureReason extracts the reason from err, defaulting to unknown.
@@ -173,4 +201,19 @@ func WithPrincipal(ctx context.Context, p Principal) context.Context {
 func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(principalKey{}).(Principal)
 	return p, ok
+}
+
+type scopeKey struct{}
+
+// WithWriteScope returns a context limiting the spaces a write may touch to
+// spaces (empty = no write at all).
+func WithWriteScope(ctx context.Context, spaces []string) context.Context {
+	return context.WithValue(ctx, scopeKey{}, append([]string{}, spaces...))
+}
+
+// WriteScopeFrom returns the write scope in ctx; limited is false when none is
+// set.
+func WriteScopeFrom(ctx context.Context) (spaces []string, limited bool) {
+	spaces, limited = ctx.Value(scopeKey{}).([]string)
+	return spaces, limited
 }
