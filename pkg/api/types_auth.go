@@ -29,6 +29,9 @@ type VaultGrant struct {
 	// Spaces are the vault's partitions by path prefix, with their rules. A
 	// vault without spaces is one area: writable, in git, searched, trusted.
 	Spaces []SpaceInfo `json:"spaces,omitempty"`
+	// WriteSpaces limits the spaces this key may write in the vault: nil = no
+	// limit; a pointer to an empty list = the key is read-only here.
+	WriteSpaces *[]string `json:"write_spaces,omitempty"`
 }
 
 // SpaceInfo describes a space of a vault: the notes under Prefix follow its

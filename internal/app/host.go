@@ -227,7 +227,7 @@ func (h *host) Prepare(ctx context.Context, prev, next *catalog.Snapshot) (catal
 	}
 	entries := make([]auth.Entry, 0, len(next.Keys))
 	for _, k := range next.Keys {
-		entries = append(entries, auth.Entry{User: k.User, Key: k.Name, SHA256: k.SHA256, Vaults: k.Vaults, Expires: k.ExpiresAt, Disabled: k.UserDisabled})
+		entries = append(entries, auth.Entry{User: k.User, Key: k.Name, SHA256: k.SHA256, Vaults: k.Vaults, Expires: k.ExpiresAt, Disabled: k.UserDisabled, WriteSpaces: k.WriteSpaces})
 	}
 	p.state = &vaults.State{Auth: auth.NewRegistry(entries), Vaults: served}
 	admins := make([]auth.Entry, 0, len(next.AdminKeys))

@@ -26,7 +26,7 @@
 非目标（这一期不做）：
 
 - vault 之间的链接解析。
-- 只读的 key，以及 vault 内按分区授权。
+- 按路径或按操作细分的授权（写范围只到 space 这一级）。
 - 管理接口对外网开放。
 - OAuth、SSO。
 
@@ -237,6 +237,7 @@ obs-cli admin user list
 obs-cli admin key add --user alice --name laptop-agent --vault default --vault recipes [--expires 2027-06-30]
 obs-cli admin key bind   --user alice --name laptop-agent --vault recipes
 obs-cli admin key unbind --user alice --name laptop-agent --vault recipes
+obs-cli admin key scope  --user alice --name laptop-agent --vault recipes (--write SPACE [--write SPACE]... | --read-only | --any)
 obs-cli admin key revoke --user alice --name laptop-agent
 obs-cli admin key list
 
@@ -293,6 +294,18 @@ catalog 备份：`GET /admin/v1/catalog/backup` 流式返回 catalog 的一致�
 
 此外，admin key 或 session token 泄露，并且攻击者能访问到回环端口时，他可以给自己签发一个绑定所有 vault 的 key，也可以直接用 `backup` 或 `archive` 把所有 vault 的内容下载走。上面的措施让这件事需要同时满足两个条件，并且一定留下审计记录，但不能完全排除。
 
+### 10.4 key 的写范围
+
+默认情况下，key 可以写它绑定的 vault 的所有 space（受 space 规则约束）。写范围让一个 key 在某个 vault 里只能写指定的 space，REST 和 MCP 都由服务端强制，无人值守的 agent 不用信任客户端。
+
+- 数据：`key_vaults.write_spaces`（迁移 2）。NULL 表示不限制（已有的 key 保持原行为）；否则是 space 名的 JSON 数组，`[]` 表示这个 vault 里只读。范围按 key 和 vault 分别设置。
+- space 名取自该 vault 的 space，外加根区 `root`（路径不在任何前缀下；如果有前缀为空的 space，用它的名字代替 `root`）。设置时校验：未知名字、重复名字、key 没绑定该 vault 都被拒绝。
+- 命令：`key scope`（`--write` 可重复、`--read-only`、`--any`，三者恰好给一个）；`key add` 也接受 `--write` 和 `--read-only`，作用于这次的每个 `--vault`。审计操作名 `key.scope`，详情含 vault 和新范围。
+- 语义：space 的写策略仍然叠加生效（范围包含 `flag` 的 space 仍要带 flag，`deny` 的仍是关闭的）。`key unbind` 删除绑定行，所以再绑定回来是不限制的。删除 space 不会改范围，范围里指向已不存在的 space 的名字什么也匹配不到（默认拒绝）。
+- 执行点：`vaults.Hub` 选定唯一的 vault 后，把该 key 在这个 vault 的范围放进 context（`auth.WithWriteScope`）；`service.checkApply` 在检查 space 写策略之前，对每个路径（`mv` 的目标也算）检查它所在的 space。任何一项不在范围内，整批被拒（403，信息写明可写的 space），什么都不写。`mv` 引起的链接改写落在范围外的笔记上仍然允许，和现有 space 策略一致。Hub 每次调用都会按当前的 key 重新取范围，所以管理接口的改动对已打开的 MCP 会话下一次调用就生效。
+- 可见性：`whoami`、`obs_whoami`、Describe 和 `vault_required` 的错误详情里，每个 vault 带 `write_spaces`（不限制时没有这个字段）。
+- 指标：`obs_srv_denied_total{reason="key_scope"}`。
+
 ## 11. 存储与运维
 
 - 每个 vault 一套：目录、git 仓库、索引、后台扫描、外部改动提交、git 维护。
@@ -307,6 +320,7 @@ catalog 备份：`GET /admin/v1/catalog/backup` 流式返回 catalog 的一致�
 - 请求计数和延迟增加 `vault` 标签。取值由配置限定，跨 vault 搜索记为 `*`。
 - `obs_auth_failures_total{reason}`：`unknown`、`expired`、`disabled`。
 - `obs_catalog_changes_total{op,result}`（result 取 ok、invalid、not_found、conflict、apply_error、error）、`obs_catalog_refresh_total{result}`（其他进程的改动被服务读到）。`obs_config_reload_total` 已取消。
+- `obs_srv_denied_total{reason="key_scope"}`：key 的写范围拒绝的写入。
 - `obs_admin_requests_total{op,result}`、`obs_admin_auth_failures_total`。
 - 索引类指标增加 `vault` 标签。
 

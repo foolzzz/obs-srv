@@ -99,6 +99,9 @@ CREATE TABLE audit (
   detail TEXT NOT NULL DEFAULT '{}'
 );
 `,
+	// 2: per-key, per-vault write scope. NULL = unrestricted; otherwise a JSON
+	// array of space names the key may write in that vault ([] = read-only).
+	`ALTER TABLE key_vaults ADD COLUMN write_spaces TEXT CHECK (write_spaces IS NULL OR json_valid(write_spaces));`,
 }
 
 // SchemaVersion is the schema version this build writes.

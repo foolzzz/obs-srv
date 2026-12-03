@@ -205,7 +205,11 @@ func grants(st *State, p auth.Principal) []api.VaultGrant {
 	out := make([]api.VaultGrant, 0, len(p.Vaults))
 	for _, n := range p.Vaults { // sorted by the registry
 		if sp := st.Vaults[n]; sp != nil {
-			out = append(out, api.VaultGrant{Name: n, Description: sp.Description, Spaces: sp.Spaces})
+			g := api.VaultGrant{Name: n, Description: sp.Description, Spaces: sp.Spaces}
+			if ws, limited := p.WriteScope(n); limited {
+				g.WriteSpaces = &ws
+			}
+			out = append(out, g)
 		}
 	}
 	return out
@@ -255,6 +259,16 @@ func vaultCtx(ctx context.Context, sel selection) context.Context {
 	return auth.WithCaller(ctx, sel.p.Caller())
 }
 
+// writeCtx is vaultCtx for the single vault a write goes to: it also carries
+// the key's write scope there when the key is limited.
+func writeCtx(ctx context.Context, sel selection) context.Context {
+	ctx = vaultCtx(ctx, sel)
+	if spaces, limited := sel.p.WriteScope(sel.vaults[0].Name); limited {
+		ctx = auth.WithWriteScope(ctx, spaces)
+	}
+	return ctx
+}
+
 func call[Req, Resp any](h *Hub, ctx context.Context, req Req, fn func(service.API, context.Context, Req) (Resp, error)) (Resp, error) {
 	var zero Resp
 	sel, err := h.choose(ctx, false)
@@ -262,7 +276,7 @@ func call[Req, Resp any](h *Hub, ctx context.Context, req Req, fn func(service.A
 		return zero, err
 	}
 	record(ctx, sel.vaults[0].Name)
-	return fn(sel.vaults[0].API, vaultCtx(ctx, sel), req)
+	return fn(sel.vaults[0].API, writeCtx(ctx, sel), req)
 }
 
 // Whoami describes the calling key and the vaults it is bound to.

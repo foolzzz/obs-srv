@@ -193,6 +193,7 @@ func (h *handler) routes() {
 	post(h, api.PathAdminKeyAdd, "key.add", h.keyAdd)
 	post(h, api.PathAdminKeyBind, "key.bind", h.keyBind(true))
 	post(h, api.PathAdminKeyUnbind, "key.unbind", h.keyBind(false))
+	post(h, api.PathAdminKeyScope, "key.scope", h.keyScope)
 	post(h, api.PathAdminKeyRevoke, "key.revoke", h.keyRevoke)
 	h.mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, api.Errorf(api.CodeNotFound, "no such admin endpoint"), 0)

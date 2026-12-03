@@ -24,6 +24,7 @@ const (
 	PathAdminKeyAdd      = "/admin/v1/key/add"
 	PathAdminKeyBind     = "/admin/v1/key/bind"
 	PathAdminKeyUnbind   = "/admin/v1/key/unbind"
+	PathAdminKeyScope    = "/admin/v1/key/scope"
 	PathAdminKeyRevoke   = "/admin/v1/key/revoke"
 	PathAdminAudit       = "/admin/v1/audit"
 	PathAdminWhoami      = "/admin/v1/whoami"
@@ -130,6 +131,9 @@ type AdminKey struct {
 	Expires      *time.Time `json:"expires,omitempty"`
 	Expired      bool       `json:"expired,omitempty"`
 	UserDisabled bool       `json:"user_disabled,omitempty"`
+	// WriteSpaces limits the spaces the key may write, per vault; a vault that
+	// is absent is unrestricted, an empty list is read-only.
+	WriteSpaces map[string][]string `json:"write_spaces,omitempty"`
 }
 
 // AdminKeysResponse lists the keys, sorted by user and name.
@@ -144,6 +148,9 @@ type AdminKeyAddRequest struct {
 	Name    string   `json:"name"`
 	Vaults  []string `json:"vaults"`
 	Expires string   `json:"expires,omitempty"`
+	// WriteSpaces limits the spaces the key may write in every vault of
+	// Vaults; nil = no limit, empty = read-only.
+	WriteSpaces *[]string `json:"write_spaces,omitempty"`
 }
 
 // AdminKeyAddResponse carries the new key. Token is shown once; the server
@@ -159,6 +166,16 @@ type AdminKeyBindRequest struct {
 	User  string `json:"user"`
 	Name  string `json:"name"`
 	Vault string `json:"vault"`
+}
+
+// AdminKeyScopeRequest limits the spaces a key may write in a vault it is bound
+// to. WriteSpaces null lifts the limit; an empty list makes the key read-only
+// there.
+type AdminKeyScopeRequest struct {
+	User        string    `json:"user"`
+	Name        string    `json:"name"`
+	Vault       string    `json:"vault"`
+	WriteSpaces *[]string `json:"write_spaces"`
 }
 
 // AdminKeyRevokeRequest removes a key.
